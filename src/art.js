@@ -14,6 +14,7 @@ export function art(kind,color='#5cdeed'){
  else if(kind==='ship')s=`<path d="m40 8 8 25 20 27-20-4-8 11-8-11-20 4 20-27Z" fill="${color}"/><path d="m40 8 8 25-8 18-8-18Z" fill="#d4f7ff"/><path d="m33 61 7 15 7-15" fill="#ffc27b"/><path d="m19 52 10-11m32 11L51 41" stroke="#476cbd" stroke-width="4"/>`;
  else if(kind==='flower')s=`<path d="M40 38v30m0-10q-17 2-18-10 14-2 18 10m0-7q17-1 18-12-14 0-18 12" fill="#4dad86" stroke="#4dad86" stroke-width="3"/>${[0,60,120,180,240,300].map(a=>`<ellipse cx="40" cy="23" rx="8" ry="12" fill="${color}" transform="rotate(${a} 40 35)"/>`).join('')}<circle cx="40" cy="35" r="8" fill="#ffe3a1"/>`;
  else if(kind==='button')s=`<rect x="9" y="25" width="62" height="34" rx="10" fill="${color}"/><path d="m35 35 12 7-12 7Z" fill="#173440"/>`;
+ else if(kind==='model')s=`<ellipse cx="40" cy="69" rx="22" ry="5" fill="#000" opacity=".22"/><path d="m40 12 24 13v26L40 64 16 51V25Z" fill="${color}"/><path d="m40 12 24 13-24 13-24-13Z" fill="#e8ffff" opacity=".42"/><path d="m40 38 24-13v26L40 64Z" fill="#103645" opacity=".28"/><circle cx="40" cy="25" r="5" fill="#fff" opacity=".55"/>`;
  else s=`<path d="m40 8 8 23 24 9-24 8-8 24-8-24-24-8 24-9Z" fill="${color}"/><circle cx="62" cy="16" r="4" fill="#fff"/><circle cx="15" cy="62" r="3" fill="${color}"/>`;
  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" class="asset-art" aria-hidden="true">${s}</svg>`;
 }
