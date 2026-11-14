@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
 import {
   KINDS,
   MAX_MODEL_BYTES,
@@ -15,9 +18,18 @@ import {
   resolveRfAppUrl,
   bytesToBase64Url,
   base64UrlToBytes,
+  hasPendingRfImport,
+  sendToRfApp,
   installRfImportReceiver,
   targetsForKind,
 } from '../src/rf-bridge.js';
+import {
+  isClaiFilename,
+  looksLikeClaiJsonBytes,
+  convertClaiBytesToGlb,
+} from '../src/clai-loader.js';
+
+const ROOT_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 function makeBase64OfByteLen(byteLen) {
   // Every 3 bytes = 4 base64 chars ('AAAA')
@@ -118,7 +130,7 @@ test('validateProject preserves world.backdropAssetId and flat/wall billboard mo
 
 test('rf-bridge resolves URLs (including MASQUE coopRelay), validates origins, and delivers packets', async () => {
   assert.equal(RF_APPS.masque.coopRelay, true);
-  assert.deepEqual(RF_APPS.soulcode.accepts, ['image', 'model3d', 'audio']);
+  assert.deepEqual(RF_APPS.soulcode.accepts, ['image', 'model3d', 'clai', 'audio']);
 
   assert.equal(isTrustedRfOrigin('https://clai.retrofleshed.com'), true);
   assert.equal(isTrustedRfOrigin('http://127.0.0.1:4173'), true);
@@ -193,4 +205,205 @@ test('rf-bridge resolves URLs (including MASQUE coopRelay), validates origins, a
   assert.equal(acks.length, 2);
 
   assert.ok(targetsForKind('audio', 'soulcode').some(a => a.id === 'glyphnote'));
+});
+
+test('dist/index.html file inputs omit custom accept filters so iPadOS Safari allows .glb, .clai, and .soulcode', () => {
+  const html = readFileSync(join(ROOT_DIR, 'dist/index.html'), 'utf8');
+  const assetInput = html.match(/<input\b[^>]*\bid="asset-input"[^>]*>/i)?.[0] || '';
+  const projectInput = html.match(/<input\b[^>]*\bid="project-input"[^>]*>/i)?.[0] || '';
+  assert.ok(assetInput, 'expected #asset-input in dist/index.html');
+  assert.ok(projectInput, 'expected #project-input in dist/index.html');
+  assert.equal(/\baccept\s*=/i.test(assetInput), false, '#asset-input must not have restrictive accept attribute');
+  assert.equal(/\baccept\s*=/i.test(projectInput), false, '#project-input must not have restrictive accept attribute');
+
+  const appSrc = readFileSync(join(ROOT_DIR, 'src/app.js'), 'utf8');
+  assert.match(appSrc, /accepts:\s*\['image',\s*'model3d',\s*'clai',\s*'audio'\]/);
+});
+
+test('clai-loader converts both v3 solid-clay volume and v2 meshes .clai/.clai.json into valid glTF 2.0 GLB', () => {
+  assert.equal(isClaiFilename('hero.clai'), true);
+  assert.equal(isClaiFilename('hero.clai.json'), true);
+  assert.equal(isClaiFilename('HERO.CLAI.JSON'), true);
+  assert.equal(isClaiFilename('world.soulcode'), false);
+
+  // 1) v3 solid-clay volume sphere (res = 12 -> 13^3 lattice)
+  const res = 12;
+  const n = res + 1;
+  const count = n * n * n;
+  const extent = 2.4;
+  const step = (extent * 2) / res;
+  const values = new Float32Array(count);
+  const pigment = new Uint8Array(count * 3);
+  for (let z = 0; z < n; z++) {
+    for (let y = 0; y < n; y++) {
+      for (let x = 0; x < n; x++) {
+        const px = -extent + x * step;
+        const py = -extent + y * step;
+        const pz = -extent + z * step;
+        const i = x + y * n + z * n * n;
+        values[i] = Math.hypot(px, py, pz) - 1.1;
+        pigment[i * 3] = 240;
+        pigment[i * 3 + 1] = 120;
+        pigment[i * 3 + 2] = 75;
+      }
+    }
+  }
+  const v3Bytes = new TextEncoder().encode(JSON.stringify({
+    format: 'clai',
+    version: 3,
+    name: 'Clay Critter',
+    volume: {
+      res,
+      extent,
+      values: Buffer.from(values.buffer).toString('base64'),
+      pigment: Buffer.from(pigment.buffer).toString('base64'),
+    },
+  }));
+  assert.equal(looksLikeClaiJsonBytes(v3Bytes), true);
+  const v3Glb = convertClaiBytesToGlb(v3Bytes);
+  assert.ok(v3Glb instanceof Uint8Array);
+  assert.equal(v3Glb.byteLength % 4, 0);
+  const dv3 = new DataView(v3Glb.buffer, v3Glb.byteOffset, v3Glb.byteLength);
+  assert.equal(dv3.getUint32(0, true), 0x46546c67);
+  assert.equal(dv3.getUint32(4, true), 2);
+  assert.equal(dv3.getUint32(8, true), v3Glb.byteLength);
+  const jsonLen3 = dv3.getUint32(12, true);
+  const gltf3 = JSON.parse(new TextDecoder().decode(v3Glb.subarray(20, 20 + jsonLen3)).trim());
+  assert.equal(gltf3.asset.version, '2.0');
+  assert.ok(gltf3.meshes[0].primitives[0].attributes.POSITION !== undefined);
+  assert.ok(gltf3.meshes[0].primitives[0].attributes.NORMAL !== undefined);
+  assert.ok(gltf3.meshes[0].primitives[0].attributes.COLOR_0 !== undefined);
+  assert.ok(gltf3.accessors[0].count > 20, 'expected non-empty meshed clay vertices');
+
+  // Verify converted GLB passes validateProject as a model asset
+  const proj = makeProject('blank');
+  proj.assets = [{
+    id: 'clai_1',
+    kind: 'model',
+    format: 'glb',
+    name: 'Clay Critter.clai',
+    src: `data:model/gltf-binary;base64,${Buffer.from(v3Glb).toString('base64')}`,
+  }];
+  const validated = validateProject(proj);
+  assert.equal(validated.assets.length, 1);
+  assert.equal(validated.assets[0].format, 'glb');
+
+  // 2) v2 legacy meshes payload
+  const v2Bytes = new TextEncoder().encode(JSON.stringify({
+    format: 'clai',
+    version: 2,
+    name: 'Tetra Totem',
+    meshes: [{
+      name: 'Head',
+      positions: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1],
+      colors: [0.9, 0.4, 0.2, 0.9, 0.5, 0.3, 0.8, 0.3, 0.2, 0.95, 0.6, 0.4],
+      indices: [0, 1, 2, 0, 1, 3, 1, 2, 3, 0, 2, 3],
+      position: [0, 0.5, 0],
+      scale: 1.25,
+    }],
+  }));
+  const v2Glb = convertClaiBytesToGlb(v2Bytes);
+  const dv2 = new DataView(v2Glb.buffer, v2Glb.byteOffset, v2Glb.byteLength);
+  assert.equal(dv2.getUint32(0, true), 0x46546c67);
+  const jsonLen2 = dv2.getUint32(12, true);
+  const gltf2 = JSON.parse(new TextDecoder().decode(v2Glb.subarray(20, 20 + jsonLen2)).trim());
+  assert.deepEqual(gltf2.nodes[0].translation, [0, 0.5, 0]);
+  assert.deepEqual(gltf2.nodes[0].scale, [1.25, 1.25, 1.25]);
+
+  // Empty volume (all positive SDF -> 0 triangles) throws a clear error
+  const emptyVals = new Float32Array(9 * 9 * 9).fill(2.5);
+  const emptyClai = new TextEncoder().encode(JSON.stringify({
+    format: 'clai',
+    version: 3,
+    volume: { res: 8, extent: 2, values: Buffer.from(emptyVals.buffer).toString('base64') },
+  }));
+  assert.throws(() => convertClaiBytesToGlb(emptyClai), /0 triangles/);
+});
+
+test('rf-bridge v1.1 rescues opener-severed sends via #rf_b64 and receives kind="clai" packets', async () => {
+  const oldWin = globalThis.window;
+  const oldLoc = globalThis.location;
+  const oldBC = globalThis.BroadcastChannel;
+  globalThis.BroadcastChannel = undefined;
+
+  let replacedHashUrl = '';
+  const childPopup = {
+    closed: false,
+    location: { replace(u) { replacedHashUrl = u; } },
+    postMessage() {},
+  };
+  globalThis.location = { origin: 'https://clai.retrofleshed.com', href: 'https://clai.retrofleshed.com/' };
+  globalThis.window = {
+    location: globalThis.location,
+    navigator: { standalone: false },
+    open() { return childPopup; },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  try {
+    const claiPayload = new TextEncoder().encode(JSON.stringify({
+      format: 'clai',
+      version: 2,
+      meshes: [{ positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, 1, 2] }],
+    }));
+
+    const res = await sendToRfApp({
+      from: 'clai',
+      to: 'soulcode',
+      kind: 'clai',
+      role: 'prop',
+      producePayload: () => ({ bytes: claiPayload, name: 'statue.clai', mime: 'application/json' }),
+    });
+    assert.equal(res.delivered, true);
+    assert.equal(res.fallback, false);
+    assert.ok(replacedHashUrl.includes('#rf_meta='), 'expected #rf_b64 hash rescue URL after 1100ms');
+
+    const parsedUrl = new URL(replacedHashUrl);
+    assert.equal(hasPendingRfImport(parsedUrl), true);
+
+    let scrubbedUrl = '';
+    const imported = [];
+    const rxWin = {
+      location: {
+        href: parsedUrl.href,
+        origin: parsedUrl.origin,
+        pathname: parsedUrl.pathname,
+        search: parsedUrl.search,
+        hash: parsedUrl.hash,
+      },
+      history: {
+        state: null,
+        replaceState(_s, _t, u) {
+          scrubbedUrl = u;
+          const next = new URL(u, parsedUrl.origin);
+          rxWin.location.href = next.href;
+          rxWin.location.pathname = next.pathname;
+          rxWin.location.search = next.search;
+          rxWin.location.hash = next.hash;
+        },
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+
+    installRfImportReceiver({
+      appId: 'soulcode',
+      accepts: ['image', 'model3d', 'clai', 'audio'],
+      targetWindow: rxWin,
+      onImport: async (pkt) => { imported.push(pkt); },
+    });
+
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(imported.length, 1);
+    assert.equal(imported[0].kind, 'clai');
+    assert.equal(imported[0].name, 'statue.clai');
+    assert.equal(scrubbedUrl.includes('rf_b64'), false, 'expected hash to be scrubbed from URL');
+    const glb = convertClaiBytesToGlb(imported[0].bytes);
+    assert.equal(new DataView(glb.buffer).getUint32(0, true), 0x46546c67);
+  } finally {
+    globalThis.window = oldWin;
+    globalThis.location = oldLoc;
+    globalThis.BroadcastChannel = oldBC;
+  }
 });
