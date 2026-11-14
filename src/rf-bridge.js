@@ -219,7 +219,7 @@ export async function sendToRfApp(opts) {
     const onMessage = (ev) => {
       if (!ev.data || typeof ev.data !== 'object') return;
       if (ev.origin !== new URL(targetUrl).origin || ev.source !== win) return;
-      if (ev.data.type === 'rf:ready' && (ev.source === win || !ev.data.token || ev.data.token === token)) {
+      if (ev.data.type === 'rf:ready' && (!ev.data.token || ev.data.token === token)) {
         pushPayload();
         if (!retryTimer) {
           retryTimer = setInterval(() => {
@@ -231,7 +231,7 @@ export async function sendToRfApp(opts) {
             }
           }, 900);
         }
-      } else if (ev.data.type === 'rf:ack' && (ev.data.token === token || ev.source === win)) {
+      } else if (ev.data.type === 'rf:ack' && ev.data.token === token) {
         acked = true;
         cleanup();
         opts.onStatus?.(`Sent to ${RF_APPS[opts.to]?.name || opts.to}!`);
