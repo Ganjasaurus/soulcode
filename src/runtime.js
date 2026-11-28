@@ -311,6 +311,8 @@ export class GameSession {
     this._cardActions = [];
     this._cardIndex = 0;
     this._isPauseCard = false;
+    this._creatureAnims = new Map();
+    this._prevCreaturePos = new Map();
 
     this.paused = false;
     this.muted = muted !== undefined ? Boolean(muted) : !project.sound;
@@ -552,6 +554,8 @@ export class GameSession {
     this.overlay.hidden = true;
     this._cardButtons = [];
     this._cardActions = [];
+    this._creatureAnims.clear();
+    this._prevCreaturePos.clear();
     clearChannel(this.channels.keyboard);
     clearChannel(this.channels.touch);
     clearChannel(this.channels.gamepad);
@@ -609,6 +613,7 @@ export class GameSession {
         vfx.burst('collect', ox, oy, oz, (obj && obj.color) || '#68edff', 14);
         vfx.floatText('+' + (e.value || 1), ox, oy, oz, '#8effe0');
       }
+      this._triggerCreatureAnim(this.sim && this.sim.player, 'emote', 0.75);
       this._haptic('light');
     } else if (e.type === 'jump' || e.type === 'doubleJump' || e.type === 'wallJump' || e.type === 'dash') {
       if (vfx) vfx.burst(e.type === 'wallJump' ? 'jump' : e.type, ox, Math.max(0.1, oy - 0.3), oz, '#d8f6ff', 8);
@@ -620,6 +625,7 @@ export class GameSession {
         vfx.triggerHitstop(0.045);
         vfx.floatText('-1', ox, oy, oz, '#ff8095');
       }
+      this._triggerCreatureAnim(this.sim && this.sim.player, 'hurt', 0.6);
       this._haptic('heavy');
     } else if (e.type === 'enemyDefeat' || e.type === 'hit') {
       if (vfx) {
@@ -675,8 +681,10 @@ export class GameSession {
         : Math.max(0, (this.project.rules.targetScore || 0) - this.sim.score);
       this.note(this.t('play.locked', { n: rem }));
     } else if (e.type === 'talk') {
+      this._triggerCreatureAnim(e.object, 'talk', 1.6);
       this.showStory(e.story);
     } else if (e.type === 'win') {
+      this._triggerCreatureAnim(this.sim && this.sim.player, 'emote', 1.2);
       if (vfx) vfx.burst('sparkle', ox, oy + 0.4, oz, '#ffe878', 28);
       this._haptic('medium');
       if (this.platform && typeof this.platform.submitScore === 'function') {
@@ -967,6 +975,45 @@ export class GameSession {
     return this.paused;
   }
 
+  _triggerCreatureAnim(obj, state, duration) {
+    if (!obj || obj.kind !== 'creature' || !obj.id) return;
+    this._creatureAnims.set(obj.id, { state: state, timer: duration || 0.75 });
+  }
+
+  _syncCreatureAnimStates(dt) {
+    if (!this.sim || !Array.isArray(this.sim.objects)) return;
+    const objs = this.sim.objects;
+    for (let i = 0; i < objs.length; i++) {
+      const o = objs[i];
+      if (!o || o.kind !== 'creature' || o.removed) continue;
+      const prev = this._prevCreaturePos.get(o.id);
+      const dx = prev ? o.x - prev.x : 0;
+      const dz = prev ? o.z - prev.z : 0;
+      const speed = dt > 0 ? Math.hypot(dx, dz) / dt : 0;
+      this._prevCreaturePos.set(o.id, { x: o.x, y: o.y || 0, z: o.z });
+
+      const ov = this._creatureAnims.get(o.id);
+      if (ov) {
+        ov.timer -= dt;
+        if (ov.timer > 0) {
+          o.animState = ov.state;
+          continue;
+        }
+        this._creatureAnims.delete(o.id);
+      }
+
+      if (o.hitFlash && o.hitFlash > 0) {
+        o.animState = 'hurt';
+      } else if (!o.grounded && Math.abs(o.vy || 0) > 0.35) {
+        o.animState = 'jump';
+      } else if (speed > 0.25 || Math.hypot(o.vx || 0, o.vz || 0) > 0.2) {
+        o.animState = 'run';
+      } else if (!o.animState || o.animState === 'run' || o.animState === 'jump' || o.animState === 'hurt' || o.animState === 'talk' || o.animState === 'emote') {
+        o.animState = 'idle';
+      }
+    }
+  }
+
   loop(t) {
     if (this.destroyed) return;
     const dt = Math.min((t - this.last) / 1000, 0.05);
@@ -1015,6 +1062,7 @@ export class GameSession {
       this.sim.update(dt, merged);
     }
 
+    this._syncCreatureAnimStates(dt);
     this.renderer.draw(this.sim.objects, t / 1000, this.sim);
     this._updateOverlays();
     this.updateHud();
@@ -1109,6 +1157,8 @@ export class GameSession {
       try { this.platform.setKeepScreenOn({ keepScreenOn: false }); } catch (e) { /* noop */ }
     }
 
+    this._creatureAnims.clear();
+    this._prevCreaturePos.clear();
     this.renderer.endPlay();
     if (this.soundPlayer && typeof this.soundPlayer.destroy === 'function') {
       this.soundPlayer.destroy();

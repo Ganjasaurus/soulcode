@@ -7,6 +7,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { clone as cloneSkeleton } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { OCCLUDER_KINDS, MERGE_LADDER, KEY_COLORS } from './contracts.js';
+import { attachCreatureToGroup } from './creature-runtime.js';
 
 const gltfLoader = new GLTFLoader();
 const objLoader = new OBJLoader();
@@ -1131,6 +1132,9 @@ export function makeToyMesh(o, assets, opts) {
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     g.add(mesh);
+  } else if (o.kind === 'creature') {
+    const asset = list.find((a) => a.id === o.assetId && a.kind === 'creature') || null;
+    attachCreatureToGroup(g, o, asset, { onMaterial: onMaterial });
   } else {
     const effectiveColor = (o.kind === 'key' || o.kind === 'door') ? getKeyColor(o) : c;
     const extraKey = o.kind === 'fruit' ? String(getFruitTier(o)) : '';
