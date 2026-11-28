@@ -1,0 +1,428 @@
+// RedNote 1080x1440 (3:4) Share Card Poster Generator & Viral Loop Modal for SoulCode v2.0.
+// - Synchronously captures WebGL/2D frame via renderer.captureFrame() so preserveDrawingBuffer:false never blanks
+// - Composites a 1080x1440 (3:4) bilingual poster (game screenshot + title + metrics + optional <=600-char SOUL1: code)
+// - Connects writeTempFile -> postNote, saveImageToPhotosAlbum, share, interactionOpenApi (post_comment), and rewardAuthor.
+// Zero external URLs, zero navigator.clipboard, zero <form>, Chrome 61 compatible.
+
+import { CODEC_LIMITS, LIMITS } from './contracts.js';
+import { tRednote } from './i18n/rednote.js';
+import {
+  xhsSdk,
+  postNoteWithImage,
+  saveImageDataUriToAlbum,
+  shareMiniTool,
+  openCommentComposer,
+  rewardAuthor,
+  canRewardAuthor,
+  registerShareCardModalHandler,
+} from './xhs-sdk.js';
+import { encodeShareCodeFallback, decodeShareCodeFallback } from './worker.js';
+
+function drawRoundedRect(ctx, x, y, w, h, r) {
+  var rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
+}
+
+function captureRendererCanvas(renderer, project, sceneIndex) {
+  if (!renderer) return null;
+  if (typeof renderer.captureFrame === 'function') {
+    try {
+      var cap = renderer.captureFrame();
+      if (cap) return cap;
+    } catch (e) {}
+  }
+  try {
+    var idx = Number(sceneIndex) || 0;
+    var sc = project && Array.isArray(project.scenes) ? project.scenes[idx] || project.scenes[0] : null;
+    if (sc && typeof renderer.draw === 'function') {
+      renderer.draw(sc.objects || [], (typeof performance !== 'undefined' ? performance.now() : 0) / 1000);
+    }
+  } catch (e) {}
+  return renderer.canvas || null;
+}
+
+export function renderShareCardDataUrl(options) {
+  var opts = options || {};
+  var project = opts.project || { name: 'SoulCode World', mode: '3d', genre: 'quest', scenes: [{ objects: [] }], rules: { targetScore: 5 } };
+  var lang = opts.lang || (typeof document !== 'undefined' && document.documentElement && document.documentElement.lang === 'en' ? 'en' : 'zh-CN');
+  var shareCode = typeof opts.shareCode === 'string' ? opts.shareCode : '';
+  if (!shareCode) {
+    try {
+      shareCode = encodeShareCodeFallback(project, { stripAssets: true });
+    } catch (e) {
+      shareCode = '';
+    }
+  }
+
+  if (typeof document === 'undefined') return '';
+  var card = document.createElement('canvas');
+  card.width = 1080;
+  card.height = 1440;
+  var ctx = card.getContext('2d');
+  if (!ctx) return '';
+
+  // 1. Deep Studio Radial Gradient Background
+  var bg = ctx.createLinearGradient(0, 0, 1080, 1440);
+  bg.addColorStop(0, '#101d29');
+  bg.addColorStop(0.55, '#152836');
+  bg.addColorStop(1, '#0c151e');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 1080, 1440);
+
+  // Subtle decorative glow
+  var glow = ctx.createRadialGradient(540, 480, 60, 540, 480, 580);
+  glow.addColorStop(0, 'rgba(97, 223, 243, 0.22)');
+  glow.addColorStop(1, 'rgba(97, 223, 243, 0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, 1080, 1440);
+
+  // 2. Outer Card Border
+  drawRoundedRect(ctx, 36, 36, 1008, 1368, 42);
+  ctx.strokeStyle = 'rgba(110, 225, 245, 0.32)';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  // 3. Header Pill & Mode Badge
+  ctx.fillStyle = '#61dff3';
+  ctx.font = '700 28px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+  ctx.fillText(lang === 'en' ? 'SOULCODE STUDIO' : '灵码工坊 · SOULCODE', 78, 108);
+
+  var modeLabel = String((project.mode || '3d')).toUpperCase() + ' · ' + String(project.genre || 'WORLD').toUpperCase();
+  ctx.font = '700 24px system-ui, sans-serif';
+  var mWidth = Math.max(160, ctx.measureText(modeLabel).width + 44);
+  drawRoundedRect(ctx, 1002 - mWidth, 72, mWidth, 48, 24);
+  ctx.fillStyle = 'rgba(97, 223, 243, 0.16)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(97, 223, 243, 0.55)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.fillStyle = '#d8f8ff';
+  ctx.fillText(modeLabel, 1002 - mWidth + 22, 104);
+
+  // 4. Framed Game Viewport Snapshot (924 x 720)
+  var snapX = 78;
+  var snapY = 148;
+  var snapW = 924;
+  var snapH = 720;
+
+  ctx.save();
+  drawRoundedRect(ctx, snapX, snapY, snapW, snapH, 28);
+  ctx.fillStyle = '#172c38';
+  ctx.fill();
+  ctx.clip();
+
+  var srcCanvas = opts.sourceCanvas || captureRendererCanvas(opts.renderer, project, opts.sceneIndex);
+  var drewSnapshot = false;
+  if (srcCanvas && srcCanvas.width > 0 && srcCanvas.height > 0) {
+    try {
+      var sw = srcCanvas.width;
+      var sh = srcCanvas.height;
+      var scale = Math.max(snapW / sw, snapH / sh);
+      var dw = sw * scale;
+      var dh = sh * scale;
+      ctx.drawImage(srcCanvas, snapX + (snapW - dw) / 2, snapY + (snapH - dh) / 2, dw, dh);
+      drewSnapshot = true;
+    } catch (e) {}
+  }
+
+  if (!drewSnapshot) {
+    var fallbackGrad = ctx.createRadialGradient(540, 500, 40, 540, 500, 460);
+    fallbackGrad.addColorStop(0, '#2b5868');
+    fallbackGrad.addColorStop(1, '#132530');
+    ctx.fillStyle = fallbackGrad;
+    ctx.fillRect(snapX, snapY, snapW, snapH);
+    ctx.fillStyle = '#7be6f8';
+    ctx.font = '700 84px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('✦', 540, 530);
+    ctx.textAlign = 'left';
+  }
+  ctx.restore();
+
+  drawRoundedRect(ctx, snapX, snapY, snapW, snapH, 28);
+  ctx.strokeStyle = 'rgba(138, 232, 248, 0.48)';
+  ctx.lineWidth = 4;
+  ctx.stroke();
+
+  // 5. Project Title & Metric Pills
+  var title = String(project.name || 'Crystal Quest').slice(0, 28);
+  ctx.fillStyle = '#f2fbff';
+  ctx.font = '700 54px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+  ctx.fillText(title, 78, 952);
+
+  var scenesCount = Array.isArray(project.scenes) ? project.scenes.length : 1;
+  var objectsCount = 0;
+  if (Array.isArray(project.scenes)) {
+    for (var s = 0; s < project.scenes.length; s++) {
+      var scObjs = project.scenes[s] && project.scenes[s].objects;
+      if (Array.isArray(scObjs)) objectsCount += scObjs.length;
+    }
+  }
+  var goalScore = (project.rules && project.rules.targetScore) || 0;
+
+  var badges = [
+    tRednote('xhs.badgeScenes', lang) + ' ' + scenesCount,
+    tRednote('xhs.badgeObjects', lang) + ' ' + objectsCount,
+    tRednote('xhs.badgeGoal', lang) + ' ' + (opts.score !== undefined ? opts.score : goalScore),
+  ];
+
+  var bx = 78;
+  var by = 988;
+  ctx.font = '600 26px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+  for (var b = 0; b < badges.length; b++) {
+    var bText = badges[b];
+    var bw = ctx.measureText(bText).width + 44;
+    drawRoundedRect(ctx, bx, by, bw, 54, 16);
+    ctx.fillStyle = 'rgba(30, 55, 70, 0.92)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(105, 206, 226, 0.4)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = '#bceff9';
+    ctx.fillText(bText, bx + 22, by + 36);
+    bx += bw + 18;
+  }
+
+  // 6. Compact SOUL1: Code Box (only printed on poster if <= 600 chars per @engine-opus #19)
+  drawRoundedRect(ctx, 78, 1076, 924, 210, 22);
+  ctx.fillStyle = 'rgba(15, 28, 38, 0.92)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(97, 223, 243, 0.3)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  if (shareCode && shareCode.length <= CODEC_LIMITS.posterMaxShareChars) {
+    ctx.fillStyle = '#7adceb';
+    ctx.font = '700 22px system-ui, sans-serif';
+    ctx.fillText('SOUL1 GAME CODE', 108, 1118);
+    ctx.fillStyle = '#d8eff6';
+    ctx.font = '500 20px monospace';
+    var lineLen = 58;
+    for (var lineIdx = 0; lineIdx < 4; lineIdx++) {
+      var slice = shareCode.slice(lineIdx * lineLen, (lineIdx + 1) * lineLen);
+      if (!slice) break;
+      ctx.fillText(slice, 108, 1156 + lineIdx * 30);
+    }
+  } else {
+    ctx.fillStyle = '#7adceb';
+    ctx.font = '700 28px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+    ctx.fillText(lang === 'en' ? 'Interactive 2D/3D World' : '互动 2D/3D 创想世界', 108, 1145);
+    ctx.fillStyle = '#a9cad8';
+    ctx.font = '500 24px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+    ctx.fillText(
+      lang === 'en'
+        ? 'Built with custom scenes, rules & behaviors in SoulCode Studio.'
+        : '包含自定义场景、地形方块与互动规则，打开小工具即可畅玩与改编。',
+      108,
+      1198
+    );
+  }
+
+  // 7. URL-free / QR-free Footer
+  ctx.fillStyle = '#89b4c4';
+  ctx.font = '600 26px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('✦  ' + tRednote('xhs.posterFooter', lang) + '  ✦', 540, 1352);
+  ctx.textAlign = 'left';
+
+  try {
+    return card.toDataURL('image/jpeg', 0.92);
+  } catch (e) {
+    return '';
+  }
+}
+
+export function openShareCardModal(ctx) {
+  if (typeof document === 'undefined') return null;
+  var opts = ctx || {};
+  var project = opts.project || { name: 'Crystal Quest', mode: '3d', genre: 'quest', scenes: [{ objects: [] }], rules: { targetScore: 5 } };
+  var lang = typeof opts.getLang === 'function'
+    ? opts.getLang()
+    : (opts.lang || (document.documentElement && document.documentElement.lang === 'en' ? 'en' : 'zh-CN'));
+  var toast = typeof opts.toast === 'function' ? opts.toast : function () {};
+
+  var shareCode = '';
+  try {
+    shareCode = encodeShareCodeFallback(project, { stripAssets: true });
+  } catch (e) {
+    shareCode = '';
+  }
+
+  var posterDataUrl = renderShareCardDataUrl({
+    project: project,
+    renderer: opts.renderer,
+    sceneIndex: opts.sceneIndex,
+    lang: lang,
+    shareCode: shareCode,
+    score: opts.score,
+  });
+
+  var existing = document.getElementById('xhs-share-modal');
+  if (existing && existing.parentNode) {
+    existing.parentNode.removeChild(existing);
+  }
+
+  var dlg = document.createElement('dialog');
+  dlg.id = 'xhs-share-modal';
+  dlg.className = 'xhs-modal xhs-share-modal';
+
+  var defaultTitle = Array.from(project.name || tRednote('share.defaultNoteTitle', lang))
+    .slice(0, LIMITS.xhsPostTitleChars)
+    .join('');
+  var defaultContent = tRednote('share.defaultNoteContent', lang);
+
+  dlg.innerHTML =
+    '<div class="modal-top">' +
+      '<span class="tiny-label">' + tRednote('share.title', lang) + '</span>' +
+      '<button type="button" class="icon-button" id="xhs-share-close" aria-label="' + tRednote('xhs.close', lang) + '">✕</button>' +
+    '</div>' +
+    '<div class="xhs-share-layout">' +
+      '<p class="xhs-lead">' + tRednote('share.subtitle', lang) + '</p>' +
+      '<div class="xhs-card-preview-wrap">' +
+        '<img id="xhs-card-preview-img" class="xhs-card-preview" alt="Share Card Preview" />' +
+      '</div>' +
+      '<div class="xhs-share-fields">' +
+        '<div class="xhs-field-group">' +
+          '<label class="xhs-field-label" for="xhs-note-title"><span>' + tRednote('share.noteTitleLabel', lang) + '</span></label>' +
+          '<input id="xhs-note-title" class="xhs-input" type="text" maxlength="20" />' +
+        '</div>' +
+        '<div class="xhs-field-group">' +
+          '<label class="xhs-field-label" for="xhs-note-content"><span>' + tRednote('share.noteContentLabel', lang) + '</span></label>' +
+          '<textarea id="xhs-note-content" class="xhs-textarea" maxlength="1000"></textarea>' +
+        '</div>' +
+      '</div>' +
+      '<div class="xhs-modal-actions">' +
+        '<button type="button" class="button primary xhs-action-primary" id="xhs-post-note-btn">' + tRednote('share.postNote', lang) + '</button>' +
+        '<button type="button" class="button xhs-action-secondary" id="xhs-save-album-btn">' + tRednote('share.saveAlbum', lang) + '</button>' +
+        '<button type="button" class="button xhs-action-secondary" id="xhs-share-card-btn">' + tRednote('share.shareFriend', lang) + '</button>' +
+        '<button type="button" class="button xhs-action-secondary" id="xhs-comment-btn">' + tRednote('share.postComment', lang) + '</button>' +
+      '</div>' +
+      '<button type="button" class="button wide-button xhs-tip-btn" id="xhs-reward-btn">' + tRednote('xhs.rewardAuthor', lang) + '</button>' +
+      '<div class="xhs-field-group">' +
+        '<label class="xhs-field-label" for="xhs-share-code-text"><span>' + tRednote('share.copyCodeHint', lang) + '</span></label>' +
+        '<textarea id="xhs-share-code-text" class="xhs-textarea xhs-code-textarea" readonly></textarea>' +
+      '</div>' +
+      '<div class="xhs-field-group">' +
+        '<textarea id="xhs-import-code-input" class="xhs-textarea xhs-code-textarea" placeholder="' + tRednote('share.importPlaceholder', lang) + '"></textarea>' +
+        '<button type="button" class="button wide-button" id="xhs-import-code-btn">' + tRednote('share.importCode', lang) + '</button>' +
+      '</div>' +
+    '</div>';
+
+  document.body.appendChild(dlg);
+
+  var previewImg = dlg.querySelector('#xhs-card-preview-img');
+  if (previewImg && posterDataUrl) previewImg.src = posterDataUrl;
+
+  var titleInput = dlg.querySelector('#xhs-note-title');
+  if (titleInput) titleInput.value = defaultTitle;
+
+  var contentInput = dlg.querySelector('#xhs-note-content');
+  if (contentInput) contentInput.value = defaultContent;
+
+  var codeBox = dlg.querySelector('#xhs-share-code-text');
+  if (codeBox) {
+    codeBox.value = shareCode;
+    codeBox.onclick = function () {
+      try { codeBox.select(); } catch (e) {}
+    };
+  }
+
+  var closeBtn = dlg.querySelector('#xhs-share-close');
+  var closeModal = function () {
+    if (typeof dlg.close === 'function') dlg.close();
+    else dlg.removeAttribute('open');
+  };
+  if (closeBtn) closeBtn.onclick = closeModal;
+
+  var postNoteBtn = dlg.querySelector('#xhs-post-note-btn');
+  if (postNoteBtn) {
+    postNoteBtn.onclick = async function () {
+      var res = await postNoteWithImage({
+        title: titleInput ? titleInput.value : defaultTitle,
+        content: contentInput ? contentInput.value : defaultContent,
+        imageDataUri: posterDataUrl,
+      });
+      toast(res && res.ok ? tRednote('share.noteOpened', lang) : tRednote('share.unsupported', lang));
+    };
+  }
+
+  var saveAlbumBtn = dlg.querySelector('#xhs-save-album-btn');
+  if (saveAlbumBtn) {
+    saveAlbumBtn.onclick = async function () {
+      var res = await saveImageDataUriToAlbum(posterDataUrl);
+      toast(res && res.ok ? tRednote('share.albumSaved', lang) : tRednote('share.unsupported', lang));
+    };
+  }
+
+  var shareBtn = dlg.querySelector('#xhs-share-card-btn');
+  if (shareBtn) {
+    shareBtn.onclick = async function () {
+      var res = await shareMiniTool({ type: 'image', imageDataUri: posterDataUrl });
+      toast(res && res.ok ? tRednote('share.sharedOk', lang) : tRednote('share.unsupported', lang));
+    };
+  }
+
+  var commentBtn = dlg.querySelector('#xhs-comment-btn');
+  if (commentBtn) {
+    commentBtn.onclick = async function () {
+      var msg = (contentInput ? contentInput.value : defaultContent) + (shareCode ? '\n' + shareCode.slice(0, 1200) : '');
+      var res = await openCommentComposer({
+        content: msg,
+        imageDataUri: posterDataUrl,
+        snapshotInfo: shareCode.slice(0, 1800),
+      });
+      toast(res && res.ok ? tRednote('share.commentOpened', lang) : tRednote('share.unsupported', lang));
+    };
+  }
+
+  var rewardBtn = dlg.querySelector('#xhs-reward-btn');
+  if (rewardBtn) {
+    canRewardAuthor().then(function (supported) {
+      if (!supported && xhsSdk.isXhsEnv()) {
+        rewardBtn.hidden = true;
+      }
+    });
+    rewardBtn.onclick = async function () {
+      var res = await rewardAuthor();
+      toast(res && res.ok ? tRednote('xhs.rewardThanks', lang) : tRednote('share.unsupported', lang));
+    };
+  }
+
+  var importBtn = dlg.querySelector('#xhs-import-code-btn');
+  var importInput = dlg.querySelector('#xhs-import-code-input');
+  if (importBtn && importInput) {
+    importBtn.onclick = function () {
+      try {
+        var rawCode = importInput.value.trim();
+        var decoded = decodeShareCodeFallback(rawCode);
+        if (typeof opts.onImportProject === 'function') {
+          opts.onImportProject(decoded);
+        }
+        toast(tRednote('share.importSuccess', lang));
+        closeModal();
+      } catch (e) {
+        toast(tRednote('share.importError', lang));
+      }
+    };
+  }
+
+  if (typeof dlg.showModal === 'function') {
+    dlg.showModal();
+  } else {
+    dlg.setAttribute('open', '');
+  }
+  return dlg;
+}
+
+registerShareCardModalHandler(openShareCardModal);
+
+export default {
+  renderShareCardDataUrl: renderShareCardDataUrl,
+  openShareCardModal: openShareCardModal,
+};
