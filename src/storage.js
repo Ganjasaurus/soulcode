@@ -1,5 +1,199 @@
-let db;
-async function database(){if(db)return db;return new Promise((resolve,reject)=>{const r=indexedDB.open('soulcode-studio',1);r.onupgradeneeded=()=>r.result.createObjectStore('projects',{keyPath:'id'});r.onsuccess=()=>{db=r.result;resolve(db);};r.onerror=()=>reject(r.error);});}
-export async function saveProject(p){const d=await database();return new Promise((resolve,reject)=>{const tx=d.transaction('projects','readwrite');tx.objectStore('projects').put(p);tx.oncomplete=()=>{try{localStorage.setItem('soulcode-last',p.id);}catch{}resolve();};tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('Saving was interrupted'));});}
-export async function allProjects(){const d=await database();return new Promise((resolve,reject)=>{const r=d.transaction('projects').objectStore('projects').getAll();r.onsuccess=()=>resolve(r.result.sort((a,b)=>b.updated-a.updated));r.onerror=()=>reject(r.error);});}
-export function download(blob,name){const u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download=name;document.body?.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000);}
+// Project storage facade. NEVER hangs: every backend call has a deadline and falls through
+// platform (xhs) -> IndexedDB -> localStorage -> memory. Templates / Import never depend on it.
+import {XHS_STORAGE_KEYS, getPlatform} from './contracts.js';
+import {exportFile} from './export-file.js';
+
+const DB_NAME = 'soulcode-studio', STORE = 'projects';
+const OPEN_MS = 1500, OP_MS = 4000;
+const LS_PREFIX = XHS_STORAGE_KEYS.PROJ_PREFIX, LS_INDEX = XHS_STORAGE_KEYS.INDEX;
+const LEGACY_LAST = 'soulcode-last';
+
+const memory = new Map();
+let mode = '';          // '' = not resolved yet
+let dbPromise = null;
+
+function deadline(promise, ms, label) {
+  return new Promise((resolve, reject) => {
+    let done = false;
+    const timer = setTimeout(() => { if (!done) { done = true; reject(new Error((label || 'storage') + ' timed out')); } }, ms);
+    promise.then(
+      v => { if (!done) { done = true; clearTimeout(timer); resolve(v); } },
+      e => { if (!done) { done = true; clearTimeout(timer); reject(e); } }
+    );
+  });
+}
+
+function platformStore() {
+  try {
+    const s = getPlatform().storage;
+    return s && typeof s.getItem === 'function' && typeof s.setItem === 'function' ? s : null;
+  } catch (e) { return null; }
+}
+
+function openDb() {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((resolve, reject) => {
+    let r;
+    try {
+      if (typeof indexedDB === 'undefined' || !indexedDB) { reject(new Error('indexedDB unavailable')); return; }
+      r = indexedDB.open(DB_NAME, 1);
+    } catch (e) { reject(e); return; }
+    r.onupgradeneeded = () => { try { r.result.createObjectStore(STORE, {keyPath: 'id'}); } catch (e) { /* exists */ } };
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error || new Error('indexedDB error'));
+    r.onblocked = () => reject(new Error('indexedDB blocked'));
+  });
+  dbPromise.catch(() => { dbPromise = null; });
+  return deadline(dbPromise, OPEN_MS, 'indexedDB open');
+}
+
+function idbRequest(kind, arg) {
+  return openDb().then(db => deadline(new Promise((resolve, reject) => {
+    let tx;
+    try { tx = db.transaction(STORE, kind === 'put' || kind === 'delete' ? 'readwrite' : 'readonly'); } catch (e) { reject(e); return; }
+    const os = tx.objectStore(STORE);
+    let req;
+    if (kind === 'put') req = os.put(arg);
+    else if (kind === 'delete') req = os.delete(arg);
+    else if (kind === 'get') req = os.get(arg);
+    else req = os.getAll();
+    tx.oncomplete = () => resolve(req ? req.result : undefined);
+    tx.onerror = () => reject(tx.error || new Error('indexedDB transaction failed'));
+    tx.onabort = () => reject(tx.error || new Error('Saving was interrupted'));
+  }), OP_MS, 'indexedDB ' + kind));
+}
+
+function lsRead(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
+function lsWrite(key, value) { try { localStorage.setItem(key, value); return true; } catch (e) { return false; } }
+function lsIndex() {
+  const raw = lsRead(LS_INDEX);
+  if (!raw) return [];
+  try { const v = JSON.parse(raw); return Array.isArray(v) ? v : []; } catch (e) { return []; }
+}
+
+async function resolveMode() {
+  if (mode) return mode;
+  if (platformStore()) { mode = 'xhs'; return mode; }
+  try { await openDb(); mode = 'idb'; } catch (e) { mode = lsWrite('sc.probe', '1') ? 'local' : 'memory'; }
+  return mode;
+}
+
+export function backend() { return mode || 'memory'; }
+export function persistent() { return backend() !== 'memory'; }
+
+export function lastId() {
+  const p = platformStore();
+  const cached = p && typeof p.getCached === 'function' ? p.getCached(XHS_STORAGE_KEYS.LAST_ID) : '';
+  return cached || lsRead(LEGACY_LAST) || lsRead(XHS_STORAGE_KEYS.LAST_ID) || '';
+}
+
+function rememberLast(id) {
+  lsWrite(LEGACY_LAST, id);
+  const p = platformStore();
+  try {
+    if (p && typeof p.setItemCachedSync === 'function') p.setItemCachedSync(XHS_STORAGE_KEYS.LAST_ID, id);
+    else if (p) p.setItem(XHS_STORAGE_KEYS.LAST_ID, id);
+  } catch (e) { /* ignore */ }
+}
+
+function summary(p) { return {id: p.id, name: p.name, updated: p.updated}; }
+
+async function xhsIndex(p) {
+  try {
+    const raw = await deadline(Promise.resolve(p.getItem(XHS_STORAGE_KEYS.INDEX)), OP_MS, 'xhs index');
+    if (!raw) return [];
+    const v = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return Array.isArray(v) ? v : [];
+  } catch (e) { return []; }
+}
+
+async function writeThrough(m, project) {
+  if (m === 'xhs') {
+    const p = platformStore();
+    if (typeof p.saveLargeProject === 'function') await deadline(Promise.resolve(p.saveLargeProject(project.id, project)), OP_MS, 'xhs save');
+    else await deadline(Promise.resolve(p.setItem(XHS_STORAGE_KEYS.PROJ_PREFIX + project.id, JSON.stringify(project))), OP_MS, 'xhs save');
+    const idx = (await xhsIndex(p)).filter(x => x.id !== project.id);
+    idx.push(summary(project));
+    await deadline(Promise.resolve(p.setItem(XHS_STORAGE_KEYS.INDEX, JSON.stringify(idx))), OP_MS, 'xhs index save');
+    return;
+  }
+  if (m === 'idb') { await idbRequest('put', project); return; }
+  if (m === 'local') {
+    if (!lsWrite(LS_PREFIX + project.id, JSON.stringify(project))) throw new Error('localStorage full');
+    const idx = lsIndex().filter(x => x.id !== project.id);
+    idx.push(summary(project));
+    lsWrite(LS_INDEX, JSON.stringify(idx));
+    return;
+  }
+  throw new Error('memory');
+}
+
+export async function saveProject(project) {
+  memory.set(project.id, project);
+  rememberLast(project.id);
+  let m = await resolveMode();
+  try {
+    await writeThrough(m, project);
+  } catch (e) {
+    // Degrade one step at a time so a blocked/full backend never loses the session's work.
+    if (m === 'xhs' || m === 'idb') {
+      mode = 'local';
+      try { await writeThrough('local', project); return; } catch (e2) { /* fall to memory */ }
+    }
+    mode = 'memory';
+    throw new Error('Saving is not available on this device');
+  }
+}
+
+export async function allProjects() {
+  const m = await resolveMode();
+  let list = [];
+  try {
+    if (m === 'idb') list = await idbRequest('getAll');
+    else if (m === 'xhs') {
+      const p = platformStore(), idx = await xhsIndex(p);
+      for (const s of idx) { const full = await loadProject(s.id); if (full) list.push(full); }
+    } else if (m === 'local') {
+      for (const s of lsIndex()) { const raw = lsRead(LS_PREFIX + s.id); if (raw) { try { list.push(JSON.parse(raw)); } catch (e) { /* skip */ } } }
+    }
+  } catch (e) { list = []; }
+  const seen = new Set(list.map(p => p.id));
+  memory.forEach((p, id) => { if (!seen.has(id)) list.push(p); });
+  return list.sort((a, b) => (b.updated || 0) - (a.updated || 0));
+}
+
+export async function loadProject(id) {
+  const m = await resolveMode();
+  try {
+    if (m === 'idb') { const p = await idbRequest('get', id); if (p) return p; }
+    else if (m === 'xhs') {
+      const s = platformStore();
+      if (typeof s.loadLargeProject === 'function') { const p = await deadline(Promise.resolve(s.loadLargeProject(id)), OP_MS, 'xhs load'); if (p) return typeof p === 'string' ? JSON.parse(p) : p; }
+      else { const raw = await deadline(Promise.resolve(s.getItem(XHS_STORAGE_KEYS.PROJ_PREFIX + id)), OP_MS, 'xhs load'); if (raw) return JSON.parse(raw); }
+    } else if (m === 'local') {
+      const raw = lsRead(LS_PREFIX + id); if (raw) return JSON.parse(raw);
+    }
+  } catch (e) { /* fall through to memory */ }
+  return memory.get(id) || null;
+}
+
+export async function deleteProject(id) {
+  memory.delete(id);
+  const m = await resolveMode();
+  try {
+    if (m === 'idb') await idbRequest('delete', id);
+    else if (m === 'xhs') {
+      const s = platformStore();
+      if (typeof s.deleteLargeProject === 'function') await deadline(Promise.resolve(s.deleteLargeProject(id)), OP_MS, 'xhs delete');
+      else if (typeof s.removeItem === 'function') await deadline(Promise.resolve(s.removeItem(XHS_STORAGE_KEYS.PROJ_PREFIX + id)), OP_MS, 'xhs delete');
+      const idx = (await xhsIndex(s)).filter(x => x.id !== id);
+      await deadline(Promise.resolve(s.setItem(XHS_STORAGE_KEYS.INDEX, JSON.stringify(idx))), OP_MS, 'xhs index save');
+    } else if (m === 'local') {
+      try { localStorage.removeItem(LS_PREFIX + id); } catch (e) { /* ignore */ }
+      lsWrite(LS_INDEX, JSON.stringify(lsIndex().filter(x => x.id !== id)));
+    }
+  } catch (e) { /* best effort */ }
+}
+
+// Back-compat re-export (the standard build downloads via an <a>; RedNote aliases export-file.js).
+export const download = exportFile;
