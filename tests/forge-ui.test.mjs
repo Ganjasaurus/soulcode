@@ -33,6 +33,9 @@ import {
   packFlipnoteStrip,
   makeDefaultFlipnote,
   bakeFlipnoteStrip,
+  decodePngRgbaSync,
+  hydrateFlipnoteDocFromStrip,
+  mountFlipnoteCanvas,
   makeShowcaseCreature,
   flipnoteCss,
 } from '../src/forge/flipnote-canvas.js';
@@ -43,8 +46,12 @@ import {
   buildFallbackRigPreset,
   computeFallbackSkinWeights,
   buildFallbackClayMesh,
+  brushSizeToRadius,
+  unwrapMocapPoseEvent,
   creatureForgeCss,
 } from '../src/forge/creature-forge.js';
+import * as clayEngine from '../src/forge/clay-engine.js';
+import { createMemoryManager } from '../src/memory-manager.js';
 import { tokenizeJs } from './ui-lint.test.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -296,4 +303,159 @@ test('Chrome 61 & RedNote lint: creatureForgeCss, flipnoteCss, and forge JS sour
     assert.equal(/\.at\s*\(|\.replaceAll\s*\(|\bObject\.fromEntries\b|\bglobalThis\b|\bstructuredClone\b/.test(code), false, rel + ': ES2019+ API banned');
     assert.deepEqual(findBannedTerms(tok.strings), [], rel + ': banned moderation term found');
   }
+});
+
+test('Step 4b regression: custom Flipnote strip hydration & byte-exact preservation on creature re-open', () => {
+  const customDoc = createFlipnoteDoc({ size: 64, frames: 4, fps: 8, projection: 'face' });
+  flipDrawBrush(customDoc, {
+    frame: 0,
+    layer: 1,
+    brush: 'pen',
+    color: '#41d9f2',
+    brushSize: 1,
+    x0: 12,
+    y0: 18,
+    x1: 12,
+    y1: 18,
+  });
+  flipDrawBrush(customDoc, {
+    frame: 2,
+    layer: 1,
+    brush: 'pen',
+    color: '#ff5983',
+    brushSize: 1,
+    x0: 40,
+    y0: 30,
+    x1: 40,
+    y1: 30,
+  });
+  const customFlip = bakeFlipnoteStrip(customDoc);
+
+  // Sync PNG decode + hydration recovers custom pixels across frames
+  const png = decodePngRgbaSync(customFlip.src);
+  assert.ok(png && png.width === 256 && png.height === 64);
+  const hydrated = hydrateFlipnoteDocFromStrip(customFlip);
+  assert.ok(hydrated && hydrated.hydratedFromStrip === true);
+  assert.equal(hydrated.frames.length, 4);
+  const f0 = compositeFlipnoteFrame(hydrated, 0);
+  const f2 = compositeFlipnoteFrame(hydrated, 2);
+  assert.equal(f0[(18 * 64 + 12) * 4], 0x41);
+  assert.equal(f0[(18 * 64 + 12) * 4 + 3], 255);
+  assert.equal(f2[(30 * 64 + 40) * 4], 0xff);
+  assert.equal(f2[(30 * 64 + 40) * 4 + 3], 255);
+
+  // Headless mountFlipnoteCanvas preserves custom src untouched when clean
+  const padHandle = mountFlipnoteCanvas(null, { initialFlipnote: customFlip, projection: 'wrap' });
+  assert.equal(padHandle.isDirty(), false);
+  const cleanBake = padHandle.bake();
+  assert.equal(cleanBake.src, customFlip.src);
+  assert.equal(cleanBake.projection, 'wrap');
+  padHandle.destroy();
+
+  // Re-opening an existing creature in Creature Forge and saving without Flipnote edits preserves custom art
+  const baseAsset = makeShowcaseCreature('en');
+  baseAsset.creature.flipnote = Object.assign({}, customFlip);
+  const forge = openCreatureForge({ container: null, asset: baseAsset });
+  const saved = forge.save();
+  assert.equal(saved.creature.flipnote.src, customFlip.src);
+
+  // Drawing a new stroke onto hydrated doc keeps original custom pixels + new stroke
+  flipDrawBrush(hydrated, {
+    frame: 0,
+    layer: 1,
+    brush: 'pen',
+    color: '#ffe066',
+    brushSize: 1,
+    x0: 50,
+    y0: 50,
+    x1: 50,
+    y1: 50,
+  });
+  const editedComp0 = compositeFlipnoteFrame(hydrated, 0);
+  assert.equal(editedComp0[(18 * 64 + 12) * 4], 0x41, 'original cyan pixel must remain intact');
+  assert.equal(editedComp0[(50 * 64 + 50) * 4], 0xff, 'newly drawn yellow pixel must be present');
+});
+
+test('Step 4b regression: Sculpt brush size radius scaling, lockstep Undo/Redo, Mocap envelope, and temp RAM purge', () => {
+  // 1. Brush size -> SDF radius monotonicity & voxel reach
+  assert.ok(brushSizeToRadius(0.10) < brushSizeToRadius(0.25));
+  assert.ok(brushSizeToRadius(0.25) < brushSizeToRadius(0.55));
+
+  const fSmall = openCreatureForge({ container: null, clayEngine });
+  const rSmall = fSmall.applySculptStroke({ tool: 'add', pos: [0, 0.4, 0.52], size: 0.10, strength: 0.85, mirrorX: false });
+  fSmall.destroy();
+
+  const fLarge = openCreatureForge({ container: null, clayEngine });
+  const rLarge = fLarge.applySculptStroke({ tool: 'add', pos: [0, 0.4, 0.52], size: 0.52, strength: 0.85, mirrorX: false });
+  fLarge.destroy();
+
+  assert.equal(rSmall.changed, true);
+  assert.equal(rLarge.changed, true);
+  assert.ok(rLarge.affectedVoxels > rSmall.affectedVoxels * 2, 'larger brush size must affect significantly more SDF voxels');
+
+  // 2. Sculpt 2 strokes -> Undo 1 -> Save keeps stroke 1 in both clay.strokes and clay.data; Redo restores stroke 2
+  const mem = createMemoryManager({ tier: 'low' });
+  assert.equal(mem.getStats().usedBytes, 0);
+
+  const forge = openCreatureForge({ container: null, clayEngine, memoryManager: mem });
+  assert.ok(mem.getStats().usedBytes > 0, 'temp:forge-preview lease must register preview bytes');
+  assert.equal(mem.getStats().entries, 1);
+
+  const s1 = forge.applySculptStroke({ tool: 'add', pos: [0.28, 0.42, 0.45], size: 0.26, strength: 0.85 });
+  assert.equal(s1.changed, true);
+  assert.equal(mem.getStats().entries, 1, 'updating preview mesh must update temp:forge-preview in place');
+  const afterS1 = forge.getAsset();
+  assert.equal(afterS1.creature.clay.strokes.length, 1);
+  assert.ok(typeof afterS1.creature.clay.data === 'string' && afterS1.creature.clay.data.length > 20);
+
+  const s2 = forge.applySculptStroke({ tool: 'carve', pos: [0, 0.1, 0.52], size: 0.30, strength: 0.9, mirrorX: false });
+  assert.equal(s2.changed, true);
+  const afterS2 = forge.getAsset();
+  assert.equal(afterS2.creature.clay.strokes.length, 2);
+  assert.notEqual(afterS2.creature.clay.data, afterS1.creature.clay.data);
+
+  // Undo once -> must revert SDF field AND strokes back to S1
+  assert.equal(forge.undo(), true);
+  const undoneOnce = forge.getAsset();
+  assert.equal(undoneOnce.creature.clay.strokes.length, 1);
+  assert.equal(undoneOnce.creature.clay.data, afterS1.creature.clay.data);
+
+  // Redo once -> must restore S2
+  assert.equal(forge.redo(), true);
+  const redone = forge.getAsset();
+  assert.equal(redone.creature.clay.strokes.length, 2);
+  assert.equal(redone.creature.clay.data, afterS2.creature.clay.data);
+
+  // Undo twice -> 0 strokes, clean preset without clay.data bloat, then destroy purges temp RAM to 0
+  assert.equal(forge.undo(), true);
+  assert.equal(forge.undo(), true);
+  assert.equal(forge.undo(), false);
+  const cleanAgain = forge.getAsset();
+  assert.equal(cleanAgain.creature.clay.strokes.length, 0);
+  assert.equal(Boolean(cleanAgain.creature.clay.data), false);
+
+  forge.destroy();
+  assert.equal(mem.getStats().usedBytes, 0, 'destroy() must purge temp:forge-preview back to 0 bytes');
+  assert.equal(mem.getStats().entries, 0);
+
+  // 3. Mocap onPose envelope unwrapping
+  const env = unwrapMocapPoseEvent({
+    tracking: { headYaw: 0.42, headPitch: -0.31, mouthOpen: 0.72, expression: 'talk' },
+    pose: [[0.1, 0.2, 0]],
+    expression: 'happy',
+    source: 'camera',
+  });
+  assert.equal(env.nx, 0.42);
+  assert.equal(env.ny, -0.31);
+  assert.equal(env.boost, true);
+  assert.equal(env.expression, 'happy');
+  assert.deepEqual(env.pose, [[0.1, 0.2, 0]]);
+  assert.equal(env.source, 'camera');
+
+  const flat = unwrapMocapPoseEvent({ headYaw: -0.2, headPitch: 0.15, mouthOpen: 0.1, expression: 'blink' });
+  assert.equal(flat.nx, -0.2);
+  assert.equal(flat.ny, 0.15);
+  assert.equal(flat.boost, false);
+  assert.equal(flat.expression, 'blink');
+  assert.equal(flat.pose, null);
 });

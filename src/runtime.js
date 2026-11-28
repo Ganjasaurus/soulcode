@@ -279,11 +279,13 @@ export class GameSession {
     soundPlayer = null,
     platform = null,
     onStop = () => {},
+    onPauseChange = null,
   }) {
     this.host = host;
     this.project = project;
     this.startIndex = sceneIndex;
     this.onStop = onStop;
+    this.onPauseChange = typeof onPauseChange === 'function' ? onPauseChange : null;
     this.ownsRenderer = !renderer;
     this.lang = lang || project.lang || (typeof document !== 'undefined' && /^zh/i.test(document.documentElement.lang || '') ? 'zh-CN' : 'en');
     this.t = typeof t === 'function' ? t : (key, params) => renderTranslate(this.lang, key, params);
@@ -307,6 +309,7 @@ export class GameSession {
     this.input = mergeInputChannels(this.channels);
     this.lastInputSource = 'keyboard';
     this._padPrev = { a: false, b: false, menu: false, up: false, down: false, left: false, right: false };
+    this._suppressPadActionUntilRelease = false;
     this._cardButtons = [];
     this._cardActions = [];
     this._cardIndex = 0;
@@ -548,9 +551,20 @@ export class GameSession {
     }
   }
 
+  setPaused(nextPaused) {
+    const next = Boolean(nextPaused);
+    const changed = this.paused !== next;
+    this.paused = next;
+    if (changed && this.onPauseChange) {
+      try { this.onPauseChange(this.paused); } catch (e) { /* noop */ }
+    }
+    return this.paused;
+  }
+
   reset() {
-    this.paused = false;
+    this.setPaused(false);
     this._isPauseCard = false;
+    this._suppressPadActionUntilRelease = Boolean(this._padPrev && this._padPrev.a);
     this.overlay.hidden = true;
     this._cardButtons = [];
     this._cardActions = [];
@@ -751,7 +765,7 @@ export class GameSession {
   }
 
   showCard(mark, title, text, buttons, opts = {}) {
-    this.paused = true;
+    this.setPaused(true);
     this._isPauseCard = Boolean(opts.isPause);
     clearChannel(this.channels.keyboard);
     clearChannel(this.channels.touch);
@@ -795,23 +809,28 @@ export class GameSession {
     this._applyCardFocus();
   }
 
-  _activateCardIndex(index) {
+  _activateCardIndex(index, fromGamepadA) {
     const entry = this._cardActions[index];
     this.overlay.hidden = true;
-    this.paused = false;
     this._isPauseCard = false;
     this._cardButtons = [];
     this._cardActions = [];
+    if (fromGamepadA) {
+      this._suppressPadActionUntilRelease = true;
+      this.channels.gamepad.action = false;
+      this.channels.gamepad.jump = false;
+    }
+    this.setPaused(false);
     if (entry && typeof entry.action === 'function') entry.action();
   }
 
   _closePauseCard() {
     if (!this._isPauseCard) return;
     this.overlay.hidden = true;
-    this.paused = false;
     this._isPauseCard = false;
     this._cardButtons = [];
     this._cardActions = [];
+    this.setPaused(false);
     this.note(this.t('play.resumed'));
   }
 
@@ -967,7 +986,7 @@ export class GameSession {
       this._closePauseCard();
       return false;
     }
-    this.paused = !this.paused;
+    this.setPaused(!this.paused);
     clearChannel(this.channels.keyboard);
     clearChannel(this.channels.touch);
     clearChannel(this.channels.gamepad);
@@ -1033,11 +1052,19 @@ export class GameSession {
     } else if (!this.overlay.hidden && this._cardButtons.length) {
       if (padEdges.navUp) this._moveCardFocus(-1);
       else if (padEdges.navDown) this._moveCardFocus(1);
-      else if (padEdges.a) this._activateCardIndex(this._cardIndex);
+      else if (padEdges.a) this._activateCardIndex(this._cardIndex, true);
       else if (padEdges.b) {
         if (this._isPauseCard) this._closePauseCard();
-        else if (this._cardButtons.length > 1) this._activateCardIndex(this._cardButtons.length - 1);
+        else if (this._cardButtons.length > 1) this._activateCardIndex(this._cardButtons.length - 1, false);
       }
+    }
+
+    // Suppress gamepad action/jump bleed after pressing A on a card until button A is released
+    if (!this._padPrev.a) {
+      this._suppressPadActionUntilRelease = false;
+    } else if (this._suppressPadActionUntilRelease) {
+      this.channels.gamepad.action = false;
+      this.channels.gamepad.jump = false;
     }
 
     // P0 Fix: Merge isolated channels cleanly every frame

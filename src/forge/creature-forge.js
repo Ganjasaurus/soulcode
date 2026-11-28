@@ -580,6 +580,37 @@ function makeFallbackFlipnoteStrip(size) {
   };
 }
 
+export function brushSizeToRadius(size) {
+  const sz = Number.isFinite(Number(size)) ? Number(size) : 0.22;
+  return clamp(Math.round(sz * 165) / 100, 0.08, 1.15);
+}
+
+export function unwrapMocapPoseEvent(evt) {
+  if (!evt || typeof evt !== 'object') {
+    return { nx: 0, ny: 0, boost: false, expression: null, pose: null, tracking: null, source: '' };
+  }
+  const trk = (evt.tracking && typeof evt.tracking === 'object') ? evt.tracking : evt;
+  const rawX = trk.headYaw !== undefined ? Number(trk.headYaw) : Number(trk.bodyX);
+  const rawY = trk.headPitch !== undefined ? Number(trk.headPitch) : Number(trk.bodyY);
+  const nx = clamp(Number.isFinite(rawX) ? rawX : 0, -1, 1);
+  const ny = clamp(Number.isFinite(rawY) ? rawY : 0, -1, 1);
+  const mouth = Number(trk.mouthOpen) || 0;
+  const arms = Math.max(Number(trk.leftArm) || 0, Number(trk.rightArm) || 0);
+  const boost = mouth > 0.45 || arms > 0.65;
+  const exprRaw = evt.expression || trk.expression || '';
+  const expression = FLIP_EXPRESSIONS.indexOf(exprRaw) >= 0 ? exprRaw : null;
+  const pose = Array.isArray(evt.pose) && evt.pose.length ? evt.pose : null;
+  return {
+    nx: nx,
+    ny: ny,
+    boost: boost,
+    expression: expression,
+    pose: pose,
+    tracking: trk,
+    source: typeof evt.source === 'string' ? evt.source : '',
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Localized Label Helper (uses ctx.t('forge.*') when present, with en/zh-CN fallback)
 // ---------------------------------------------------------------------------
@@ -728,8 +759,13 @@ export function openCreatureForge(ctx) {
   let projection = (initFlip && FLIP_PROJECTIONS.indexOf(initFlip.projection) >= 0) ? initFlip.projection : 'face';
   let flipDoc = null;
   let flipBaked = null;
+  let flipEdited = false;
   if (initFlip && initFlip.src) {
     flipBaked = Object.assign({}, initFlip);
+    if (flipMod && typeof flipMod.hydrateFlipnoteDocFromStrip === 'function') {
+      flipDoc = flipMod.hydrateFlipnoteDocFromStrip(initFlip);
+      if (flipDoc) flipDoc.projection = projection;
+    }
   } else if (flipMod && typeof flipMod.makeDefaultFlipnote === 'function' && typeof flipMod.bakeFlipnoteStrip === 'function') {
     flipDoc = flipMod.makeDefaultFlipnote(clayState.preset, FORGE_LIMITS.defaultFlipSize);
     flipDoc.projection = projection;
@@ -755,6 +791,7 @@ export function openCreatureForge(ctx) {
   // Clips & Mocap state
   const clips = Object.assign({}, (initCreature && initCreature.clips) || {});
   let puppet = { nx: 0, ny: 0, boost: false };
+  let liveMocapPose = null;
   let gyroEnabled = false;
   let stopGyroFn = null;
   let cameraActive = false;
@@ -775,6 +812,8 @@ export function openCreatureForge(ctx) {
   let glRenderer = null;
   let glScene = null;
   let glCamera = null;
+  let discGeo = null;
+  let discMat = null;
   let skinnedMesh = null;
   let flipTexture = null;
   let flipUniforms = null;
@@ -838,25 +877,8 @@ export function openCreatureForge(ctx) {
 
   const q = function (sel) { return root ? root.querySelector(sel) : null; };
   const qa = function (sel) { return root ? Array.prototype.slice.call(root.querySelectorAll(sel)) : []; };
-  let previewCanvas = null;
-  let gizmoCanvas = null;
-
-  if (!root) {
-    return {
-      getAsset: function () { return buildAssetObject(); },
-      setTab: function () {},
-      setExpression: function () {},
-      setPuppet: function () {},
-      startRecord: function () {},
-      stopRecord: function () {},
-      save: function () { return buildAssetObject(); },
-      close: function () {},
-      destroy: function () {},
-    };
-  }
-
-  previewCanvas = q('#forge-preview-canvas');
-  gizmoCanvas = q('#forge-gizmo-canvas');
+  const previewCanvas = q('#forge-preview-canvas');
+  const gizmoCanvas = q('#forge-gizmo-canvas');
 
   // -------------------------------------------------------------------------
   // Memory Manager Integration & Live RAM Pill
@@ -867,10 +889,15 @@ export function openCreatureForge(ctx) {
       previewBytes = meshBytes;
       if (memMgr && typeof memMgr.acquire === 'function') {
         try {
-          memMgr.release('forge-temp:preview');
-          const b = meshBytes;
-          memMgr.acquire('forge-temp:preview', b, function () { return { bytes: b }; }, function () {});
-          memMgr.release('forge-temp:preview'); // unpinned so LRU can evict if needed
+          const totalPreview = meshBytes + estimateFlipBytes();
+          memMgr.acquire(
+            'temp:forge-preview',
+            totalPreview,
+            function () { return { bytes: totalPreview }; },
+            function () {},
+            { temp: true }
+          );
+          if (typeof memMgr.release === 'function') memMgr.release('temp:forge-preview');
         } catch (e) { /* ignore */ }
       }
     }
@@ -919,9 +946,9 @@ export function openCreatureForge(ctx) {
       glScene.add(dir);
 
       // Subtle ground turntable disc
-      const discGeo = new THREE.CircleGeometry(0.75, 28);
+      discGeo = new THREE.CircleGeometry(0.75, 28);
       discGeo.rotateX(-Math.PI / 2);
-      const discMat = new THREE.MeshBasicMaterial({ color: 0x1d3140 });
+      discMat = new THREE.MeshBasicMaterial({ color: 0x1d3140 });
       const disc = new THREE.Mesh(discGeo, discMat);
       disc.position.y = -0.005;
       glScene.add(disc);
@@ -937,6 +964,9 @@ export function openCreatureForge(ctx) {
   function disposePreviewMesh() {
     if (!skinnedMesh) return;
     if (glScene) glScene.remove(skinnedMesh);
+    if (skinnedMesh.skeleton && typeof skinnedMesh.skeleton.dispose === 'function') {
+      skinnedMesh.skeleton.dispose();
+    }
     if (skinnedMesh.geometry) skinnedMesh.geometry.dispose();
     if (skinnedMesh.material) skinnedMesh.material.dispose();
     skinnedMesh = null;
@@ -959,7 +989,8 @@ export function openCreatureForge(ctx) {
 
   function refreshFlipTexture() {
     if (!hasWebGL) return;
-    if (flipDoc && flipMod && typeof flipMod.packFlipnoteStrip === 'function') {
+    const canPackDoc = flipDoc && (flipEdited || flipDoc.hydratedFromStrip || !(initFlip && initFlip.src));
+    if (canPackDoc && flipMod && typeof flipMod.packFlipnoteStrip === 'function') {
       try {
         const packed = flipMod.packFlipnoteStrip(flipDoc);
         const dt = new THREE.DataTexture(new Uint8Array(packed.data.buffer), packed.width, packed.height, THREE.RGBAFormat);
@@ -1106,19 +1137,19 @@ export function openCreatureForge(ctx) {
   }
 
   function stepAnimationAndRender(nowMs) {
-    if (destroyed) return;
+    if (destroyed || !previewCanvas) return;
     const tSec = (nowMs || 0) * 0.001;
     const rect = previewCanvas.getBoundingClientRect();
     const cssW = Math.max(220, Math.round(rect.width || 340));
     const cssH = Math.max(200, Math.round(rect.height || 260));
     const dpr = clamp((typeof devicePixelRatio !== 'undefined' ? devicePixelRatio : 1) || 1, 1, 2);
 
-    // Evaluate pose from recorded clip or procedural + puppet
+    // Evaluate pose from recorded clip, live camera mocap, or procedural + puppet
     const activeBones = bones.slice(0, FORGE_LIMITS.maxBones);
     let pose = null;
     const encodedSlot = clips[previewClipSlot];
     if ((playingRecorded || activeTab === 'rig') && encodedSlot) {
-    const decoded = rigEng && typeof rigEng.decodeClip === 'function'
+      const decoded = rigEng && typeof rigEng.decodeClip === 'function'
         ? rigEng.decodeClip(encodedSlot)
         : decodeFallbackClip(encodedSlot);
       const framesList = decoded && Array.isArray(decoded.frames) ? decoded.frames : decoded;
@@ -1126,6 +1157,9 @@ export function openCreatureForge(ctx) {
         const fi = Math.floor(tSec * FORGE_LIMITS.clipFps) % framesList.length;
         pose = framesList[fi];
       }
+    }
+    if (!pose && cameraActive && liveMocapPose && liveMocapPose.length) {
+      pose = liveMocapPose;
     }
     if (!pose && rigEng && typeof rigEng.evaluateRigPose === 'function' && !puppet.nx && !puppet.ny && !puppet.boost) {
       try { pose = rigEng.evaluateRigPose(activeBones, null, tSec, previewClipSlot); } catch (e) { pose = null; }
@@ -1267,121 +1301,236 @@ export function openCreatureForge(ctx) {
   // -------------------------------------------------------------------------
 
   let stageDrag = null;
+  let dragUndoBase = null;
 
-  function pushClayUndo() {
-    if (clayHistory && clayField && typeof clayHistory.push === 'function') {
-      try { clayHistory.push(clayField); } catch (e) { /* ignore */ }
+  function captureClayMetaSnapshot() {
+    return {
+      preset: clayState.preset,
+      color: clayState.color,
+      data: clayState.data,
+      strokes: JSON.parse(JSON.stringify(clayState.strokes)),
+    };
+  }
+
+  function pushLockstepHistory(metaSnap, clayDelta) {
+    if (clayDelta && clayHistory && typeof clayHistory.push === 'function') {
+      try { clayHistory.push(clayDelta); } catch (e) { /* ignore */ }
     }
-    fallbackUndo.push(JSON.stringify(clayState.strokes));
+    fallbackUndo.push(metaSnap);
     if (fallbackUndo.length > FORGE_LIMITS.maxUndoSteps) fallbackUndo.shift();
     fallbackRedo.length = 0;
     syncHistoryButtons();
   }
 
+  function finishSculptDrag() {
+    if (!dragUndoBase) return;
+    const base = dragUndoBase;
+    dragUndoBase = null;
+    if (!base.mutated) return;
+    let delta = null;
+    if (clayField && base.beforeValues && base.beforePigment) {
+      const sz = clayField.size;
+      delta = {
+        changed: true,
+        bbox: [0, 0, 0, sz[0] - 1, sz[1] - 1, sz[2] - 1],
+        beforeValues: base.beforeValues,
+        beforePigment: base.beforePigment,
+        afterValues: new Float32Array(clayField.values),
+        afterPigment: new Uint8Array(clayField.pigment),
+      };
+    }
+    pushLockstepHistory(base.metaSnap, delta);
+  }
+
   function syncHistoryButtons() {
     const uBtn = q('#forge-undo');
     const rBtn = q('#forge-redo');
-    if (uBtn) uBtn.disabled = !(fallbackUndo.length || (clayHistory && clayHistory.canUndo && clayHistory.canUndo()));
-    if (rBtn) rBtn.disabled = !(fallbackRedo.length || (clayHistory && clayHistory.canRedo && clayHistory.canRedo()));
+    const canU = Boolean(fallbackUndo.length || (clayHistory && clayHistory.canUndo && clayHistory.canUndo()));
+    const canR = Boolean(fallbackRedo.length || (clayHistory && clayHistory.canRedo && clayHistory.canRedo()));
+    if (uBtn) uBtn.disabled = !canU;
+    if (rBtn) rBtn.disabled = !canR;
+  }
+
+  function normalizeSculptStroke(raw) {
+    const s = raw && typeof raw === 'object' ? raw : {};
+    const sz = Number.isFinite(Number(s.size)) ? clamp(Number(s.size), 0.06, 0.8) : brushSize;
+    const rad = s.radius !== undefined && s.radius !== null && Number.isFinite(Number(s.radius))
+      ? clamp(Number(s.radius), 0.06, 1.2)
+      : brushSizeToRadius(sz);
+    const wx = Number.isFinite(Number(s.x)) ? Number(s.x) : 0;
+    const wy = Number.isFinite(Number(s.y)) ? Number(s.y) : 0.72;
+    const wz = Number.isFinite(Number(s.z)) ? Number(s.z) : 0.34;
+    const sdfPos = Array.isArray(s.pos) && s.pos.length >= 3
+      ? [Number(s.pos[0]) || 0, Number(s.pos[1]) || 0, Number(s.pos[2]) || 0]
+      : [
+        Math.round((wx / 0.65) * 100) / 100,
+        Math.round(((wy - 0.7) / 0.65) * 100) / 100,
+        Math.round((wz / 0.65) * 100) / 100,
+      ];
+    return {
+      tool: CLAY_TOOLS.indexOf(s.tool) >= 0 ? s.tool : clayTool,
+      stamp: CLAY_STAMPS.indexOf(s.stamp) >= 0 ? s.stamp : clayStamp,
+      x: Math.round(wx * 100) / 100,
+      y: Math.round(wy * 100) / 100,
+      z: Math.round(wz * 100) / 100,
+      pos: sdfPos,
+      size: sz,
+      radius: rad,
+      strength: Number.isFinite(Number(s.strength)) ? clamp(Number(s.strength), 0.05, 1) : brushStrength,
+      color: typeof s.color === 'string' && s.color ? s.color : clayColor,
+      mirrorX: s.mirrorX !== undefined ? Boolean(s.mirrorX) : mirrorX,
+    };
+  }
+
+  function applySculptStroke(rawStroke) {
+    finishSculptDrag();
+    const stroke = normalizeSculptStroke(rawStroke);
+    const metaSnap = captureClayMetaSnapshot();
+    let delta = null;
+    if (clayField && clayEng && typeof clayEng.applyClayStroke === 'function') {
+      try { delta = clayEng.applyClayStroke(clayField, stroke); } catch (e) { delta = null; }
+      if (!delta || !delta.changed) {
+        return { changed: false, stroke: stroke, affectedVoxels: 0 };
+      }
+      clayState.strokes.push(stroke);
+      if (clayState.strokes.length > 96) clayState.strokes.shift();
+      pushLockstepHistory(metaSnap, delta);
+    } else {
+      clayState.strokes.push(stroke);
+      if (clayState.strokes.length > 96) clayState.strokes.shift();
+      pushLockstepHistory(metaSnap, null);
+    }
+    rebuildPreviewMesh();
+    return {
+      changed: true,
+      stroke: stroke,
+      affectedVoxels: delta && delta.beforeValues ? delta.beforeValues.length : 0,
+    };
   }
 
   function applyStageSculptAt(clientX, clientY) {
+    if (!previewCanvas) return;
     const rect = previewCanvas.getBoundingClientRect();
     const nx = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
     const ny = -(((clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1);
 
-    // Project onto creature front surface in camera-oriented frame
+    // Project onto creature surface in camera-oriented frame
     let wx = nx * 0.55;
     let wy = clamp(0.72 + ny * 0.62, 0.08, 1.48);
     let wz = 0.34;
     if (hasWebGL && glCamera && skinnedMesh) {
       const ray = new THREE.Raycaster();
       ray.setFromCamera(new THREE.Vector2(nx, ny), glCamera);
-      const bs = new THREE.Sphere(new THREE.Vector3(0, 0.72, 0), 0.52);
-      const hitPt = new THREE.Vector3();
-      if (ray.ray.intersectSphere(bs, hitPt)) {
-        wx = hitPt.x;
-        wy = clamp(hitPt.y, 0.06, 1.52);
-        wz = hitPt.z;
+      const hits = ray.intersectObject(skinnedMesh, false);
+      if (hits && hits.length > 0 && hits[0].point) {
+        wx = hits[0].point.x;
+        wy = clamp(hits[0].point.y, 0.06, 1.52);
+        wz = hits[0].point.z;
+      } else {
+        const bs = new THREE.Sphere(new THREE.Vector3(0, 0.72, 0), 0.52);
+        const hitPt = new THREE.Vector3();
+        if (ray.ray.intersectSphere(bs, hitPt)) {
+          wx = hitPt.x;
+          wy = clamp(hitPt.y, 0.06, 1.52);
+          wz = hitPt.z;
+        }
       }
     }
 
-    const stroke = {
+    const stroke = normalizeSculptStroke({
       tool: clayTool,
       stamp: clayStamp,
-      x: Math.round(wx * 100) / 100,
-      y: Math.round(wy * 100) / 100,
-      z: Math.round(wz * 100) / 100,
+      x: wx,
+      y: wy,
+      z: wz,
       size: brushSize,
       strength: brushStrength,
       color: clayColor,
       mirrorX: mirrorX,
-    };
+    });
+
+    if (clayField && clayEng && typeof clayEng.applyClayStroke === 'function') {
+      let delta = null;
+      try { delta = clayEng.applyClayStroke(clayField, stroke); } catch (e) { delta = null; }
+      if (!delta || !delta.changed) return;
+    }
     clayState.strokes.push(stroke);
     if (clayState.strokes.length > 96) clayState.strokes.shift();
-    if (clayField && clayEng && typeof clayEng.applyClayStroke === 'function') {
-      try { clayEng.applyClayStroke(clayField, stroke); } catch (e) { /* ignore */ }
-    }
+    if (dragUndoBase) dragUndoBase.mutated = true;
     rebuildPreviewMesh();
   }
 
-  previewCanvas.addEventListener('pointerdown', function (e) {
-    e.preventDefault();
-    if (previewCanvas.setPointerCapture) {
-      try { previewCanvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
-    }
-    const isOrbit = stageMode === 'orbit' || e.button === 2 || e.shiftKey || activeTab === 'flipnote' || activeTab === 'mocap';
-    if (!isOrbit && activeTab === 'sculpt') {
-      pushClayUndo();
-      applyStageSculptAt(e.clientX, e.clientY);
-      stageDrag = { kind: 'sculpt', x: e.clientX, y: e.clientY, lastApply: Date.now() };
-      return;
-    }
-    if (!isOrbit && activeTab === 'rig' && glCamera) {
-      // Pick closest bone in screen space
-      const rect = previewCanvas.getBoundingClientRect();
-      const sx = e.clientX - rect.left, sy = e.clientY - rect.top;
-      let best = -1, bestD = 900;
-      for (let i = 0; i < bones.length; i++) {
-        const bp = bones[i].pos || [0, 0.5, 0];
-        const v = new THREE.Vector3(bp[0], bp[1], bp[2]).project(glCamera);
-        const bx = (v.x * 0.5 + 0.5) * rect.width;
-        const by = (-v.y * 0.5 + 0.5) * rect.height;
-        const d2 = (bx - sx) * (bx - sx) + (by - sy) * (by - sy);
-        if (d2 < bestD) { bestD = d2; best = i; }
+  if (previewCanvas) {
+    previewCanvas.addEventListener('pointerdown', function (e) {
+      e.preventDefault();
+      if (previewCanvas.setPointerCapture) {
+        try { previewCanvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
       }
-      if (best >= 0) {
-        selectedBoneIndex = best;
-        renderRigPane();
-      }
-    }
-    stageDrag = { kind: 'orbit', x: e.clientX, y: e.clientY };
-  });
-
-  previewCanvas.addEventListener('pointermove', function (e) {
-    if (!stageDrag) return;
-    if (stageDrag.kind === 'orbit') {
-      const dx = e.clientX - stageDrag.x;
-      const dy = e.clientY - stageDrag.y;
-      yaw -= dx * 0.01;
-      pitch = clamp(pitch + dy * 0.008, -0.55, 0.95);
-      stageDrag.x = e.clientX;
-      stageDrag.y = e.clientY;
-    } else if (stageDrag.kind === 'sculpt' && clayTool !== 'stamp') {
-      const now = Date.now();
-      if (now - stageDrag.lastApply > 55) {
-        stageDrag.lastApply = now;
+      const isOrbit = stageMode === 'orbit' || e.button === 2 || e.shiftKey || activeTab === 'flipnote' || activeTab === 'mocap';
+      if (!isOrbit && activeTab === 'sculpt') {
+        finishSculptDrag();
+        dragUndoBase = {
+          metaSnap: captureClayMetaSnapshot(),
+          beforeValues: clayField && clayField.values ? new Float32Array(clayField.values) : null,
+          beforePigment: clayField && clayField.pigment ? new Uint8Array(clayField.pigment) : null,
+          mutated: false,
+        };
         applyStageSculptAt(e.clientX, e.clientY);
+        stageDrag = { kind: 'sculpt', x: e.clientX, y: e.clientY, lastApply: Date.now() };
+        return;
       }
-    }
-  });
+      if (!isOrbit && activeTab === 'rig' && glCamera) {
+        // Pick closest bone in screen space
+        const rect = previewCanvas.getBoundingClientRect();
+        const sx = e.clientX - rect.left, sy = e.clientY - rect.top;
+        let best = -1, bestD = 900;
+        for (let i = 0; i < bones.length; i++) {
+          const bp = bones[i].pos || [0, 0.5, 0];
+          const v = new THREE.Vector3(bp[0], bp[1], bp[2]).project(glCamera);
+          const bx = (v.x * 0.5 + 0.5) * rect.width;
+          const by = (-v.y * 0.5 + 0.5) * rect.height;
+          const d2 = (bx - sx) * (bx - sx) + (by - sy) * (by - sy);
+          if (d2 < bestD) { bestD = d2; best = i; }
+        }
+        if (best >= 0) {
+          selectedBoneIndex = best;
+          renderRigPane();
+        }
+      }
+      stageDrag = { kind: 'orbit', x: e.clientX, y: e.clientY };
+    });
 
-  previewCanvas.addEventListener('pointerup', function () { stageDrag = null; });
-  previewCanvas.addEventListener('pointercancel', function () { stageDrag = null; });
-  previewCanvas.addEventListener('wheel', function (e) {
-    e.preventDefault();
-    zoom = clamp(zoom * (e.deltaY > 0 ? 0.92 : 1.08), 0.6, 2.0);
-  }, { passive: false });
+    previewCanvas.addEventListener('pointermove', function (e) {
+      if (!stageDrag) return;
+      if (stageDrag.kind === 'orbit') {
+        const dx = e.clientX - stageDrag.x;
+        const dy = e.clientY - stageDrag.y;
+        yaw -= dx * 0.01;
+        pitch = clamp(pitch + dy * 0.008, -0.55, 0.95);
+        stageDrag.x = e.clientX;
+        stageDrag.y = e.clientY;
+      } else if (stageDrag.kind === 'sculpt' && clayTool !== 'stamp') {
+        const now = Date.now();
+        if (now - stageDrag.lastApply > 55) {
+          stageDrag.lastApply = now;
+          applyStageSculptAt(e.clientX, e.clientY);
+        }
+      }
+    });
+
+    previewCanvas.addEventListener('pointerup', function () {
+      stageDrag = null;
+      finishSculptDrag();
+    });
+    previewCanvas.addEventListener('pointercancel', function () {
+      stageDrag = null;
+      finishSculptDrag();
+    });
+    previewCanvas.addEventListener('wheel', function (e) {
+      e.preventDefault();
+      zoom = clamp(zoom * (e.deltaY > 0 ? 0.92 : 1.08), 0.6, 2.0);
+    }, { passive: false });
+  }
 
   // -------------------------------------------------------------------------
   // Tab 1: Sculpt Pane (Rule of 3-5 Progressive Disclosure)
@@ -1438,7 +1587,7 @@ export function openCreatureForge(ctx) {
       '  <summary>' + esc(tr('forge.sculpt.brushSettings', 'Size & strength', '笔刷大小与力度')) + ' ' + icon('down') + '</summary>',
       '  <div class="cf-slider-block">',
       '    <div class="cf-slider-row"><span>' + esc(tr('forge.sculpt.size', 'Size', '大小')) + '</span><output id="cf-size-val">' + Math.round(brushSize * 100) + '%</output></div>',
-      '    <input type="range" id="cf-brush-size" min="8" max="50" step="2" value="' + Math.round(brushSize * 100) + '">',
+      '    <input type="range" id="cf-brush-size" min="8" max="65" step="1" value="' + Math.round(brushSize * 100) + '">',
       '    <div class="cf-slider-row"><span>' + esc(tr('forge.sculpt.strength', 'Strength', '力度')) + '</span><output id="cf-str-val">' + Math.round(brushStrength * 100) + '%</output></div>',
       '    <input type="range" id="cf-brush-str" min="10" max="100" step="5" value="' + Math.round(brushStrength * 100) + '">',
       '  </div>',
@@ -1447,13 +1596,36 @@ export function openCreatureForge(ctx) {
 
     qa('[data-clay-starter]').forEach(function (btn) {
       btn.onclick = function () {
-        pushClayUndo();
+        finishSculptDrag();
+        const metaSnap = captureClayMetaSnapshot();
+        const beforeValues = clayField && clayField.values ? new Float32Array(clayField.values) : null;
+        const beforePigment = clayField && clayField.pigment ? new Uint8Array(clayField.pigment) : null;
         clayState.preset = btn.getAttribute('data-clay-starter');
         clayState.strokes = [];
         clayState.data = '';
+        let delta = null;
         if (clayEng && typeof clayEng.createClayVolume === 'function') {
-          try { clayField = clayEng.createClayVolume(clayState.preset, clayState.gridSize, clayState.palette); } catch (e) { clayField = null; }
+          try {
+            const nextField = clayEng.createClayVolume(clayState.preset, clayState.gridSize, clayState.palette);
+            if (clayField && beforeValues && beforePigment && nextField && nextField.values) {
+              clayField.values.set(nextField.values);
+              clayField.pigment.set(nextField.pigment);
+              clayField.starter = nextField.starter;
+              const sz = clayField.size;
+              delta = {
+                changed: true,
+                bbox: [0, 0, 0, sz[0] - 1, sz[1] - 1, sz[2] - 1],
+                beforeValues: beforeValues,
+                beforePigment: beforePigment,
+                afterValues: new Float32Array(clayField.values),
+                afterPigment: new Uint8Array(clayField.pigment),
+              };
+            } else {
+              clayField = nextField;
+            }
+          } catch (e) { clayField = null; }
         }
+        pushLockstepHistory(metaSnap, delta);
         rebuildPreviewMesh();
         renderSculptPane();
       };
@@ -1565,8 +1737,19 @@ export function openCreatureForge(ctx) {
         },
         onChange: function (baked, nextDoc) {
           if (nextDoc) flipDoc = nextDoc;
+          if (flipMountHandle && typeof flipMountHandle.isDirty === 'function' && flipMountHandle.isDirty()) {
+            flipEdited = true;
+          }
           if (baked && baked.src) {
-            flipBaked = Object.assign({}, baked, { projection: projection });
+            if (flipEdited || !initFlip || !initFlip.src) {
+              flipBaked = Object.assign({}, baked, { projection: projection });
+            } else {
+              flipBaked = Object.assign({}, flipBaked, {
+                projection: projection,
+                fps: baked.fps || flipBaked.fps,
+                expressions: baked.expressions || flipBaked.expressions,
+              });
+            }
             refreshFlipTexture();
             updateRamPill();
           }
@@ -1610,6 +1793,7 @@ export function openCreatureForge(ctx) {
     });
     pad.onpointerdown = function (ev) {
       if (!pg) return;
+      flipEdited = true;
       const r = pad.getBoundingClientRect();
       const px = clamp(Math.floor(((ev.clientX - r.left) / Math.max(1, r.width)) * 64), 0, 63);
       const py = clamp(Math.floor(((ev.clientY - r.top) / Math.max(1, r.height)) * 64), 0, 63);
@@ -1693,6 +1877,7 @@ export function openCreatureForge(ctx) {
           ? rigEng.buildRigPreset(rigPreset)
           : buildFallbackRigPreset(rigPreset);
         bones = bones.slice(0, FORGE_LIMITS.maxBones);
+        if (mocapInstance && typeof mocapInstance.setBones === 'function') mocapInstance.setBones(bones);
         selectedBoneIndex = 0;
         rebuildPreviewMesh();
         renderRigPane();
@@ -1779,6 +1964,7 @@ export function openCreatureForge(ctx) {
 
   function stopCameraCapture() {
     cameraActive = false;
+    liveMocapPose = null;
     if (mocapInstance && typeof mocapInstance.stopCamera === 'function') {
       try { mocapInstance.stopCamera(); } catch (e) { /* ignore */ }
     }
@@ -1800,21 +1986,29 @@ export function openCreatureForge(ctx) {
     if (mocapEng && typeof mocapEng.createMocapEngine === 'function') {
       if (!mocapInstance) {
         mocapInstance = mocapEng.createMocapEngine({
-          onPose: function (tracking) {
-            if (!tracking) return;
-            puppet.nx = clamp(Number(tracking.headYaw || tracking.bodyX) || 0, -1, 1);
-            puppet.ny = clamp(Number(tracking.headPitch || tracking.bodyY) || 0, -1, 1);
-            puppet.boost = Number(tracking.mouthOpen) > 0.45;
-            if (tracking.expression && FLIP_EXPRESSIONS.indexOf(tracking.expression) >= 0) {
-              activeExpression = tracking.expression;
+          bones: bones,
+          onPose: function (evt) {
+            const u = unwrapMocapPoseEvent(evt);
+            if (!u.tracking) return;
+            puppet.nx = u.nx;
+            puppet.ny = u.ny;
+            puppet.boost = u.boost;
+            if (u.expression) {
+              activeExpression = u.expression;
+            }
+            if (u.pose) {
+              liveMocapPose = u.pose;
             }
           },
           onError: function () {
             cameraActive = false;
+            liveMocapPose = null;
             if (opts.toast) opts.toast(tr('forge.mocap.camUnavailable', 'Camera unavailable — Touch Puppet Pad is ready!', '摄像头不可用，请使用触控木偶板！'));
             renderMocapPane();
           },
         });
+      } else if (typeof mocapInstance.setBones === 'function') {
+        mocapInstance.setBones(bones);
       }
       if (mocapInstance && typeof mocapInstance.startCamera === 'function') {
         cameraActive = true;
@@ -2104,7 +2298,7 @@ export function openCreatureForge(ctx) {
   }
 
   function renderThumbnailDataUrl() {
-    if (typeof document === 'undefined') return '';
+    if (typeof document === 'undefined' || !previewCanvas) return '';
     const c = document.createElement('canvas');
     c.width = 96;
     c.height = 96;
@@ -2124,12 +2318,31 @@ export function openCreatureForge(ctx) {
   }
 
   function buildAssetObject() {
+    finishSculptDrag();
     if (flipMountHandle && typeof flipMountHandle.bake === 'function') {
+      const handleDirty = typeof flipMountHandle.isDirty === 'function' ? flipMountHandle.isDirty() : false;
+      if (handleDirty) flipEdited = true;
       try {
         const latest = flipMountHandle.bake();
-        if (latest && latest.src) flipBaked = Object.assign({}, latest, { projection: projection });
+        if (latest) {
+          if (flipEdited || !initFlip || !initFlip.src) {
+            if (latest.src) flipBaked = Object.assign({}, latest, { projection: projection });
+          } else {
+            flipBaked = Object.assign({}, flipBaked, {
+              projection: projection,
+              fps: latest.fps || flipBaked.fps,
+              expressions: latest.expressions || flipBaked.expressions,
+            });
+          }
+        }
+      } catch (e) { /* ignore */ }
+    } else if (flipEdited && flipDoc && flipMod && typeof flipMod.bakeFlipnoteStrip === 'function') {
+      try {
+        flipDoc.projection = projection;
+        flipBaked = flipMod.bakeFlipnoteStrip(flipDoc);
       } catch (e) { /* ignore */ }
     }
+    flipBaked.projection = projection;
     const nameInput = q('#forge-name');
     const finalName = (nameInput && nameInput.value ? nameInput.value.trim() : '') || creatureName || 'Mochi Buddy';
 
@@ -2140,15 +2353,19 @@ export function openCreatureForge(ctx) {
       palette: clayState.palette.slice(0, FORGE_LIMITS.maxClayPalette),
       strokes: clayState.strokes.slice(0, 96),
     };
-    if (clayField && clayEng && typeof clayEng.encodeClayVolume === 'function' && clayState.strokes.length > 0) {
+    const shouldEncodeClay = clayState.strokes.length > 0 || Boolean(clayState.data);
+    if (clayField && clayEng && typeof clayEng.encodeClayVolume === 'function' && shouldEncodeClay) {
       try {
         const enc = clayEng.encodeClayVolume(clayField);
         if (enc && typeof enc === 'object' && typeof enc.data === 'string' && enc.data.length < 140 * 1024) {
           Object.assign(clayOut, enc);
+          clayOut.strokes = clayState.strokes.slice(0, 96);
         } else if (typeof enc === 'string' && enc.length < 140 * 1024) {
           clayOut.data = enc;
         }
       } catch (e) { /* keep compact descriptor */ }
+    } else if (clayState.data && !clayField) {
+      clayOut.data = clayState.data;
     }
 
     const creaturePayload = {
@@ -2198,6 +2415,48 @@ export function openCreatureForge(ctx) {
     return assetObj;
   }
 
+  function performUndo() {
+    finishSculptDrag();
+    const canClay = Boolean(clayHistory && clayField && clayHistory.canUndo && clayHistory.canUndo());
+    if (!canClay && !fallbackUndo.length) return false;
+    if (canClay) {
+      clayHistory.undo(clayField);
+    }
+    if (fallbackUndo.length) {
+      fallbackRedo.push(captureClayMetaSnapshot());
+      const prev = fallbackUndo.pop();
+      clayState.preset = prev.preset;
+      clayState.color = prev.color;
+      clayState.data = prev.data;
+      clayState.strokes = prev.strokes;
+    }
+    syncHistoryButtons();
+    rebuildPreviewMesh();
+    if (activeTab === 'sculpt') renderSculptPane();
+    return true;
+  }
+
+  function performRedo() {
+    finishSculptDrag();
+    const canClay = Boolean(clayHistory && clayField && clayHistory.canRedo && clayHistory.canRedo());
+    if (!canClay && !fallbackRedo.length) return false;
+    if (canClay) {
+      clayHistory.redo(clayField);
+    }
+    if (fallbackRedo.length) {
+      fallbackUndo.push(captureClayMetaSnapshot());
+      const next = fallbackRedo.pop();
+      clayState.preset = next.preset;
+      clayState.color = next.color;
+      clayState.data = next.data;
+      clayState.strokes = next.strokes;
+    }
+    syncHistoryButtons();
+    rebuildPreviewMesh();
+    if (activeTab === 'sculpt') renderSculptPane();
+    return true;
+  }
+
   // Bind top/stage controls
   qa('[data-forge-tab]').forEach(function (b) {
     b.onclick = function () { setTab(b.getAttribute('data-forge-tab')); };
@@ -2215,29 +2474,11 @@ export function openCreatureForge(ctx) {
   }
   const undoBtn = q('#forge-undo');
   if (undoBtn) {
-    undoBtn.onclick = function () {
-      if (clayHistory && clayField && clayHistory.canUndo && clayHistory.canUndo()) {
-        clayHistory.undo(clayField);
-      } else if (fallbackUndo.length) {
-        fallbackRedo.push(JSON.stringify(clayState.strokes));
-        clayState.strokes = JSON.parse(fallbackUndo.pop());
-      } else return;
-      syncHistoryButtons();
-      rebuildPreviewMesh();
-    };
+    undoBtn.onclick = function () { performUndo(); };
   }
   const redoBtn = q('#forge-redo');
   if (redoBtn) {
-    redoBtn.onclick = function () {
-      if (clayHistory && clayField && clayHistory.canRedo && clayHistory.canRedo()) {
-        clayHistory.redo(clayField);
-      } else if (fallbackRedo.length) {
-        fallbackUndo.push(JSON.stringify(clayState.strokes));
-        clayState.strokes = JSON.parse(fallbackRedo.pop());
-      } else return;
-      syncHistoryButtons();
-      rebuildPreviewMesh();
-    };
+    redoBtn.onclick = function () { performRedo(); };
   }
 
   const nameEl = q('#forge-name');
@@ -2260,16 +2501,21 @@ export function openCreatureForge(ctx) {
       if (activeTab === 'mocap') renderMocapPane();
     }
   }
-  if (typeof document !== 'undefined') {
+  if (root && typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', onVisibilityChange);
   }
 
   function cleanup() {
     if (destroyed) return;
     destroyed = true;
+    finishSculptDrag();
     if (rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
     rafId = 0;
     stopCameraCapture();
+    if (mocapInstance && typeof mocapInstance.destroy === 'function') {
+      try { mocapInstance.destroy(); } catch (e) { /* ignore */ }
+      mocapInstance = null;
+    }
     if (typeof stopGyroFn === 'function') { try { stopGyroFn(); } catch (e) { /* ignore */ } stopGyroFn = null; }
     if (gyroEnabled) { try { getPlatform().sdk.stopGyro(); } catch (e) { /* ignore */ } gyroEnabled = false; }
     if (flipMountHandle && typeof flipMountHandle.destroy === 'function') {
@@ -2277,9 +2523,21 @@ export function openCreatureForge(ctx) {
       flipMountHandle = null;
     }
     disposePreviewMesh();
+    if (discGeo) { discGeo.dispose(); discGeo = null; }
+    if (discMat) { discMat.dispose(); discMat = null; }
+    if (glScene) {
+      glScene.traverse(function (node) {
+        if (node && node.geometry && typeof node.geometry.dispose === 'function') node.geometry.dispose();
+        if (node && node.material && typeof node.material.dispose === 'function') node.material.dispose();
+      });
+      glScene = null;
+    }
     if (flipTexture) { flipTexture.dispose(); flipTexture = null; }
     if (glRenderer) {
       try {
+        if (glRenderer.renderLists && typeof glRenderer.renderLists.dispose === 'function') {
+          glRenderer.renderLists.dispose();
+        }
         glRenderer.dispose();
         if (typeof glRenderer.forceContextLoss === 'function') glRenderer.forceContextLoss();
       } catch (e) { /* ignore */ }
@@ -2287,12 +2545,12 @@ export function openCreatureForge(ctx) {
     }
     if (memMgr) {
       try {
-        if (typeof memMgr.release === 'function') memMgr.release('forge-temp:preview');
+        if (typeof memMgr.release === 'function') memMgr.release('temp:forge-preview');
         if (typeof memMgr.purgeTemp === 'function') memMgr.purgeTemp();
       } catch (e) { /* ignore */ }
     }
     if (modalEl) modalEl.removeEventListener('close', cleanup);
-    if (typeof document !== 'undefined') {
+    if (root && typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', onVisibilityChange);
     }
   }
@@ -2301,12 +2559,17 @@ export function openCreatureForge(ctx) {
 
   // Initial render
   syncHistoryButtons();
-  renderSculptPane();
-  stepAnimationAndRender(0);
+  if (root) {
+    renderSculptPane();
+    stepAnimationAndRender(0);
+  }
 
   return {
     getAsset: buildAssetObject,
     setTab: setTab,
+    applySculptStroke: applySculptStroke,
+    undo: performUndo,
+    redo: performRedo,
     setExpression: function (expr) {
       if (FLIP_EXPRESSIONS.indexOf(expr) >= 0) {
         activeExpression = expr;
@@ -2338,30 +2601,31 @@ export function openCreatureForge(ctx) {
 // ---------------------------------------------------------------------------
 
 export const creatureForgeCss = [
-  '.cf-root{display:flex;flex-direction:column;color:#e4eef4;font-size:13px;min-width:0}',
-  '.cf-header{border-bottom:1px solid #273542;padding-bottom:10px;margin-bottom:10px}',
-  '.cf-title-row{display:flex;align-items:center;flex-wrap:wrap;margin-bottom:8px}',
-  '.cf-title-row>*+*{margin-left:8px}',
-  '.cf-spark{color:var(--cyan,#61dff3);display:inline-flex;align-items:center}',
-  '.cf-name-input{flex:1 1 130px;min-width:110px;height:44px;border:1px solid #354c5e;border-radius:10px;background:#101b24;color:#eaf6fc;padding:0 10px;font-size:14px;font-weight:650}',
-  '.cf-ram-pill{display:inline-flex;align-items:center;height:32px;padding:0 10px;border-radius:16px;background:rgba(24,42,54,0.9);border:1px solid #355466;color:#9fdceb;font-size:11px;font-weight:700;white-space:nowrap}',
+  '.cf-root{display:flex;flex-direction:column;height:calc(100vh - 66px);height:calc(var(--app-h,100vh) - var(--cap-b,0px) - var(--safe-b,0px) - 66px);max-height:100%;overflow:hidden;color:#e4eef4;font-size:13px;min-width:0}',
+  '@media(min-width:900px){.cf-root{height:auto;max-height:calc(92vh - 76px)}}',
+  '.cf-header{flex-shrink:0;border-bottom:1px solid #273542;padding-bottom:6px;margin-bottom:8px}',
+  '.cf-title-row{display:flex;align-items:center;flex-wrap:nowrap;margin-bottom:6px;min-width:0}',
+  '.cf-title-row>*+*{margin-left:6px}',
+  '.cf-spark{color:var(--cyan,#61dff3);display:inline-flex;align-items:center;flex-shrink:0}',
+  '.cf-name-input{flex:1 1 60px;min-width:0;height:44px;border:1px solid #354c5e;border-radius:10px;background:#101b24;color:#eaf6fc;padding:0 8px;font-size:13px;font-weight:650}',
+  '.cf-ram-pill{display:inline-flex;align-items:center;flex-shrink:0;height:30px;padding:0 8px;border-radius:15px;background:rgba(24,42,54,0.9);border:1px solid #355466;color:#9fdceb;font-size:11px;font-weight:700;white-space:nowrap}',
   '.cf-ram-pill.cf-ram-warn{border-color:#e08b58;color:#ffd0b0;background:rgba(68,36,24,0.9)}',
-  '.cf-save-btn{height:44px;padding:0 14px}',
+  '.cf-save-btn{height:44px;padding:0 11px;font-size:12px;flex-shrink:0}',
   '.cf-tabs{display:flex;padding:3px;border-radius:14px;background:#10171f;border:1px solid #273542}',
   '.cf-tab{flex:1 1 0;min-height:44px;border:0;border-radius:11px;background:transparent;color:#8fa6b8;font-weight:650;font-size:13px;margin:0 2px;padding:6px 4px}',
   '.cf-tab.active{background:#223846;color:var(--cyan,#61dff3);box-shadow:0 1px 4px rgba(0,0,0,0.35)}',
-  '.cf-body{display:grid;grid-template-columns:1fr;grid-gap:12px;min-height:0}',
-  '@media(min-width:860px){.cf-body{grid-template-columns:1.08fr 1fr;align-items:start}}',
-  '.cf-stage{position:relative;height:250px;border-radius:16px;overflow:hidden;border:1px solid #334a5c;background:#13202a}',
-  '@media(min-width:860px){.cf-stage{height:390px}}',
+  '.cf-body{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:hidden}',
+  '@media(min-width:900px){.cf-body{display:grid;grid-template-columns:1.08fr 1fr;grid-gap:12px;align-items:start;overflow:visible}}',
+  '.cf-stage{position:relative;flex:0 0 196px;height:196px;margin-bottom:8px;border-radius:16px;overflow:hidden;border:1px solid #334a5c;background:#13202a}',
+  '@media(min-width:900px){.cf-stage{height:390px;margin-bottom:0}}',
   '.cf-canvas{position:absolute;top:0;left:0;width:100%;height:100%;display:block;touch-action:none}',
   '.cf-gizmo{position:absolute;top:0;left:0;width:100%;height:100%;display:block;pointer-events:none}',
   '.cf-stage-pills{position:absolute;left:8px;bottom:8px;display:flex;padding:3px;border-radius:24px;background:rgba(15,23,31,0.86);border:1px solid rgba(120,168,192,0.28)}',
   '.cf-stage-pills>*+*{margin-left:4px}',
   '.cf-pill{width:44px;height:44px;border-radius:50%;border:1px solid transparent;background:transparent;color:#a4bccd;display:inline-flex;align-items:center;justify-content:center;font-weight:750;font-size:13px;padding:0}',
   '.cf-pill.active{background:#1f3b4a;border-color:var(--cyan,#61dff3);color:var(--cyan,#61dff3)}',
-  '.cf-drawer{min-width:0;max-height:44vh;overflow-y:auto;-webkit-overflow-scrolling:touch;padding-right:2px}',
-  '@media(min-width:860px){.cf-drawer{max-height:390px}}',
+  '.cf-drawer{flex:1 1 auto;min-width:0;min-height:0;max-height:none;overflow-y:auto;-webkit-overflow-scrolling:touch;padding-right:2px;padding-bottom:8px}',
+  '@media(min-width:900px){.cf-drawer{max-height:390px}}',
   '.cf-sec-label{font-size:10px;letter-spacing:0.9px;font-weight:700;color:#84a0b4;margin:8px 0 6px}',
   '.cf-chip-grid{display:grid;grid-gap:6px;margin-bottom:8px}',
   '.cf-grid-3{grid-template-columns:repeat(3,minmax(0,1fr))}',

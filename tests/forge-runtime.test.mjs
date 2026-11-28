@@ -8,8 +8,13 @@ import {
   attachCreatureToGroup,
   resolveCreatureAnim,
   drawCreature2d,
+  normalizeBoneList,
+  computeCreatureGeoKey,
 } from '../src/creature-runtime.js';
+import { buildRigPreset, evaluateRigPose } from '../src/forge/rig-engine.js';
+import { createMemoryManager } from '../src/memory-manager.js';
 import { makeToyMesh } from '../src/models3d.js';
+import { Renderer } from '../src/renderer.js';
 
 function createMockMemoryManager() {
   const entries = new Map();
@@ -348,6 +353,155 @@ test('drawCreature2d renders cleanly across expressions and clip slots on mock 2
   );
   assert.equal(depth, 0, 'Canvas save/restore stack must remain balanced');
   assert.ok(drawOps >= states.length * 3, 'Should issue 2D draw operations');
+});
+
+test('normalizeBoneList preserves role, tip, radius, mirrorOf, localPos and quadruped legs animate non-zero', () => {
+  const quadBones = buildRigPreset('quadruped');
+  quadBones[3].mirrorOf = quadBones[4].id;
+  const norm = normalizeBoneList(quadBones, 'quadruped');
+  assert.equal(norm.length, quadBones.length);
+
+  for (let i = 0; i < quadBones.length; i++) {
+    assert.equal(norm[i].role, quadBones[i].role, 'Preserves role on ' + quadBones[i].id);
+    assert.deepEqual(norm[i].tip, quadBones[i].tip, 'Preserves tip on ' + quadBones[i].id);
+    assert.equal(norm[i].radius, quadBones[i].radius, 'Preserves radius on ' + quadBones[i].id);
+    assert.deepEqual(norm[i].localPos, quadBones[i].localPos, 'Preserves localPos on ' + quadBones[i].id);
+  }
+  assert.equal(norm[3].mirrorOf, quadBones[4].id, 'Preserves mirrorOf');
+
+  registerCreatureEngine({
+    buildRigPreset: buildRigPreset,
+    evaluateRigPose: evaluateRigPose,
+  });
+  const g = new THREE.Group();
+  const asset = {
+    id: 'cr-quad-anim',
+    kind: 'creature',
+    creature: {
+      clay: { preset: 'pet', color: '#ffae66' },
+      rig: { preset: 'quadruped', bones: quadBones },
+    },
+  };
+  const ctrl = attachCreatureToGroup(g, { id: 'q1', kind: 'creature', color: '#ffae66' }, asset);
+  ctrl.update(0.05, 0.2, { id: 'q1', animState: 'run' });
+  ctrl.update(0.05, 0.25, { id: 'q1', animState: 'run' });
+  const legFL = ctrl.bones.find((b) => b.name === 'legFL');
+  const legBL = ctrl.bones.find((b) => b.name === 'legBL');
+  assert.ok(legFL && legBL, 'Quadruped skeleton has legFL and legBL');
+  assert.ok(Math.abs(legFL.rotation.x) + Math.abs(legFL.rotation.z) > 0.01, 'Quadruped legFL animates non-zero');
+  assert.ok(Math.abs(legBL.rotation.x) + Math.abs(legBL.rotation.z) > 0.01, 'Quadruped legBL animates non-zero');
+  ctrl.dispose();
+  resetEngine();
+});
+
+test('computeCreatureGeoKey invalidates on clay.data/strokes/projection/rig edits under same asset.id and leases real GPU bytes', () => {
+  const mm = createMockMemoryManager();
+  registerCreatureEngine({ memoryManager: mm });
+
+  const makeAsset = (overrides) => ({
+    id: 'same-asset-id',
+    kind: 'creature',
+    creature: Object.assign(
+      {
+        clay: {
+          preset: 'chibi',
+          color: '#ff94b8',
+          data: 'AAAA_BBBB_CCCC_DDDD_EEEE_FFFF_1111_2222_3333',
+          strokes: [{ tool: 'add', x: 0.1, y: 0.5, z: 0.2, radius: 0.25, color: '#ff94b8' }],
+        },
+        flipnote: { projection: 'face' },
+        rig: { preset: 'biped', bones: buildRigPreset('biped') },
+      },
+      overrides || {}
+    ),
+  });
+
+  const aBase = makeAsset();
+  const kBase = computeCreatureGeoKey(aBase, { color: '#ff94b8' });
+
+  // Same-length mid-string mutation in clay.data must change key
+  const aDataEdit = makeAsset({
+    clay: Object.assign({}, aBase.creature.clay, {
+      data: 'AAAA_BBBB_CCCC_XXXX_EEEE_FFFF_1111_2222_3333',
+    }),
+  });
+  assert.notEqual(computeCreatureGeoKey(aDataEdit, { color: '#ff94b8' }), kBase, 'clay.data mid mutation changes geoKey');
+
+  // Adding a sculpt stroke must change key
+  const aStrokeEdit = makeAsset({
+    clay: Object.assign({}, aBase.creature.clay, {
+      strokes: aBase.creature.clay.strokes.concat([{ tool: 'carve', x: -0.2, y: 0.7, z: 0.1, radius: 0.3 }]),
+    }),
+  });
+  assert.notEqual(computeCreatureGeoKey(aStrokeEdit, { color: '#ff94b8' }), kBase, 'clay.strokes edit changes geoKey');
+
+  // Changing Flipnote projection must change key
+  const aProjEdit = makeAsset({ flipnote: { projection: 'wrap' } });
+  assert.notEqual(computeCreatureGeoKey(aProjEdit, { color: '#ff94b8' }), kBase, 'flipnote.projection change changes geoKey');
+
+  // Changing rig preset / bone pos must change key
+  const movedBones = buildRigPreset('biped');
+  movedBones[2].pos = [movedBones[2].pos[0], movedBones[2].pos[1] + 0.25, movedBones[2].pos[2]];
+  const aBoneEdit = makeAsset({ rig: { preset: 'biped', bones: movedBones } });
+  assert.notEqual(computeCreatureGeoKey(aBoneEdit, { color: '#ff94b8' }), kBase, 'bone position edit changes geoKey');
+
+  // Verify real GPU attribute byte sum is leased into memoryManager (NOT hardcoded 12 KiB)
+  const g1 = new THREE.Group();
+  const c1 = attachCreatureToGroup(g1, { id: 'o1', kind: 'creature', color: '#ff94b8' }, aBase);
+  const geo = c1.mesh.geometry;
+  let expectedBytes = 0;
+  for (const attrName of ['position', 'normal', 'color', 'uv', 'aFlipMask', 'skinIndex', 'skinWeight']) {
+    const attr = geo.attributes[attrName];
+    assert.ok(attr && attr.array, 'Geometry has attribute ' + attrName);
+    expectedBytes += attr.array.byteLength;
+  }
+  if (geo.index && geo.index.array) expectedBytes += geo.index.array.byteLength;
+  assert.equal(mm.getStats().usedBytes, expectedBytes, 'Leased bytes equal exact GPU geometry byteLength');
+
+  // Saving edited clay under same asset.id builds fresh geometry instead of serving stale cached geo
+  const g2 = new THREE.Group();
+  const c2 = attachCreatureToGroup(g2, { id: 'o2', kind: 'creature', color: '#ff94b8' }, aDataEdit);
+  assert.notEqual(c2.mesh.geometry, c1.mesh.geometry, 'Edited creature under same asset.id gets fresh geometry');
+  assert.equal(mm.getStats().entries, 2);
+
+  c1.dispose();
+  c2.dispose();
+  assert.equal(mm.getStats().usedBytes, 0);
+
+  // Verify real MemoryManager preserves exact leased GPU bytes on cache hit (2nd shared creature)
+  const realMm = createMemoryManager({ tier: 'low' });
+  registerCreatureEngine({ memoryManager: realMm });
+  const r1 = attachCreatureToGroup(new THREE.Group(), { id: 'r1', kind: 'creature', color: '#ff94b8' }, aBase);
+  const bytesOnMiss = realMm.getStats().usedBytes;
+  assert.equal(bytesOnMiss, expectedBytes);
+  const r2 = attachCreatureToGroup(new THREE.Group(), { id: 'r2', kind: 'creature', color: '#ff94b8' }, aBase);
+  assert.equal(realMm.getStats().usedBytes, bytesOnMiss, 'Real MemoryManager preserves exact GPU bytes on cache hit');
+  r1.dispose();
+  r2.dispose();
+  realMm.evictToBudget(0);
+  assert.equal(realMm.getStats().usedBytes, 0);
+  realMm.destroy();
+  resetEngine();
+});
+
+test('Renderer._disposeWebGLResources disposes sun shadow map, renderLists, renderer, and forces context loss', () => {
+  const order = [];
+  const fakeRendererInstance = Object.create(Renderer.prototype);
+  fakeRendererInstance.sun = {
+    shadow: {
+      map: { dispose() { order.push('shadowMap'); } },
+      mapPass: { dispose() { order.push('shadowMapPass'); } },
+    },
+  };
+  fakeRendererInstance.renderer = {
+    renderLists: { dispose() { order.push('renderLists'); } },
+    dispose() { order.push('renderer.dispose'); },
+    forceContextLoss() { order.push('forceContextLoss'); },
+  };
+  fakeRendererInstance._disposeWebGLResources();
+  assert.deepEqual(order, ['shadowMap', 'shadowMapPass', 'renderLists', 'renderer.dispose', 'forceContextLoss']);
+  assert.equal(fakeRendererInstance.renderer, null);
+  assert.equal(fakeRendererInstance.sun.shadow.map, null);
 });
 
 test('creature-runtime.js obeys Chrome 61 / WebGL1 / RedNote & standalone isolation hygiene', () => {

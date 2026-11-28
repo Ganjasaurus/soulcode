@@ -7,7 +7,7 @@ import {
   FLIP_PROJECTIONS,
   FLIP_EXPRESSIONS,
 } from '../contracts.js';
-import { deflateRaw, crc32 } from '../codec.js';
+import { deflateRaw, inflateRaw, crc32 } from '../codec.js';
 import { rgba, rgbaToHex } from '../pixels.js';
 import { icon as defaultIcon, esc as defaultEsc } from '../art.js';
 
@@ -533,6 +533,181 @@ export function bakeFlipnoteStrip(doc) {
   };
 }
 
+function b64ToBytes(dataUrl) {
+  if (typeof dataUrl !== 'string' || !dataUrl) return null;
+  const comma = dataUrl.indexOf(',');
+  const b64 = (comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl).replace(/\s+/g, '');
+  if (!b64) return null;
+  try {
+    if (typeof atob === 'function') {
+      const bin = atob(b64);
+      const u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i) & 255;
+      return u8;
+    }
+    return new Uint8Array(Buffer.from(b64, 'base64'));
+  } catch (e) {
+    return null;
+  }
+}
+
+function paethPredictor(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  return pb <= pc ? b : c;
+}
+
+// Pure-JS 8-bit non-interlaced RGBA/RGB PNG decoder (works synchronously in Node & Browser).
+export function decodePngRgbaSync(dataUrl) {
+  const bytes = b64ToBytes(dataUrl);
+  if (!bytes || bytes.length < 33) return null;
+  const sig = [137, 80, 78, 71, 13, 10, 26, 10];
+  for (let i = 0; i < 8; i++) {
+    if (bytes[i] !== sig[i]) return null;
+  }
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let width = 0, height = 0, bitDepth = 0, colorType = 0, interlace = 0;
+  const idatParts = [];
+  let idatTotal = 0;
+  let off = 8;
+  while (off + 8 <= bytes.length) {
+    const len = dv.getUint32(off, false);
+    const t0 = bytes[off + 4], t1 = bytes[off + 5], t2 = bytes[off + 6], t3 = bytes[off + 7];
+    const dataStart = off + 8;
+    if (dataStart + len + 4 > bytes.length) break;
+    if (t0 === 73 && t1 === 72 && t2 === 68 && t3 === 82 && len >= 13) { // IHDR
+      width = dv.getUint32(dataStart, false);
+      height = dv.getUint32(dataStart + 4, false);
+      bitDepth = bytes[dataStart + 8];
+      colorType = bytes[dataStart + 9];
+      interlace = bytes[dataStart + 12];
+    } else if (t0 === 73 && t1 === 68 && t2 === 65 && t3 === 84 && len > 0) { // IDAT
+      idatParts.push(bytes.subarray(dataStart, dataStart + len));
+      idatTotal += len;
+    } else if (t0 === 73 && t1 === 69 && t2 === 78 && t3 === 68) { // IEND
+      break;
+    }
+    off = dataStart + len + 4;
+  }
+  if (!width || !height || width > 4096 || height > 4096 || bitDepth !== 8 || interlace !== 0 || !idatTotal) {
+    return null;
+  }
+  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : 0;
+  if (!bpp) return null;
+
+  const zlibBuf = new Uint8Array(idatTotal);
+  let zPos = 0;
+  for (let i = 0; i < idatParts.length; i++) {
+    zlibBuf.set(idatParts[i], zPos);
+    zPos += idatParts[i].length;
+  }
+  if (zlibBuf.length < 6) return null;
+  const cmf = zlibBuf[0];
+  const flg = zlibBuf[1];
+  if ((cmf & 0x0f) !== 8) return null;
+  const fdictOffset = (flg & 0x20) ? 6 : 2;
+  if (zlibBuf.length <= fdictOffset + 4) return null;
+
+  let rawScanlines = null;
+  try {
+    rawScanlines = inflateRaw(zlibBuf.subarray(fdictOffset, zlibBuf.length - 4), {
+      maxOut: (width * bpp + 1) * height + 64,
+    });
+  } catch (e) {
+    return null;
+  }
+  const stride = width * bpp + 1;
+  if (!rawScanlines || rawScanlines.length < stride * height) return null;
+
+  const unfilt = new Uint8Array(width * bpp * height);
+  const rowBytes = width * bpp;
+  for (let y = 0; y < height; y++) {
+    const fType = rawScanlines[y * stride];
+    const srcOff = y * stride + 1;
+    const dstOff = y * rowBytes;
+    const prevOff = (y - 1) * rowBytes;
+    for (let x = 0; x < rowBytes; x++) {
+      const raw = rawScanlines[srcOff + x];
+      const left = x >= bpp ? unfilt[dstOff + x - bpp] : 0;
+      const up = y > 0 ? unfilt[prevOff + x] : 0;
+      const upLeft = (y > 0 && x >= bpp) ? unfilt[prevOff + x - bpp] : 0;
+      let val = raw;
+      if (fType === 1) val = (raw + left) & 255;
+      else if (fType === 2) val = (raw + up) & 255;
+      else if (fType === 3) val = (raw + ((left + up) >> 1)) & 255;
+      else if (fType === 4) val = (raw + paethPredictor(left, up, upLeft)) & 255;
+      unfilt[dstOff + x] = val;
+    }
+  }
+
+  if (bpp === 4) {
+    return { width: width, height: height, data: new Uint8ClampedArray(unfilt.buffer) };
+  }
+  const rgbaOut = new Uint8ClampedArray(width * height * 4);
+  for (let p = 0; p < width * height; p++) {
+    rgbaOut[p * 4] = unfilt[p * 3];
+    rgbaOut[p * 4 + 1] = unfilt[p * 3 + 1];
+    rgbaOut[p * 4 + 2] = unfilt[p * 3 + 2];
+    rgbaOut[p * 4 + 3] = 255;
+  }
+  return { width: width, height: height, data: rgbaOut };
+}
+
+function sliceStripRgbaIntoDoc(doc, stripRgba, stripW, stripH) {
+  const sz = doc.size;
+  const fCount = doc.frames.length;
+  const fw = Math.max(1, Math.floor(stripW / fCount));
+  const fh = Math.max(1, stripH);
+  for (let f = 0; f < fCount; f++) {
+    const dst = doc.frames[f].layers[1]; // Ink layer
+    dst.fill(0);
+    doc.frames[f].layers[0].fill(0);
+    doc.frames[f].layers[2].fill(0);
+    const ox = f * fw;
+    for (let y = 0; y < sz; y++) {
+      const sy = Math.min(fh - 1, Math.floor((y * fh) / sz));
+      for (let x = 0; x < sz; x++) {
+        const sx = ox + Math.min(fw - 1, Math.floor((x * fw) / sz));
+        const sIdx = (sy * stripW + sx) * 4;
+        const dIdx = (y * sz + x) * 4;
+        dst[dIdx] = stripRgba[sIdx];
+        dst[dIdx + 1] = stripRgba[sIdx + 1];
+        dst[dIdx + 2] = stripRgba[sIdx + 2];
+        dst[dIdx + 3] = stripRgba[sIdx + 3];
+      }
+    }
+  }
+}
+
+export function hydrateFlipnoteDocFromStrip(stripMeta) {
+  if (!stripMeta || typeof stripMeta !== 'object' || !stripMeta.src) return null;
+  const rawSize = Number(stripMeta.frameWidth || stripMeta.height) === 128 ? 128 : 64;
+  const decoded = decodePngRgbaSync(stripMeta.src);
+  let frames = clampNum(Math.round(Number(stripMeta.frames) || 0), 0, FORGE_LIMITS.maxFlipFrames);
+  if (!frames) {
+    if (decoded && decoded.height > 0) {
+      frames = clampNum(Math.round(decoded.width / decoded.height) || 1, 1, FORGE_LIMITS.maxFlipFrames);
+    } else {
+      frames = 1;
+    }
+  }
+  const doc = createFlipnoteDoc({
+    size: rawSize,
+    frames: frames,
+    fps: Number(stripMeta.fps) || 6,
+    projection: stripMeta.projection || 'face',
+    expressions: stripMeta.expressions,
+  });
+  doc.hydratedFromStrip = Boolean(decoded);
+  if (decoded) {
+    sliceStripRgbaIntoDoc(doc, decoded.data, decoded.width, decoded.height);
+  }
+  return doc;
+}
+
 // ---------------------------------------------------------------------------
 // Procedural Crisp 4-Frame Blinking / Smiling Flipnote Face Strip + Mochi Showcase
 // Frame 0: neutral | Frame 1: blink | Frame 2: happy | Frame 3: talk/ouch
@@ -783,6 +958,7 @@ export const flipnoteCss = [
   '.fn-row>*{margin:2px 6px 2px 0}',
   '.fn-stage-row{display:flex;flex-wrap:wrap;align-items:flex-start}',
   '.fn-paper{position:relative;width:240px;height:240px;border-radius:12px;overflow:hidden;border:2px solid rgba(110,224,245,0.32);background-color:#fdfaf4;background-image:linear-gradient(45deg,rgba(20,40,56,0.07) 25%,transparent 25%),linear-gradient(-45deg,rgba(20,40,56,0.07) 25%,transparent 25%),linear-gradient(45deg,transparent 75%,rgba(20,40,56,0.07) 75%),linear-gradient(-45deg,transparent 75%,rgba(20,40,56,0.07) 75%);background-size:16px 16px;background-position:0 0,0 8px,8px -8px,-8px 0;touch-action:none;user-select:none;margin:0 12px 10px 0;flex-shrink:0}',
+  '@media(max-width:540px){.fn-paper{width:176px;height:176px;margin:0 8px 8px 0}}',
   '.fn-paper canvas{position:absolute;top:0;left:0;width:100%;height:100%;image-rendering:pixelated}',
   '.fn-side{flex:1;min-width:180px}',
   '.fn-btn{min-height:38px;padding:5px 10px;border-radius:9px;border:1px solid rgba(120,220,242,0.28);background:rgba(18,36,50,0.92);color:#dcf5ff;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center}',
@@ -809,9 +985,16 @@ export function mountFlipnoteCanvas(container, opts) {
     return isZh ? zhTxt : enTxt;
   };
 
+  const initStrip = o.initialFlipnote && o.initialFlipnote.src ? o.initialFlipnote : null;
+  let dirty = false;
   let doc = o.doc
     ? o.doc
-    : makeDefaultFlipnote('mochi', o.initialFlipnote && o.initialFlipnote.frameWidth === 128 ? 128 : 64);
+    : (initStrip
+      ? hydrateFlipnoteDocFromStrip(initStrip)
+      : makeDefaultFlipnote('mochi', 64));
+  if (!doc) {
+    doc = makeDefaultFlipnote('mochi', 64);
+  }
   if (o.projection && FLIP_PROJECTIONS.indexOf(o.projection) >= 0) {
     doc.projection = o.projection;
   }
@@ -825,14 +1008,27 @@ export function mountFlipnoteCanvas(container, opts) {
   let playTimer = null;
   let playFrame = 0;
   let stroke = null;
+  let destroyed = false;
+
+  const bakeCurrent = function () {
+    if (!dirty && initStrip && initStrip.src) {
+      return Object.assign({}, initStrip, {
+        projection: doc.projection,
+        fps: doc.fps,
+        expressions: cloneExpressions(doc.expressions, doc.frames.length - 1),
+      });
+    }
+    return bakeFlipnoteStrip(doc);
+  };
 
   if (!container) {
     return {
       getDoc: function () { return doc; },
-      bake: function () { return bakeFlipnoteStrip(doc); },
+      isDirty: function () { return dirty; },
+      bake: bakeCurrent,
       setExpression: function () {},
       refresh: function () {},
-      destroy: function () {},
+      destroy: function () { destroyed = true; },
     };
   }
 
@@ -881,6 +1077,7 @@ export function mountFlipnoteCanvas(container, opts) {
       '  <div class="fn-row">' + brushButtons,
       '    <button type="button" class="fn-btn" id="fn-undo" aria-label="Undo">' + iconFn('undo') + '</button>',
       '    <button type="button" class="fn-btn" id="fn-redo" aria-label="Redo">' + iconFn('redo') + '</button>',
+      '    <button type="button" class="fn-btn" id="fn-reset" aria-label="Reset">' + escFn(tr('forge.clear', 'Reset', '重置')) + '</button>',
       '  </div>',
       '  <div class="fn-stage-row">',
       '    <div class="fn-paper">',
@@ -921,9 +1118,10 @@ export function mountFlipnoteCanvas(container, opts) {
   let mainCanvas = q('#fn-main-canvas');
   let onionCanvas = q('#fn-onion-canvas');
 
-  const emitChange = function () {
+  const emitChange = function (markDirty) {
+    if (markDirty !== false) dirty = true;
     if (typeof o.onChange === 'function') {
-      o.onChange(bakeFlipnoteStrip(doc), doc);
+      o.onChange(bakeCurrent(), doc);
     }
   };
 
@@ -1099,7 +1297,7 @@ export function mountFlipnoteCanvas(container, opts) {
     q('#fn-proj').onchange = function (e) {
       doc.projection = e.target.value;
       if (typeof o.onProjectionChange === 'function') o.onProjectionChange(doc.projection);
-      emitChange();
+      emitChange(false);
     };
     q('#fn-undo').onclick = function () {
       if (flipUndo(doc)) { paintCanvases(); emitChange(); }
@@ -1107,6 +1305,18 @@ export function mountFlipnoteCanvas(container, opts) {
     q('#fn-redo').onclick = function () {
       if (flipRedo(doc)) { paintCanvases(); emitChange(); }
     };
+    const resetBtn = q('#fn-reset');
+    if (resetBtn) {
+      resetBtn.onclick = function () {
+        flipPushHistory(doc);
+        const fresh = makeDefaultFlipnote('mochi', doc.size);
+        doc.frames = fresh.frames;
+        doc.activeFrame = 0;
+        doc.expressions = fresh.expressions;
+        paintCanvases();
+        emitChange(true);
+      };
+    }
     q('#fn-add-frame').onclick = function () {
       if (doc.frames.length >= FORGE_LIMITS.maxFlipFrames) return;
       flipPushHistory(doc);
@@ -1152,7 +1362,7 @@ export function mountFlipnoteCanvas(container, opts) {
       doc.fps = clampNum(Number(e.target.value) || 6, 4, 16);
       if (playing) { stopPlay(); }
       q('#fn-play').innerHTML = iconFn('play') + '<span>' + doc.fps + ' fps</span>';
-      emitChange();
+      emitChange(false);
     };
     container.querySelectorAll('[data-fn-expr]').forEach(function (b) {
       b.onclick = function () {
@@ -1162,7 +1372,7 @@ export function mountFlipnoteCanvas(container, opts) {
         renderMarkup();
         bindEvents();
         paintCanvases();
-        emitChange();
+        emitChange(false);
       };
     });
   };
@@ -1170,9 +1380,33 @@ export function mountFlipnoteCanvas(container, opts) {
   bindEvents();
   paintCanvases();
 
+  // Browser Image -> 2D canvas pixel hydration fallback if sync PNG decode was skipped (e.g. indexed/interlaced PNG)
+  if (initStrip && initStrip.src && !doc.hydratedFromStrip && typeof Image !== 'undefined' && typeof document !== 'undefined') {
+    const img = new Image();
+    img.onload = function () {
+      if (destroyed || dirty) return;
+      const w = Math.max(1, img.naturalWidth || img.width || doc.size * doc.frames.length);
+      const h = Math.max(1, img.naturalHeight || img.height || doc.size);
+      const tmp = document.createElement('canvas');
+      tmp.width = w;
+      tmp.height = h;
+      const tg = tmp.getContext('2d');
+      if (!tg) return;
+      tg.drawImage(img, 0, 0, w, h);
+      try {
+        const px = tg.getImageData(0, 0, w, h).data;
+        sliceStripRgbaIntoDoc(doc, px, w, h);
+        doc.hydratedFromStrip = true;
+        paintCanvases();
+      } catch (e) { /* ignore */ }
+    };
+    img.src = initStrip.src;
+  }
+
   return {
     getDoc: function () { return doc; },
-    bake: function () { return bakeFlipnoteStrip(doc); },
+    isDirty: function () { return dirty; },
+    bake: bakeCurrent,
     setExpression: function (expr) {
       if (FLIP_EXPRESSIONS.indexOf(expr) >= 0) {
         activeExpr = expr;
@@ -1187,6 +1421,7 @@ export function mountFlipnoteCanvas(container, opts) {
       paintCanvases();
     },
     destroy: function () {
+      destroyed = true;
       stopPlay();
     },
   };

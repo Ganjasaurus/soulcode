@@ -180,16 +180,21 @@ export function createMemoryManager(opts) {
     };
   }
 
+  function isTempKey(k) {
+    return k.indexOf('temp:') === 0 || k.indexOf('-temp:') >= 0;
+  }
+
   function purgeTemp() {
     let evictedCount = 0;
     let evictedBytes = 0;
     const toRemove = [];
     cache.forEach(function checkTemp(entry) {
-      if (entry.refs <= 0 && entry.temp) {
+      if (entry.temp === true || isTempKey(entry.key)) {
         toRemove.push(entry);
       }
     });
     for (let i = 0; i < toRemove.length; i++) {
+      toRemove[i].refs = 0;
       evictedCount++;
       evictedBytes += toRemove[i].bytes;
       disposeEntry(toRemove[i]);
@@ -204,21 +209,36 @@ export function createMemoryManager(opts) {
 
   function acquire(key, bytes, factory, disposer, acquireOpts) {
     const k = String(key);
+    const hasBytes = bytes !== undefined && bytes !== null && Number.isFinite(Number(bytes));
+    const size = hasBytes ? Math.max(0, Math.round(Number(bytes))) : 0;
     const existing = cache.get(k);
     if (existing) {
       existing.refs++;
       existing.lastUsed = ++tick;
+      existing.temp = Boolean(existing.temp || (acquireOpts && acquireOpts.temp) || isTempKey(k));
+      if (hasBytes) {
+        const delta = size - existing.bytes;
+        if (delta !== 0) {
+          existing.bytes = size;
+          usedBytes = Math.max(0, usedBytes + delta);
+          if (usedBytes > budgetBytes) {
+            evictToBudget(PRESSURE_RATIO);
+          }
+          if (budgetBytes > 0 && usedBytes / budgetBytes >= PRESSURE_RATIO) {
+            notifyPressure('acquire');
+          }
+        }
+      }
       return existing.value;
     }
 
-    const size = Math.max(0, Math.round(Number(bytes) || 0));
     if (usedBytes + size > budgetBytes) {
       const desiredRatio = budgetBytes > 0 ? Math.max(0, Math.min(PRESSURE_RATIO, (budgetBytes - size) / budgetBytes)) : 0;
       evictToBudget(desiredRatio);
     }
 
     const value = typeof factory === 'function' ? factory() : factory;
-    const isTemp = !!(acquireOpts && acquireOpts.temp) || k.indexOf('temp:') === 0;
+    const isTemp = Boolean((acquireOpts && acquireOpts.temp) || isTempKey(k));
     cache.set(k, {
       key: k,
       bytes: size,

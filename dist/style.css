@@ -70,10 +70,10 @@ button[hidden],[hidden]{display:none!important}
 #zoom-reset{font-size:11px;border:0;background:none;padding:0;color:#cedee5;width:44px;height:30px}
 #zoom-reset span{color:#778f9e;margin-left:1px}
 .pill-tools .icon-button{width:44px;height:44px}
-.stage-meta{position:absolute;left:14px;bottom:calc(var(--dock-h) + var(--safe-b) + 6px);display:flex;align-items:center;font-size:11px;color:#8aa3b3;pointer-events:none;z-index:2}
+.stage-meta{position:absolute;left:12px;bottom:calc(var(--dock-h) + var(--safe-b) + 6px);display:flex;align-items:center;padding:4px 10px;border-radius:14px;background:rgba(14,22,30,.82);border:1px solid rgba(130,175,198,.26);font-size:11px;color:#d6ebf6;text-shadow:0 1px 2px rgba(0,0,0,.55);pointer-events:none;z-index:2}
 .stage-meta>*+*{margin-left:10px}
 .stage-meta .scene-coordinate,.stage-meta .canvas-hint,.stage-meta .scene-heading{display:none}
-.save-state{display:flex;align-items:center;color:#9bb0bf;font-size:11px}
+.save-state{display:flex;align-items:center;color:#e0f4fc;font-size:11px;font-weight:500}
 .save-state i{width:6px;height:6px;background:#72c7ad;border-radius:50%;margin-right:6px;display:inline-block}
 .selection-bar{position:absolute;left:10px;right:10px;bottom:calc(var(--dock-h) + var(--safe-b) + 28px);display:flex;align-items:center;height:48px;padding:0 14px 0 8px;border-radius:24px;background:rgba(17,24,32,.9);border:1px solid #3c7184;color:#dff6ff;font-weight:650;font-size:13px;z-index:6;text-align:left}
 .selection-bar>*+*{margin-left:10px}
@@ -299,12 +299,15 @@ textarea{resize:vertical;min-height:90px;line-height:1.6}
 dialog{width:calc(100% - 20px);max-width:680px;border:1px solid #3d586c;border-radius:22px;background:#17232e;color:var(--white);padding:20px 18px 24px;max-height:88vh;overflow:auto;-webkit-overflow-scrolling:touch;box-shadow:0 35px 100px rgba(0,0,0,.6)}
 dialog::backdrop{background:rgba(5,12,24,.67)}
 dialog[open]{animation:dialogIn .2s ease-out}
-dialog.modal-full{width:100%;max-width:none;height:100%;max-height:none;margin:0;border-radius:0;left:0;top:0;border:0}
+dialog.modal-full{width:100%;max-width:none;height:100%;height:var(--app-h,100%);max-height:none;margin:0;border-radius:0;left:0;top:0;border:0;padding:calc(var(--cap-b) + 8px) 12px calc(10px + var(--safe-b));overflow:hidden}
+dialog.modal-full[open]{display:flex;flex-direction:column}
 @keyframes dialogIn{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
 .modal-top{display:flex;justify-content:space-between;align-items:center}
 .modal-top .tiny-label{color:#70b9cf}
 .modal-top .icon-button{width:40px;height:40px}
 dialog .modal-top{position:sticky;top:-20px;margin:-20px -18px 0;padding:12px 18px 6px;background:#17232e;z-index:3}
+dialog.modal-full .modal-top{position:static;margin:0 0 6px;padding:0;flex-shrink:0}
+dialog.modal-full #modal-content{flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch}
 dialog h2{font-size:24px;font-weight:650;letter-spacing:-.6px;margin:10px 0 8px}
 dialog .subtitle{font-size:13px;color:#92aebf;line-height:1.7;margin-bottom:18px}
 .template-grid{display:grid;grid-template-columns:1fr 1fr;grid-gap:10px}
@@ -413,6 +416,9 @@ dialog .subtitle{font-size:13px;color:#92aebf;line-height:1.7;margin-bottom:18px
 .sprite-inspector select{font-size:13px}
 
 /* Play / focus states */
+#viewport .game-hud{top:calc(var(--cap-b) + 14px)}
+#viewport .hud-boss{top:calc(var(--cap-b) + 62px)}
+body.playing #toast{bottom:calc(var(--safe-b) + 136px)}
 body.playing .library,body.playing .inspector{opacity:.35;pointer-events:none}
 body.playing .dock,body.playing #pill-top,body.playing .pill-tools,body.playing .zoom-controls,body.playing .stage-meta,body.playing .scenes-panel,body.playing .selection-bar,body.playing .pill-col>.pill+.pill{display:none}
 body.focus .library,body.focus .inspector,body.focus .scenes-panel{display:none}
@@ -464,7 +470,7 @@ body.shelf-hidden .library{display:none}
 .stage-meta .canvas-hint .icon{width:13px;height:13px;margin-right:6px}
 .selection-bar{display:none}
 .path-done{bottom:170px}
-#toast{bottom:40px}
+#toast,body.playing #toast{bottom:40px}
 dialog{padding:24px 28px 28px;width:calc(100% - 32px)}
 dialog .modal-top{top:-24px;margin:-24px -28px 0;padding:18px 28px 10px}
 dialog h2{font-size:28px;letter-spacing:-1px}
@@ -476,7 +482,8 @@ body.playing .library,body.playing .inspector,body.playing .dock{opacity:.35;poi
 body.playing .inspector{display:block}
 body.playing .scenes-panel{display:none}
 body.playing .dock{display:flex}
-dialog.modal-full{width:calc(100% - 32px);max-width:980px;height:auto;max-height:92vh;margin:auto;border-radius:22px;border:1px solid #3d586c}
+dialog.modal-full{width:calc(100% - 32px);max-width:980px;height:auto;max-height:92vh;margin:auto;border-radius:22px;border:1px solid #3d586c;padding:18px 24px 22px;overflow:hidden}
+dialog.modal-full .modal-top{position:static;margin:0 0 8px;padding:0}
 }
 @media(min-width:1600px){.library,.inspector{width:330px}.dock{width:84px}}
 

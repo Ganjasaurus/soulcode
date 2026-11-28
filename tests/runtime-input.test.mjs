@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
+  GameSession,
   createInputChannels,
   clearChannel,
   mergeInputChannels,
@@ -144,6 +145,93 @@ test('render i18n dictionary has 100% en/zh-CN key parity, interpolation, and ze
   const combined = [...Object.values(DICT.en), ...Object.values(DICT['zh-CN'])].join('\n');
   for (const term of BANNED_MODERATION_TERMS) {
     assert.equal(combined.toLowerCase().includes(term.toLowerCase()), false, 'Found banned term: ' + term);
+  }
+});
+
+test('Gamepad A activating card suppresses same-frame jump/action bleed until released and onPauseChange fires accurately', () => {
+  const pauseLog = [];
+  const simInputs = [];
+  let cardConfirmed = 0;
+
+  const session = Object.create(GameSession.prototype);
+  session.destroyed = false;
+  session.paused = true;
+  session.onPauseChange = (p) => pauseLog.push(p);
+  session.project = { camera: { preset: 'iso' }, rules: { targetScore: 5, timeLimit: 0 } };
+  session.channels = createInputChannels();
+  session.input = mergeInputChannels(session.channels);
+  session._padPrev = { a: false, b: false, menu: false, up: false, down: false, left: false, right: false };
+  session._suppressPadActionUntilRelease = false;
+  session._isPauseCard = true;
+  session.overlay = { hidden: false };
+  session._cardButtons = [{ id: 'btn0' }];
+  session._cardActions = [{ label: 'Resume', action: () => { cardConfirmed += 1; } }];
+  session._cardIndex = 0;
+  session._creatureAnims = new Map();
+  session._prevCreaturePos = new Map();
+  session.last = 0;
+  session.t = (k) => k;
+  session.note = () => {};
+  session._unlockAudio = () => {};
+  session._updateOverlays = () => {};
+  session.updateHud = () => {};
+  session.renderer = {
+    vfx: { consumeHitstop: () => false },
+    draw: () => {},
+  };
+  session.sim = {
+    objects: [],
+    update(_dt, inp) {
+      simInputs.push({ action: inp.action, jump: inp.jump });
+    },
+  };
+
+  let activePad = null;
+  const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const origRaf = globalThis.requestAnimationFrame;
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { getGamepads: () => [activePad] },
+  });
+  globalThis.requestAnimationFrame = () => 1;
+
+  try {
+    // Frame 1: Button A pressed while Pause Card is open -> confirms card, resumes, NO jump/action bleed!
+    activePad = makePad({ buttons: { 0: true } });
+    session.loop(16);
+    assert.equal(cardConfirmed, 1);
+    assert.equal(session.paused, false);
+    assert.deepEqual(pauseLog, [false]);
+    assert.equal(simInputs.length, 1);
+    assert.equal(simInputs[0].action, false, 'Frame 1: no same-frame action bleed after card A press');
+    assert.equal(simInputs[0].jump, false, 'Frame 1: no same-frame jump bleed after card A press');
+
+    // Frame 2: Button A STILL held -> suppression persists until release!
+    activePad = makePad({ buttons: { 0: true } });
+    session.loop(32);
+    assert.equal(simInputs.length, 2);
+    assert.equal(simInputs[1].action, false, 'Frame 2: action stays suppressed while A held');
+    assert.equal(simInputs[1].jump, false, 'Frame 2: jump stays suppressed while A held');
+
+    // Frame 3: Button A released -> clears suppression
+    activePad = makePad({ buttons: { 0: false } });
+    session.loop(48);
+    assert.equal(session._suppressPadActionUntilRelease, false);
+
+    // Frame 4: Fresh button A press -> jump/action fires normally!
+    activePad = makePad({ buttons: { 0: true } });
+    session.loop(64);
+    assert.equal(simInputs[3].action, true, 'Frame 4: fresh A press triggers action');
+    assert.equal(simInputs[3].jump, true, 'Frame 4: fresh A press triggers jump');
+
+    // Verify togglePause / setPaused / _closePauseCard fire onPauseChange without duplicates
+    session.setPaused(true);
+    session.setPaused(true); // duplicate state should NOT re-fire
+    session.togglePause(); // back to false
+    assert.deepEqual(pauseLog, [false, true, false]);
+  } finally {
+    if (origNav) Object.defineProperty(globalThis, 'navigator', origNav);
+    globalThis.requestAnimationFrame = origRaf;
   }
 });
 

@@ -214,46 +214,46 @@ function extractBonePos(b, idx) {
 function defaultBoneDefs(preset) {
   if (preset === 'blob') {
     return [
-      { id: 'root', name: 'root', parent: -1, pos: [0, 0.08, 0] },
-      { id: 'body', name: 'body', parent: 0, pos: [0, 0.45, 0] },
-      { id: 'head', name: 'head', parent: 1, pos: [0, 0.88, 0] },
-      { id: 'crown', name: 'crown', parent: 2, pos: [0, 1.24, 0] },
+      { id: 'root', name: 'root', role: 'root', parent: -1, pos: [0, 0.08, 0], tip: [0, 0.28, 0], radius: 0.35 },
+      { id: 'body', name: 'body', role: 'spine', parent: 0, pos: [0, 0.45, 0], tip: [0, 0.72, 0], radius: 0.38 },
+      { id: 'head', name: 'head', role: 'head', parent: 1, pos: [0, 0.88, 0], tip: [0, 1.18, 0], radius: 0.4 },
+      { id: 'crown', name: 'crown', role: 'crown', parent: 2, pos: [0, 1.24, 0], tip: [0, 1.4, 0], radius: 0.22 },
     ];
   }
   if (preset === 'flier') {
     return [
-      { id: 'root', name: 'root', parent: -1, pos: [0, 0.35, 0] },
-      { id: 'torso', name: 'torso', parent: 0, pos: [0, 0.68, 0] },
-      { id: 'head', name: 'head', parent: 1, pos: [0, 1.08, 0.08] },
-      { id: 'wingL', name: 'wingL', parent: 1, pos: [-0.42, 0.78, -0.04] },
-      { id: 'wingR', name: 'wingR', parent: 1, pos: [0.42, 0.78, -0.04] },
-      { id: 'tail', name: 'tail', parent: 0, pos: [0, 0.52, -0.38] },
+      { id: 'root', name: 'root', role: 'root', parent: -1, pos: [0, 0.35, 0], tip: [0, 0.55, 0], radius: 0.3 },
+      { id: 'torso', name: 'torso', role: 'spine', parent: 0, pos: [0, 0.68, 0], tip: [0, 0.94, 0], radius: 0.32 },
+      { id: 'head', name: 'head', role: 'head', parent: 1, pos: [0, 1.08, 0.08], tip: [0, 1.32, 0.14], radius: 0.34 },
+      { id: 'wingL', name: 'wingL', role: 'wingL', parent: 1, pos: [-0.42, 0.78, -0.04], tip: [-0.72, 0.86, -0.08], radius: 0.24 },
+      { id: 'wingR', name: 'wingR', role: 'wingR', parent: 1, pos: [0.42, 0.78, -0.04], tip: [0.72, 0.86, -0.08], radius: 0.24 },
+      { id: 'tail', name: 'tail', role: 'tail', parent: 0, pos: [0, 0.52, -0.38], tip: [0, 0.48, -0.66], radius: 0.2 },
     ];
   }
   if (preset === 'quadruped') {
     return [
-      { id: 'root', name: 'root', parent: -1, pos: [0, 0.38, 0] },
-      { id: 'torso', name: 'torso', parent: 0, pos: [0, 0.56, 0.14] },
-      { id: 'head', name: 'head', parent: 1, pos: [0, 0.92, 0.38] },
-      { id: 'legFL', name: 'legFL', parent: 1, pos: [-0.24, 0.24, 0.26] },
-      { id: 'legFR', name: 'legFR', parent: 1, pos: [0.24, 0.24, 0.26] },
-      { id: 'legBL', name: 'legBL', parent: 0, pos: [-0.24, 0.24, -0.26] },
-      { id: 'legBR', name: 'legBR', parent: 0, pos: [0.24, 0.24, -0.26] },
-      { id: 'tail', name: 'tail', parent: 0, pos: [0, 0.62, -0.44] },
+      { id: 'root', name: 'root', role: 'root', parent: -1, pos: [0, 0.38, 0], tip: [0, 0.52, 0], radius: 0.32 },
+      { id: 'torso', name: 'torso', role: 'spine', parent: 0, pos: [0, 0.56, 0.14], tip: [0, 0.64, 0.32], radius: 0.34 },
+      { id: 'head', name: 'head', role: 'head', parent: 1, pos: [0, 0.92, 0.38], tip: [0, 1.18, 0.48], radius: 0.36 },
+      { id: 'legFL', name: 'legFL', role: 'legFL', parent: 1, pos: [-0.24, 0.24, 0.26], tip: [-0.24, 0.02, 0.26], radius: 0.18 },
+      { id: 'legFR', name: 'legFR', role: 'legFR', parent: 1, pos: [0.24, 0.24, 0.26], tip: [0.24, 0.02, 0.26], radius: 0.18 },
+      { id: 'legBL', name: 'legBL', role: 'legBL', parent: 0, pos: [-0.24, 0.24, -0.26], tip: [-0.24, 0.02, -0.26], radius: 0.18 },
+      { id: 'legBR', name: 'legBR', role: 'legBR', parent: 0, pos: [0.24, 0.24, -0.26], tip: [0.24, 0.02, -0.26], radius: 0.18 },
+      { id: 'tail', name: 'tail', role: 'tail', parent: 0, pos: [0, 0.62, -0.44], tip: [0, 0.72, -0.72], radius: 0.18 },
     ];
   }
   // Default 'biped' / 'custom' compact 6-bone buddy rig
   return [
-    { id: 'root', name: 'root', parent: -1, pos: [0, 0.12, 0] },
-    { id: 'torso', name: 'torso', parent: 0, pos: [0, 0.52, 0] },
-    { id: 'head', name: 'head', parent: 1, pos: [0, 1.02, 0] },
-    { id: 'armL', name: 'armL', parent: 1, pos: [-0.42, 0.66, 0] },
-    { id: 'armR', name: 'armR', parent: 1, pos: [0.42, 0.66, 0] },
-    { id: 'tail', name: 'tail', parent: 0, pos: [0, 0.38, -0.32] },
+    { id: 'root', name: 'root', role: 'root', parent: -1, pos: [0, 0.12, 0], tip: [0, 0.36, 0], radius: 0.3 },
+    { id: 'torso', name: 'torso', role: 'spine', parent: 0, pos: [0, 0.52, 0], tip: [0, 0.84, 0], radius: 0.34 },
+    { id: 'head', name: 'head', role: 'head', parent: 1, pos: [0, 1.02, 0], tip: [0, 1.36, 0], radius: 0.38 },
+    { id: 'armL', name: 'armL', role: 'armL', parent: 1, pos: [-0.42, 0.66, 0], tip: [-0.58, 0.46, 0], radius: 0.2 },
+    { id: 'armR', name: 'armR', role: 'armR', parent: 1, pos: [0.42, 0.66, 0], tip: [0.58, 0.46, 0], radius: 0.2 },
+    { id: 'tail', name: 'tail', role: 'tail', parent: 0, pos: [0, 0.38, -0.32], tip: [0, 0.36, -0.56], radius: 0.18 },
   ];
 }
 
-function normalizeBoneList(rawBones, preset, bounds) {
+export function normalizeBoneList(rawBones, preset, bounds) {
   let list = Array.isArray(rawBones) && rawBones.length >= FORGE_LIMITS.minBones ? rawBones : null;
   if (!list && _engineDeps.buildRigPreset) {
     try {
@@ -286,12 +286,37 @@ function normalizeBoneList(rawBones, preset, bounds) {
         parent = 0;
       }
     }
-    out.push({
-      id: String(b.id || b.name || ('bone_' + i)),
-      name: String(b.name || b.id || ('bone_' + i)),
+    const id = String(b.id || b.name || ('bone_' + i));
+    const name = String(b.name || b.id || ('bone_' + i));
+    const role = String(b.role || id || 'other');
+    const tip = Array.isArray(b.tip) && b.tip.length >= 3
+      ? [Number(b.tip[0]) || 0, Number(b.tip[1]) || 0, Number(b.tip[2]) || 0]
+      : [pos[0], pos[1] + 0.15, pos[2]];
+    let localPos;
+    if (Array.isArray(b.localPos) && b.localPos.length >= 3) {
+      localPos = [Number(b.localPos[0]) || 0, Number(b.localPos[1]) || 0, Number(b.localPos[2]) || 0];
+    } else if (parent >= 0 && out[parent]) {
+      const pPos = out[parent].pos;
+      localPos = [pos[0] - pPos[0], pos[1] - pPos[1], pos[2] - pPos[2]];
+    } else {
+      localPos = [pos[0], pos[1], pos[2]];
+    }
+    const entry = {
+      id: id,
+      name: name,
+      role: role,
       parent: parent,
       pos: pos,
-    });
+      localPos: localPos,
+      tip: tip,
+    };
+    if (Number.isFinite(Number(b.radius)) && Number(b.radius) > 0) {
+      entry.radius = Number(b.radius);
+    }
+    if (b.mirrorOf !== undefined && b.mirrorOf !== null) {
+      entry.mirrorOf = b.mirrorOf;
+    }
+    out.push(entry);
   }
   return out;
 }
@@ -735,8 +760,95 @@ function decodeClipSafe(raw) {
 }
 
 // ---------------------------------------------------------------------------
-// Main 3D Attachment API (`attachCreatureToGroup`)
+// Deterministic Content Fingerprinting & Main 3D Attachment (`attachCreatureToGroup`)
 // ---------------------------------------------------------------------------
+
+function hashStringSampled(str) {
+  const s = typeof str === 'string' ? str : '';
+  const len = s.length;
+  if (!len) return '0';
+  let h = 2166136261;
+  const step = len > 512 ? Math.max(1, Math.floor(len / 256)) : 1;
+  for (let i = 0; i < len; i += step) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const mid = len >> 1;
+  const pre = s.slice(0, 12);
+  const cen = s.slice(Math.max(0, mid - 6), Math.min(len, mid + 6));
+  const suf = s.slice(Math.max(0, len - 12));
+  return len + '_' + ((h >>> 0).toString(36)) + '_' + pre + '_' + cen + '_' + suf;
+}
+
+function checksumBones(boneDefs) {
+  let h = 2166136261;
+  for (let i = 0; i < boneDefs.length; i++) {
+    const b = boneDefs[i];
+    const p = b.pos || [0, 0, 0];
+    const t = b.tip || [0, 0, 0];
+    const parts = [
+      Math.round((Number(p[0]) || 0) * 1000),
+      Math.round((Number(p[1]) || 0) * 1000),
+      Math.round((Number(p[2]) || 0) * 1000),
+      Math.round((Number(t[0]) || 0) * 1000),
+      Math.round((Number(t[1]) || 0) * 1000),
+      Math.round((Number(t[2]) || 0) * 1000),
+      Math.round((Number(b.radius) || 0) * 1000),
+      b.parent | 0,
+    ];
+    for (let k = 0; k < parts.length; k++) {
+      h ^= parts[k] & 0xffff;
+      h = Math.imul(h, 16777619);
+    }
+  }
+  return boneDefs.length + '_' + ((h >>> 0).toString(36));
+}
+
+export function computeCreatureGeoKey(asset, obj, boneDefs) {
+  const o = obj || { color: '#ff94b8' };
+  const creature = asset && asset.creature && typeof asset.creature === 'object' ? asset.creature : null;
+  const rigData = creature && creature.rig && typeof creature.rig === 'object' ? creature.rig : {};
+  const flipData = creature && creature.flipnote && typeof creature.flipnote === 'object' ? creature.flipnote : null;
+  const bones = Array.isArray(boneDefs) ? boneDefs : normalizeBoneList(rigData.bones, rigData.preset || 'biped', null);
+
+  const assetKey = asset && asset.id ? String(asset.id) : ('fallback:' + String(o.color || '#ff94b8'));
+  const clay = creature && creature.clay ? creature.clay : null;
+  let claySig;
+  if (typeof clay === 'string') {
+    claySig = 'str:' + hashStringSampled(clay);
+  } else if (clay && typeof clay === 'object') {
+    const rawBlob = typeof clay.data === 'string'
+      ? clay.data
+      : (typeof clay.encoded === 'string' ? clay.encoded : '');
+    const strokes = Array.isArray(clay.strokes) ? clay.strokes : [];
+    let strokeSig = 'st0';
+    if (strokes.length > 0) {
+      const last = strokes[strokes.length - 1] || {};
+      const lp = Array.isArray(last.pos) ? last.pos : [last.x, last.y, last.z];
+      strokeSig = 'st' + strokes.length + ':' + String(last.tool || '') + ':' +
+        Math.round((Number(lp[0]) || 0) * 100) + ',' +
+        Math.round((Number(lp[1]) || 0) * 100) + ',' +
+        Math.round((Number(lp[2]) || 0) * 100) + ':' +
+        Math.round((Number(last.radius || last.size) || 0) * 100) + ':' +
+        String(last.color || '') + ':' + String(last.stamp || '');
+    }
+    claySig = [
+      String(clay.preset || 'custom'),
+      String(clay.color || ''),
+      String(clay.gridSize || ''),
+      Array.isArray(clay.palette) ? clay.palette.join(',') : '',
+      rawBlob ? ('d:' + hashStringSampled(rawBlob)) : 'd:0',
+      strokeSig,
+    ].join('|');
+  } else {
+    claySig = 'col:' + String(o.color || '#ff94b8');
+  }
+
+  const proj = String((flipData && flipData.projection) || 'face');
+  const rigPreset = String(rigData.preset || 'biped');
+  const boneSum = checksumBones(bones);
+  return 'creature:geo:' + assetKey + ':' + claySig + ':p=' + proj + ':r=' + rigPreset + ':b=' + boneSum;
+}
 
 export function attachCreatureToGroup(group, obj, asset, opts) {
   const options = opts || {};
@@ -748,26 +860,35 @@ export function attachCreatureToGroup(group, obj, asset, opts) {
 
   const boneDefs = normalizeBoneList(rigData.bones, rigData.preset || 'biped', null);
   const assetKey = asset && asset.id ? String(asset.id) : ('fallback:' + String(o.color || '#ff94b8'));
-  const claySig = creature && creature.clay
-    ? (typeof creature.clay === 'string' ? creature.clay.length + ':' + creature.clay.slice(-16) : String(creature.clay.preset || 'custom') + ':' + String(creature.clay.color || ''))
-    : String(o.color || '#ff94b8');
-  const geoKey = 'creature:geo:' + assetKey + ':' + claySig + ':b' + boneDefs.length;
+  const geoKey = computeCreatureGeoKey(asset, o, boneDefs);
 
-  let estGeoBytes = 12 * 1024;
-  let builtGeo = null;
+  // Lease REAL GPU geometry bytes into memoryManager without rebuilding on a cache hit
+  const mm = _engineDeps.memoryManager;
+  const alreadyCached = Boolean(
+    (mm && typeof mm.has === 'function' && mm.has(geoKey)) ||
+    (!mm && _localCache.has(geoKey))
+  );
+  let prebuiltGeo = null;
+  let realGeoBytes = undefined;
+  if (!alreadyCached) {
+    prebuiltGeo = buildSkinnedClayGeometry(creature, boneDefs, o.color || '#ff94b8');
+    realGeoBytes = estimateGeometryBytes(prebuiltGeo);
+  }
   const geoLease = acquireResource(
     geoKey,
-    estGeoBytes,
+    realGeoBytes,
     function () {
-      builtGeo = buildSkinnedClayGeometry(creature, boneDefs, o.color || '#ff94b8');
-      estGeoBytes = estimateGeometryBytes(builtGeo);
-      return builtGeo;
+      if (prebuiltGeo) return prebuiltGeo;
+      return buildSkinnedClayGeometry(creature, boneDefs, o.color || '#ff94b8');
     },
     function (g) {
       if (g && typeof g.dispose === 'function') g.dispose();
     }
   );
   const geo = geoLease.value;
+  if (prebuiltGeo && geo !== prebuiltGeo) {
+    prebuiltGeo.dispose();
+  }
 
   // Flipnote texture lease (zero per-frame uploads!)
   let texLease = null;
@@ -777,7 +898,7 @@ export function attachCreatureToGroup(group, obj, asset, opts) {
   const flipSize = clamp(Math.round(Number(flipData && flipData.size) || FORGE_LIMITS.defaultFlipSize), 16, FORGE_LIMITS.maxFlipSize);
 
   if (hasFlip) {
-    const texKey = 'creature:flip:' + assetKey + ':' + flipData.src.length + ':' + flipData.src.slice(-20);
+    const texKey = 'creature:flip:' + assetKey + ':' + hashStringSampled(flipData.src);
     const texBytes = flipFrames * flipSize * flipSize * 4;
     texLease = acquireResource(
       texKey,
@@ -910,6 +1031,7 @@ export function attachCreatureToGroup(group, obj, asset, opts) {
 
   group.userData.creatureCtrl = ctrl;
   group.userData.creatureAssetId = asset && asset.id ? asset.id : '';
+  group.userData.creatureGeoKey = geoKey;
   group.traverse(function (node) {
     node.userData.objectId = o.id;
   });

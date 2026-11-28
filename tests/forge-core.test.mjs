@@ -531,6 +531,114 @@ test('validateProject accepts valid encoded & lazy-preset creature assets and re
   assert.equal(huge, null);
 });
 
+// ---------- 5b. Step 4b QA Regression Tests ----------
+
+test('MemoryManager acquire updates existing entry bytes delta and purgeTemp evicts temp:, -temp:, and {temp:true}', () => {
+  const disposed = [];
+  const mm = createMemoryManager({ budgetBytes: 4 * 1024 * 1024, autoBind: false });
+
+  // Re-acquire same key with updated byte size (512 KiB -> 1024 KiB -> 256 KiB)
+  mm.acquire('forge-temp:preview', 512000, () => ({ id: 'p' }), (v) => disposed.push(v.id));
+  assert.equal(mm.getStats().usedBytes, 512000);
+  mm.acquire('forge-temp:preview', 1024000, () => ({ id: 'p2' }), () => {});
+  assert.equal(mm.getStats().usedBytes, 1024000);
+  mm.acquire('forge-temp:preview', 256000, () => ({ id: 'p3' }), () => {});
+  assert.equal(mm.getStats().usedBytes, 256000);
+
+  // Add temp: prefix and explicit { temp: true } entries, plus a persistent non-temp entry
+  mm.acquire('temp:scratch-a', 100000, () => ({ id: 'a' }), (v) => disposed.push(v.id));
+  mm.acquire('custom-preview', 200000, () => ({ id: 'b' }), (v) => disposed.push(v.id), { temp: true });
+  mm.acquire('clay:keep', 300000, () => ({ id: 'keep' }), (v) => disposed.push(v.id));
+  assert.equal(mm.getStats().usedBytes, 856000);
+
+  // purgeTemp() must evict all 3 temp entries (even with active refcounts) and preserve non-temp entry
+  const res = mm.purgeTemp();
+  assert.equal(res.evictedCount, 3);
+  assert.equal(res.evictedBytes, 556000);
+  assert.equal(mm.has('forge-temp:preview'), false);
+  assert.equal(mm.has('temp:scratch-a'), false);
+  assert.equal(mm.has('custom-preview'), false);
+  assert.equal(mm.has('clay:keep'), true);
+  assert.equal(mm.getStats().usedBytes, 300000);
+  assert.ok(disposed.indexOf('p') >= 0 && disposed.indexOf('a') >= 0 && disposed.indexOf('b') >= 0);
+
+  // Separate temp-only manager drops cleanly back to 0 bytes
+  const mm2 = createMemoryManager({ budgetBytes: 2 * 1024 * 1024, autoBind: false });
+  mm2.acquire('forge-temp:preview', 306128, () => ({}), () => {});
+  mm2.acquire('temp:scratch', 12000, () => ({}), () => {});
+  mm2.acquire('ephemeral', 8000, () => ({}), () => {}, { temp: true });
+  mm2.purgeTemp();
+  assert.equal(mm2.getStats().usedBytes, 0);
+  assert.equal(mm2.getStats().entries, 0);
+  mm.destroy();
+  mm2.destroy();
+});
+
+test('applyClayStroke respects both stroke.size and stroke.radius when scaling brush impact', () => {
+  const countChanged = (delta) => {
+    let n = 0;
+    for (let i = 0; i < delta.beforeValues.length; i++) {
+      if (Math.abs(delta.afterValues[i] - delta.beforeValues[i]) > 1e-6) n++;
+    }
+    return n;
+  };
+
+  const fSmall = createClayVolume('orb', 28);
+  const fLarge = createClayVolume('orb', 28);
+  const fRadius = createClayVolume('orb', 28);
+
+  const dSmall = applyClayStroke(fSmall, { tool: 'carve', pos: [0, 0, 0.75], size: 0.22, strength: 0.8 });
+  const dLarge = applyClayStroke(fLarge, { tool: 'carve', pos: [0, 0, 0.75], size: 0.85, strength: 0.8 });
+  const dRadius = applyClayStroke(fRadius, { tool: 'carve', pos: [0, 0, 0.75], radius: 0.85, strength: 0.8 });
+
+  const cSmall = countChanged(dSmall);
+  const cLarge = countChanged(dLarge);
+  const cRadius = countChanged(dRadius);
+
+  assert.ok(cSmall > 0, 'small size stroke modifies voxels');
+  assert.ok(cLarge > cSmall * 3, 'larger stroke.size affects significantly more voxels (' + cLarge + ' vs ' + cSmall + ')');
+  assert.equal(cLarge, cRadius, 'stroke.size matches equivalent stroke.radius');
+});
+
+test('buildClayMeshData(field, "face") masks lower body & back to 0 and maps uvMask=1 only on front head', () => {
+  for (let s = 0; s < CLAY_STARTERS.length; s++) {
+    const id = CLAY_STARTERS[s];
+    const field = createClayVolume(id, 32);
+    const mesh = buildClayMeshData(field, 'face');
+    const minY = mesh.bounds.min[1];
+    const sy = mesh.bounds.size[1];
+    const centerX = mesh.bounds.center[0];
+    const centerZ = mesh.bounds.center[2];
+
+    let frontHeadOnes = 0;
+    for (let v = 0; v < mesh.vertexCount; v++) {
+      const px = mesh.positions[v * 3];
+      const py = mesh.positions[v * 3 + 1];
+      const pz = mesh.positions[v * 3 + 2];
+      const nz = mesh.normals[v * 3 + 2];
+      const normY = (py - minY) / sy;
+      const mask = mesh.uvMask[v];
+
+      if (normY < 0.45) {
+        assert.equal(mask, 0, id + ' lower body (normY=' + normY.toFixed(2) + ') must have uvMask === 0');
+      }
+      if (pz <= centerZ || nz <= 0.15) {
+        assert.equal(mask, 0, id + ' back-facing vertex must have uvMask === 0');
+      }
+      if (Math.abs(px - centerX) > 0.37) {
+        assert.equal(mask, 0, id + ' side/arm vertex (|dx|>0.36) must have uvMask === 0');
+      }
+      if (mask === 1) {
+        frontHeadOnes++;
+        assert.ok(normY >= 0.499 && normY <= 0.941, id + ' masked vertex in head band');
+        assert.ok(mesh.uvs[v * 2] >= 0 && mesh.uvs[v * 2] <= 1, id + ' masked u in [0,1]');
+        assert.ok(mesh.uvs[v * 2 + 1] >= 0 && mesh.uvs[v * 2 + 1] <= 1, id + ' masked v in [0,1]');
+      }
+    }
+    assert.ok(frontHeadOnes > 15, id + ' must map front head vertices to uvMask=1, got ' + frontHeadOnes);
+  }
+});
+
 // ---------- 6. Chrome 61 / RedNote Hygiene Scan ----------
 
 test('forge-core sources have zero Chrome 61, RedNote, or privacy hazards', () => {

@@ -465,6 +465,29 @@ export class Renderer {
     });
   }
 
+  _disposeWebGLResources() {
+    if (this.sun && this.sun.shadow && this.sun.shadow.map) {
+      try { this.sun.shadow.map.dispose(); } catch (e) { /* noop */ }
+      this.sun.shadow.map = null;
+    }
+    if (this.sun && this.sun.shadow && this.sun.shadow.mapPass) {
+      try { this.sun.shadow.mapPass.dispose(); } catch (e) { /* noop */ }
+      this.sun.shadow.mapPass = null;
+    }
+    if (this.renderer) {
+      try {
+        if (this.renderer.renderLists && typeof this.renderer.renderLists.dispose === 'function') {
+          this.renderer.renderLists.dispose();
+        }
+        this.renderer.dispose();
+        if (typeof this.renderer.forceContextLoss === 'function') {
+          this.renderer.forceContextLoss();
+        }
+      } catch (e) { /* lost ctx */ }
+      this.renderer = null;
+    }
+  }
+
   /**
    * Graceful 2D fallback after unrecovered/repeated WebGL context loss.
    * Creates a fresh canvas instead of calling getContext('2d') on the lost WebGL canvas.
@@ -477,7 +500,10 @@ export class Renderer {
     if (this.vfx) { this.vfx.dispose(); this.vfx = null; }
     if (this.backdropTex) { this.backdropTex.dispose(); this.backdropTex = null; }
     if (this.world) this.disposeTree(this.world);
-    if (this.renderer) { try { this.renderer.dispose(); } catch (e) { /* lost ctx */ } this.renderer = null; }
+    this._disposeWebGLResources();
+    this.sun = null;
+    this.hemi = null;
+    this.rimLight = null;
     this.world = null;
     this.ortho = null;
     this.perspective = null;
@@ -1560,7 +1586,10 @@ export class Renderer {
     if (this.vfx) { this.vfx.dispose(); this.vfx = null; }
     if (this.backdropTex) { this.backdropTex.dispose(); this.backdropTex = null; }
     if (this.world) this.disposeTree(this.world);
-    if (this.renderer) this.renderer.dispose();
+    this._disposeWebGLResources();
+    this.sun = null;
+    this.hemi = null;
+    this.rimLight = null;
     if (this.canvas) this.canvas.remove();
     if (this.selectionLabel) this.selectionLabel.remove();
   }

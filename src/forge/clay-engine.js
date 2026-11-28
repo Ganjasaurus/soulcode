@@ -409,7 +409,8 @@ export function applyClayStroke(field, stroke) {
     return { changed: false, bbox: [0, 0, 0, 0, 0, 0] };
   }
   const tool = CLAY_TOOLS.indexOf(stroke.tool) >= 0 ? stroke.tool : 'add';
-  const radius = clamp(Number.isFinite(Number(stroke.radius)) ? Number(stroke.radius) : 0.36, 0.06, 1.2);
+  const rawR = stroke.radius !== undefined && stroke.radius !== null ? Number(stroke.radius) : Number(stroke.size);
+  const radius = clamp(Number.isFinite(rawR) ? rawR : 0.36, 0.06, 1.2);
   const strength = clamp(Number.isFinite(Number(stroke.strength)) ? Number(stroke.strength) : 0.65, 0.05, 1.0);
   const mirrorX = !!stroke.mirrorX;
   const stampId = CLAY_STAMPS.indexOf(stroke.stamp) >= 0 ? stroke.stamp : 'ear';
@@ -836,9 +837,11 @@ export function buildClayMeshData(field, projection) {
   // Compute UVs + uvMask for Flipnote projection ('face', 'wrap', 'triplanar').
   const uvs = new Float32Array(vc * 2);
   const uvMask = new Float32Array(vc);
-  const faceW = Math.max(sx * 0.78, 0.1);
-  const faceY0 = minY + sy * 0.28;
-  const faceH = Math.max(sy * 0.62, 0.1);
+  const faceHalfX = 0.36;
+  const faceW = faceHalfX * 2;
+  const faceNormY0 = 0.50;
+  const faceNormY1 = 0.94;
+  const faceNormH = faceNormY1 - faceNormY0;
 
   for (let i = 0; i < vc; i++) {
     const px = positions[i * 3];
@@ -869,14 +872,17 @@ export function buildClayMeshData(field, projection) {
       }
       uvMask[i] = 1;
     } else {
-      // 'face': front-facing (+Z) face sticker window; back/outside masked to 0 and pushed outside [0..1].
+      // 'face': tight front-head window (normY in [0.50..0.94], |x| <= 0.36, front z > center & nz > 0.15).
+      // Keeps lower body, belly, arms, and back strictly masked to 0.
+      const normY = (py - minY) / sy;
       const u = 0.5 + (px - bounds.center[0]) / faceW;
-      const v = (py - faceY0) / faceH;
-      if (nz > 0.12 && u >= 0 && u <= 1 && v >= 0 && v <= 1) {
+      const v = (normY - faceNormY0) / faceNormH;
+      const isFront = pz > bounds.center[2] && nz > 0.15;
+      if (isFront && u >= 0 && u <= 1 && v >= 0 && v <= 1) {
         uvs[i * 2] = u;
         uvs[i * 2 + 1] = v;
         uvMask[i] = 1;
-      } else if (nz > 0.12) {
+      } else if (isFront) {
         uvs[i * 2] = u;
         uvs[i * 2 + 1] = v;
         uvMask[i] = 0;
