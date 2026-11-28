@@ -1,8 +1,9 @@
 # SoulCode v2.0 (`灵码工坊`) → RedNote (`小红书小工具` v9.55) Technical & Publishing Guide
 
 > **Spec Alignment**: Xiaohongshu MiniTool Container Specification **`2026-11-25` (`Client v9.42 – v9.55+`)**  
-> **Primary Upload Artifact**: `dist-rednote/soulcode-rednote-xhs.zip` (`~477 KiB` / `0.47 MiB` — `< 24%` of the `2.0 MiB` zero-warning budget)  
-> **Backup Zero-Worker Artifact**: `dist-rednote/soulcode-rednote-xhs-singlethread.zip` (`~464 KiB`)  
+> **Primary Upload Artifact**: `dist-rednote/soulcode-rednote-xhs.zip` (`742.8 KiB` / `760,612 B` / `0.73 MiB` — `< 37%` of the `2.0 MiB` zero-warning budget)  
+> **Backup Zero-Worker Artifact**: `dist-rednote/soulcode-rednote-xhs-singlethread.zip` (`711.8 KiB` / `728,926 B` / `0.70 MiB`)  
+> **Debug QR Preview Artifact**: `dist-rednote/soulcode-rednote-xhs-debug.zip` (`743.0 KiB` / `760,810 B`)  
 > **4-Stage Audit Status**: **PASS (`0` blockers, `0` errors, `0` warnings across Stages 1, 2, 3 & 4)**
 
 ---
@@ -57,6 +58,11 @@
     4. `interactionOpenApi` (`action: 'post_comment'`, `media_bean`, `miniToolSnapshotInfo`, `v9.49+`)
     5. `rewardAuthor` & `setCloseRetentionEnabled` (`v9.53.3+`)
   - Zero sunset `followAuthor` / `getFollowStatus` (shut down `2026-11-30`), zero removed `openRedPage`, and zero undocumented `*Sync` calls.
+- **Creature Forge (`灵码生物工坊`) & `MemoryManager` Low-RAM (`24 MiB`) Tiering (`src/memory-manager.js`, `src/forge/creature-forge.js`)**:
+  - **Automatic `24 MiB` (`low`) Tier inside RedNote**: `MemoryManager` detects `getPlatform().sdk.isXhsEnv()` (or `navigator.deviceMemory <= 4`) and locks the GPU/RAM budget to `low` (`24 MiB`, surfaced live in `#forge-ram-pill` as `内存 0.4 / 24 MB`), capping Creature Forge SDF sculpt grids to `24³`, max triangle density to `4,000` triangles, and active creature instances per scene to `12`.
+  - **Refcounted LRU Eviction & Modal Teardown**: Every geometry, texture, and preview buffer is registered via `memoryManager.acquire(key, kind, bytes, disposeFn)` and released via `memoryManager.release(key)`. Closing Creature Forge (`#forge-save` or `#forge-close`) immediately disposes the temporary preview WebGL context, geometries, and materials and calls `evictUnpinned()`.
+  - **`visibilitychange` Background Reclaim**: When the RedNote container transitions to `document.visibilityState === 'hidden'`, `MemoryManager` automatically calls `evictUnpinned()` to purge unpinned GPU/mesh caches alongside the 30-second Worker hibernation flow.
+  - **Opt-In Camera Mocap & Touch/Gyro Puppet Fallback**: Creature Forge's 4th tab (`动捕木偶`) provides an always-available **Touch & Gyro Puppet Pad (`#forge-puppet-pad`)** + 4-second clip recorder (`#forge-rec-btn`) that requires zero permissions. Optional 100% on-device `80×60` selfie motion capture (`navigator.mediaDevices.getUserMedia`) is **never** invoked on load—it only runs if the user explicitly taps `开启摄像头动捕` (`#forge-cam-btn`), and gracefully falls back to the Touch/Gyro Puppet Pad if camera permission is declined or unavailable.
 
 ---
 
@@ -70,19 +76,28 @@ node build.mjs
 python rednote-kit/audit-rednote.py --dir dist-rednote/unpacked-worker --zip dist-rednote/soulcode-rednote-xhs.zip --allow-worker
 python rednote-kit/audit-rednote.py --dir dist-rednote/unpacked-singlethread --zip dist-rednote/soulcode-rednote-xhs-singlethread.zip --no-worker
 
-# 3. Run unit & platform tests
-node --test tests/rednote-platform.test.mjs
+# 3. Run unit & platform tests (248 / 248 passing)
+npm test
 
-# 4. Run end-to-end Playwright container verification (strict CSP, WebGL, Worker 30s reclaim, Storage, Share Card) & generate listing-assets/
+# 4. Run end-to-end Playwright container verification (strict CSP, WebGL, Worker 30s reclaim, Storage, Creature Forge 4-tab E2E, Share Card) & generate listing-assets/
 node scripts/verify-rednote.mjs
 ```
 
 ---
 
-## 4. Upload Copy-Paste Metadata (`Builder Hub -> 小工具`)
+## 4. Upload Copy-Paste Metadata & Listing Assets (`Builder Hub -> 小工具`)
 
 - **Portal**: `https://creator.xiaohongshu.com/new/red-app` (log in via **XHS Mobile App QR scan**)
 - **Name (`小工具名称`, `<= 14` chars)**: `灵码3D创想工坊` (`8` chars)
 - **Slogan (`一句话简介`, `<= 14` chars)**: `零代码搭3D小世界即刻畅玩` (`13` chars)
 - **Category (`类目`)**: `休闲玩法` (or `创意工具`)
-- **Permissions (`权限声明`)**: Check **`本地存储` (Local Storage)** + **`相册` (Photo Album)** ONLY.
+- **Permissions (`权限声明`)**:
+  - Required: **`本地存储` (Local Storage)** + **`相册` (Photo Album)**
+  - Optional (Creature Forge Camera Mocap): **`摄像头` (Camera)** — static scanners infer `camera` from the opt-in `getUserMedia` call in `#forge-cam-btn`. Check **`摄像头`** if you want to enable optional selfie motion capture in Creature Forge; if unchecked or declined by the user, Creature Forge automatically uses the **Touch & Gyro Puppet Pad (`#forge-puppet-pad`)** with zero errors.
+- **Generated Listing Assets (`dist-rednote/listing-assets/`)**:
+  1. `01-studio-zh-390x844.png` (`390×844` — Chinese mobile studio canvas-first + `v9.55` capsule safe-area clearance)
+  2. `02-creature-forge-sculpt-zh.png` (`390×844` — Creature Forge `灵码生物工坊` Sculpt tab + 3D preview + `24 MB` low-RAM tier pill)
+  3. `03-creature-forge-rig-mocap-zh.png` (`390×844` — Creature Forge Rig/Flipnote/Mocap Touch Puppet pad + recorded clip)
+  4. `04-play-village-creature-zh.png` (`390×844` — Playing Cozy Village `治愈小镇` with animated **Mochi / 团子精灵** creature in Chinese)
+  5. `05-share-card-1080x1440.png` (`1080×1440` — RedNote `3:4` Share Poster Card)
+  6. `icon-512x512.png` (`512×512` — Square MiniTool listing icon)

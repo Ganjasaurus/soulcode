@@ -388,8 +388,6 @@ async function main() {
       assert.equal(tel.fetchOrXhrRequests.length, 0);
       assert.equal(tel.pageErrors.length, 0);
 
-      await page.screenshot({ path: resolve(listingAssetsDir, 'screenshot-1-studio.png') });
-
       await page.setViewportSize({ width: 360, height: 800 });
       await page.waitForTimeout(150);
       const scrollW360 = await page.evaluate(() => document.documentElement.scrollWidth);
@@ -543,8 +541,6 @@ async function main() {
         };
       });
 
-      await page.screenshot({ path: resolve(listingAssetsDir, 'screenshot-2-share-card.png') });
-
       assert.equal(sdkRes.storageMode, 'xhs');
       assert.equal(sdkRes.missing, null);
       assert.equal(sdkRes.langRead, 'zh-CN');
@@ -601,8 +597,6 @@ async function main() {
         };
       });
 
-      await page.screenshot({ path: resolve(listingAssetsDir, 'screenshot-3-gameplay.png') });
-
       assert.equal(fallbackRes.ping, true);
       assert.equal(fallbackRes.mode, 'single-thread');
       assert.equal(fallbackRes.hasPlayerPack, true);
@@ -610,6 +604,267 @@ async function main() {
 
       await ctx.close();
       return fallbackRes;
+    });
+
+    await runCheck('5. Creature Forge 4-tab E2E (Sculpt, Flipnote, Rig, Mocap Touch Puppet + clip record + Save + 24MB RAM budget + Cozy Village Mochi play) & 5 listing screenshots', async () => {
+      for (const oldName of ['screenshot-1-studio.png', 'screenshot-2-share-card.png', 'screenshot-3-gameplay.png']) {
+        await rm(resolve(listingAssetsDir, oldName), { force: true });
+      }
+
+      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 });
+      await installCspViolationTracker(ctx);
+      await ctx.addInitScript(() => {
+        window.__getUserMediaCalls = 0;
+        if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function') {
+          const orig = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+          navigator.mediaDevices.getUserMedia = function (...args) {
+            window.__getUserMediaCalls += 1;
+            return orig(...args);
+          };
+        }
+      });
+
+      const page = await ctx.newPage();
+      const tel = attachTelemetry(page);
+
+      await page.goto(`${srv.baseUrl}/app/worker/index.html?v=9550000&stage=develop`);
+      await page.waitForSelector('#viewport canvas', { timeout: 15000 });
+      await page.evaluate(async () => {
+        await window.__xhsSdk.syncSafeAreaCssVars();
+      });
+      await page.waitForTimeout(200);
+
+      // Screenshot 1: 01-studio-zh-390x844.png (Chinese mobile studio canvas-first + capsule safe area)
+      const shot1 = resolve(listingAssetsDir, '01-studio-zh-390x844.png');
+      await page.screenshot({ path: shot1, type: 'png' });
+
+      // Launch Create -> Creature Forge (灵码生物工坊)
+      await page.click('[data-panel="create"]');
+      await page.waitForSelector('[data-create="creature"]', { timeout: 5000 });
+      await page.click('[data-create="creature"]');
+      await page.waitForSelector('#creature-forge #forge-ram-pill', { timeout: 10000 });
+      await page.waitForTimeout(200);
+
+      // Tab 1: Sculpt (捏形) + 3D preview + RAM pill check
+      const sculptRes = await page.evaluate(() => {
+        const pill = document.querySelector('#forge-ram-pill');
+        const pillText = pill ? pill.textContent.trim() : '';
+        const starterBtn = document.querySelector('[data-clay-starter="chibi"]');
+        if (starterBtn) starterBtn.click();
+        const canvas = document.querySelector('#forge-preview-canvas');
+        if (canvas) {
+          const r = canvas.getBoundingClientRect();
+          const cx = r.left + r.width * 0.5;
+          const cy = r.top + r.height * 0.45;
+          canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: cx, clientY: cy, pointerId: 1, button: 0 }));
+          canvas.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: cx + 10, clientY: cy - 6, pointerId: 1, button: 0 }));
+          canvas.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: cx + 10, clientY: cy - 6, pointerId: 1, button: 0 }));
+        }
+        const m = pillText.match(/([\d.]+)\s*\/\s*(\d+)\s*MB/i);
+        return {
+          lang: document.documentElement.lang,
+          pillText,
+          usedMb: m ? Number(m[1]) : -1,
+          budgetMb: m ? Number(m[2]) : -1,
+          previewSize: canvas ? { w: canvas.width, h: canvas.height } : null,
+        };
+      });
+      await page.waitForTimeout(200);
+
+      assert.equal(sculptRes.lang, 'zh-CN');
+      assert.equal(sculptRes.budgetMb, 24, `Expected 24 MB low-tier budget in XHS container, got: ${sculptRes.pillText}`);
+      assert.ok(sculptRes.usedMb >= 0 && sculptRes.usedMb <= 24, `RAM pill out of budget: ${sculptRes.pillText}`);
+      assert.ok(sculptRes.previewSize && sculptRes.previewSize.w > 0 && sculptRes.previewSize.h > 0);
+
+      // Screenshot 2: 02-creature-forge-sculpt-zh.png (Creature Forge Sculpt + 3D preview + RAM pill)
+      const shot2 = resolve(listingAssetsDir, '02-creature-forge-sculpt-zh.png');
+      await page.screenshot({ path: shot2, type: 'png' });
+
+      // Tab 2: Flipnote (手绘贴图)
+      await page.click('[data-forge-tab="flipnote"]');
+      await page.waitForTimeout(150);
+      const flipVisible = await page.evaluate(() => {
+        const pane = document.querySelector('[data-forge-pane="flipnote"]');
+        const wrapBtn = document.querySelector('[data-flip-proj="wrap"]');
+        if (wrapBtn) wrapBtn.click();
+        return Boolean(pane && !pane.hidden);
+      });
+      assert.equal(flipVisible, true);
+
+      // Tab 3: Rig (骨骼绑定)
+      await page.click('[data-forge-tab="rig"]');
+      await page.waitForTimeout(150);
+      const rigVisible = await page.evaluate(() => {
+        const pane = document.querySelector('[data-forge-pane="rig"]');
+        const biped = document.querySelector('[data-rig-preset="biped"]');
+        if (biped) biped.click();
+        const autoSkin = document.querySelector('#forge-autoskin');
+        if (autoSkin) autoSkin.click();
+        const walkClip = document.querySelector('[data-rig-clip="walk"]');
+        if (walkClip) walkClip.click();
+        return Boolean(pane && !pane.hidden);
+      });
+      assert.equal(rigVisible, true);
+
+      // Tab 4: Mocap (动捕木偶) — Touch Puppet pad + record clip
+      await page.click('[data-forge-tab="mocap"]');
+      await page.waitForSelector('#forge-puppet-pad', { timeout: 5000 });
+      await page.waitForTimeout(120);
+
+      const mocapRes = await page.evaluate(async () => {
+        const happyBtn = document.querySelector('[data-forge-expr="happy"]');
+        if (happyBtn) happyBtn.click();
+
+        // Start recording custom clip (re-renders mocap pane, so re-query elements after click!)
+        const recStartBtn = document.querySelector('#forge-rec-btn');
+        if (recStartBtn) recStartBtn.click();
+
+        const pad = document.querySelector('#forge-puppet-pad');
+        if (pad) {
+          const r = pad.getBoundingClientRect();
+          const cx = r.left + r.width * 0.5;
+          const cy = r.top + r.height * 0.5;
+          pad.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: cx, clientY: cy, pointerId: 2, button: 0 }));
+          for (let step = 1; step <= 6; step++) {
+            await new Promise((res) => setTimeout(res, 50));
+            pad.dispatchEvent(
+              new PointerEvent('pointermove', {
+                bubbles: true,
+                clientX: cx + Math.sin(step) * 28,
+                clientY: cy - Math.cos(step) * 22,
+                pointerId: 2,
+                button: 0,
+              })
+            );
+          }
+          pad.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: cx, clientY: cy, pointerId: 2, button: 0 }));
+        }
+        // Stop recording using fresh live #forge-rec-btn after re-render
+        const recStopBtn = document.querySelector('#forge-rec-btn');
+        if (recStopBtn) recStopBtn.click();
+        await new Promise((res) => setTimeout(res, 60));
+
+        const pane = document.querySelector('[data-forge-pane="mocap"]');
+        const playBtn = document.querySelector('#forge-play-clip');
+        const pillText = (document.querySelector('#forge-ram-pill')?.textContent || '').trim();
+        const m = pillText.match(/([\d.]+)\s*\/\s*(\d+)\s*MB/i);
+        return {
+          mocapVisible: Boolean(pane && !pane.hidden),
+          playClipEnabled: Boolean(playBtn && !playBtn.disabled),
+          getUserMediaCalls: window.__getUserMediaCalls || 0,
+          pillText,
+          usedMb: m ? Number(m[1]) : -1,
+          budgetMb: m ? Number(m[2]) : -1,
+        };
+      });
+
+      assert.equal(mocapRes.mocapVisible, true);
+      assert.equal(mocapRes.playClipEnabled, true);
+      assert.equal(mocapRes.getUserMediaCalls, 0, 'Camera getUserMedia must remain 0 until user explicitly clicks #forge-cam-btn');
+      assert.ok(mocapRes.usedMb >= 0 && mocapRes.usedMb <= 24);
+
+      // Screenshot 3: 03-creature-forge-rig-mocap-zh.png (Creature Forge Rig/Flipnote/Mocap puppet)
+      const shot3 = resolve(listingAssetsDir, '03-creature-forge-rig-mocap-zh.png');
+      await page.screenshot({ path: shot3, type: 'png' });
+
+      // Save creature to scene (#forge-save) and verify modal closes cleanly
+      await page.click('#forge-save');
+      await page.waitForTimeout(250);
+      const afterSave = await page.evaluate(() => {
+        const modal = document.querySelector('#modal');
+        return {
+          modalClosed: Boolean(modal && !modal.open),
+          forgeRemovedFromDom: !document.querySelector('#creature-forge #forge-preview-canvas')?.isConnected || !modal.open,
+        };
+      });
+      assert.equal(afterSave.modalClosed, true);
+
+      // Switch to Cozy Village (温馨小镇) starter with Mochi / 团子精灵 and enter Play mode
+      await page.click('#templates-button');
+      await page.waitForSelector('[data-template="village"]', { timeout: 5000 });
+      await page.click('[data-template="village"]');
+      await page.waitForTimeout(300);
+
+      await page.click('#play-button');
+      await page.waitForSelector('.game-hud', { timeout: 5000 });
+      await page.waitForTimeout(350);
+
+      const playState = await page.evaluate(() => ({
+        isPlaying: document.body.classList.contains('playing'),
+        projectLabel: (document.querySelector('#project-label')?.textContent || '').trim(),
+        hasHud: Boolean(document.querySelector('.game-hud')),
+      }));
+      assert.equal(playState.isPlaying, true);
+      assert.equal(playState.hasHud, true);
+
+      // Screenshot 4: 04-play-village-creature-zh.png (Playing Cozy Village with animated Mochi creature in Chinese)
+      const shot4 = resolve(listingAssetsDir, '04-play-village-creature-zh.png');
+      await page.screenshot({ path: shot4, type: 'png' });
+
+      // Stop Play mode, open Export -> 3:4 RedNote Share Poster Card, and save exact 1080x1440 PNG
+      await page.click('#stop-button');
+      await page.waitForTimeout(200);
+      await page.click('#export-button');
+      await page.waitForSelector('#export-share-card', { timeout: 5000 });
+      await page.click('#export-share-card');
+      await page.waitForSelector('#xhs-card-preview-img', { timeout: 5000 });
+      await page.waitForTimeout(150);
+
+      const posterPngBase64 = await page.evaluate(async () => {
+        const img = document.querySelector('#xhs-card-preview-img');
+        if (!img || !img.src) throw new Error('Missing #xhs-card-preview-img src');
+        await new Promise((res, rej) => {
+          if (img.complete && img.naturalWidth > 0) return res();
+          img.onload = () => res();
+          img.onerror = () => rej(new Error('Failed to decode #xhs-card-preview-img'));
+        });
+        const c = document.createElement('canvas');
+        c.width = 1080;
+        c.height = 1440;
+        const ctx2d = c.getContext('2d');
+        ctx2d.drawImage(img, 0, 0, 1080, 1440);
+        const dataUrl = c.toDataURL('image/png');
+        return {
+          naturalW: img.naturalWidth,
+          naturalH: img.naturalHeight,
+          b64: dataUrl.slice(dataUrl.indexOf(',') + 1),
+          cspViolations: window.__cspViolations.length,
+        };
+      });
+
+      assert.equal(posterPngBase64.naturalW, 1080);
+      assert.equal(posterPngBase64.naturalH, 1440);
+      assert.equal(posterPngBase64.cspViolations, 0);
+      assert.equal(tel.consoleErrors.length, 0, `Unexpected console errors: ${tel.consoleErrors.join('; ')}`);
+      assert.equal(tel.pageErrors.length, 0, `Unexpected page errors: ${tel.pageErrors.join('; ')}`);
+      assert.equal(tel.fetchOrXhrRequests.length, 0, `Unexpected fetch/xhr requests: ${JSON.stringify(tel.fetchOrXhrRequests)}`);
+
+      // Screenshot 5: 05-share-card-1080x1440.png (RedNote 3:4 Share Poster Card from the Share modal/canvas)
+      const shot5 = resolve(listingAssetsDir, '05-share-card-1080x1440.png');
+      await writeFile(shot5, Buffer.from(posterPngBase64.b64, 'base64'));
+
+      await ctx.close();
+
+      const screenshots = {};
+      for (const f of [
+        '01-studio-zh-390x844.png',
+        '02-creature-forge-sculpt-zh.png',
+        '03-creature-forge-rig-mocap-zh.png',
+        '04-play-village-creature-zh.png',
+        '05-share-card-1080x1440.png',
+      ]) {
+        const st = await stat(resolve(listingAssetsDir, f));
+        assert.ok(st.size > 5000, `Expected non-empty PNG for ${f}, got ${st.size} bytes`);
+        screenshots[f] = st.size;
+      }
+
+      return {
+        sculptRes,
+        mocapRes,
+        playState,
+        shareCardDims: `${posterPngBase64.naturalW}x${posterPngBase64.naturalH}`,
+        screenshots,
+      };
     });
 
     await generateIcon512(browser, resolve(listingAssetsDir, 'icon-512x512.png'));
