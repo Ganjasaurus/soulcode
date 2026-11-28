@@ -1,0 +1,198 @@
+/* RedNote MiniTool v9.55 3-Layer Safe Area, Capsule Clearance, Share Card Modal & Chrome 61 Overrides */
+
+:root {
+  --xhs-nav-offset: 56px;
+
+  --sat-env: 0px;
+  --sat-env: constant(safe-area-inset-top, 0px);
+  --sat-env: env(safe-area-inset-top, 0px);
+  --sab-env: 0px;
+  --sab-env: constant(safe-area-inset-bottom, 0px);
+  --sab-env: env(safe-area-inset-bottom, 0px);
+
+  --safe-t: var(--safe-area-inset-top, var(--sat-env));
+  --safe-b: var(--safe-area-inset-bottom, var(--sab-env));
+
+  --cap-w: 108px;
+  --cap-b: calc(var(--safe-t) + var(--xhs-nav-offset));
+  --pad-top: var(--cap-b);
+  --content-top: var(--cap-b);
+}
+
+html.sl-zh,
+html[lang='zh-CN'] {
+  font-family:
+    'DM Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei',
+    'Noto Sans CJK SC', 'Noto Sans SC', sans-serif;
+}
+
+/* Shift top header / pills cleanly below RedNote v9.55 capsule (--content-top = 88px on mobile XHS) */
+.topbar {
+  margin-top: var(--content-top);
+}
+
+/* Chrome 61 <dialog> fallback & safe-area clearance */
+dialog:not([open]) {
+  display: none !important;
+}
+
+dialog.xhs-dialog-fallback-open {
+  position: fixed;
+  top: 88px;
+  top: calc(var(--content-top) + 10px) !important;
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0 !important;
+  z-index: 95;
+  display: block !important;
+}
+
+/* Share Creation Card Modal (3:4 Poster Preview via Chrome 61 intrinsic padding-top ratio) */
+dialog.xhs-share-modal {
+  width: 92vw;
+  max-width: 520px;
+  margin-top: 88px;
+  margin-top: calc(var(--content-top) + 10px) !important;
+  margin-bottom: 16px;
+  margin-bottom: calc(var(--safe-b) + 12px) !important;
+  max-height: calc(100vh - 116px);
+  padding: 20px;
+  border: 1px solid rgba(97, 223, 243, 0.35);
+  border-radius: 20px;
+  background: #14222e;
+  color: #edf7fc;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.xhs-share-layout {
+  display: flex;
+  flex-direction: column;
+}
+
+.xhs-share-layout > * + * {
+  margin-top: 12px;
+}
+
+.xhs-lead {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #9bb8c9;
+}
+
+.xhs-card-preview-wrap {
+  position: relative;
+  width: 210px;
+  max-width: 60vw;
+  margin: 0 auto;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #101d28;
+  border: 2px solid rgba(97, 223, 243, 0.45);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+}
+
+.xhs-card-preview-wrap::before {
+  content: '';
+  display: block;
+  padding-top: 133.3333%;
+}
+
+.xhs-card-preview {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+
+.xhs-share-fields {
+  display: flex;
+  flex-direction: column;
+}
+
+.xhs-share-fields > * + * {
+  margin-top: 10px;
+}
+
+.xhs-field-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.xhs-field-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #9ab5c5;
+}
+
+.xhs-input,
+.xhs-textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #355063;
+  border-radius: 10px;
+  background: #0f1a24;
+  color: #e4f4fc;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.xhs-textarea {
+  resize: vertical;
+  min-height: 62px;
+}
+
+.xhs-code-textarea {
+  font-family: monospace;
+  font-size: 11px;
+  background: #0c141c;
+  color: #7ee4f7;
+  word-break: break-all;
+}
+
+.xhs-modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: -4px;
+}
+
+.xhs-modal-actions > button {
+  margin: 4px;
+}
+
+.xhs-action-primary {
+  flex: 1 1 180px;
+  min-height: 44px;
+}
+
+.xhs-action-secondary {
+  flex: 1 1 130px;
+  min-height: 44px;
+}
+
+.xhs-tip-btn {
+  min-height: 44px;
+  background: rgba(239, 196, 95, 0.16);
+  border: 1px solid rgba(239, 196, 95, 0.55);
+  color: #ffe39e;
+}
+
+/* Chrome 61 no-flex-gap fallback margins */
+html.no-flex-gap .topbar > * + *,
+html.no-flex-gap .topbar-right > * + *,
+html.no-flex-gap .canvas-toolbar > * + *,
+html.no-flex-gap .inline-row > * + *,
+html.no-flex-gap .modal-actions > * + * {
+  margin-left: 8px;
+}
