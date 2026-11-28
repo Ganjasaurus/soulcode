@@ -70,6 +70,7 @@ export class TerrainIndex{
  support(x,z,feet=0,r=.28){
   let top=this.baseAt(x,z)?0:-Infinity,block=null;
   for(const b of this.nearby(x,z,r)){
+   if(FLUID_TILES.indexOf(b.tile)>=0)continue;
    const s=SHAPES[b.shape]||SHAPES.cube;let h=-Infinity;
    if(s.profile==='ramp'||s.profile==='stairs'){if(x+r>b.x&&x-r<b.x+1&&z+r>b.z&&z-r<b.z+1)h=surfaceTop(b,x,z);}
    else for(const bx of blockBoxes(b))if(overlaps(x,z,r,bx)&&bx.y1>h&&bx.y1<=feet+.12)h=bx.y1;
@@ -81,13 +82,14 @@ export class TerrainIndex{
  floor(x,z,feet=0,r=.28){return this.support(x,z,feet,r).top;}
  blocked(x,z,feet,height=1.1,r=.28,step=0){
   for(const b of this.nearby(x,z,r)){
+   if(FLUID_TILES.indexOf(b.tile)>=0)continue;
    const s=SHAPES[b.shape]||SHAPES.cube;
    if(s.profile==='ramp'||s.profile==='stairs'){if(x+r>b.x&&x-r<b.x+1&&z+r>b.z&&z-r<b.z+1){const top=surfaceTop(b,x,z);if(feet+Math.max(step,PHYSICS.stepUp)<top-.03&&feet+height>b.y+.04)return true;}continue;}
    for(const bx of blockBoxes(b)){if(bx.oneWay)continue;if(overlaps(x,z,r,bx)&&feet+step<bx.y1-.03&&feet+height>bx.y0+.04)return true;}
   }
   return false;
  }
- ceiling(x,z,previousHead,nextHead,r=.28){let bottom=Infinity;for(const b of this.nearby(x,z,r)){const s=SHAPES[b.shape]||SHAPES.cube;if(s.profile==='ramp'||s.profile==='stairs'){if(b.y>=previousHead-.001&&b.y<=nextHead&&x+r>b.x&&x-r<b.x+1&&z+r>b.z&&z-r<b.z+1)bottom=Math.min(bottom,b.y);continue;}for(const bx of blockBoxes(b))if(!bx.oneWay&&overlaps(x,z,r,bx)&&bx.y0>=previousHead-.001&&bx.y0<=nextHead)bottom=Math.min(bottom,bx.y0);}return bottom;}
+ ceiling(x,z,previousHead,nextHead,r=.28){let bottom=Infinity;for(const b of this.nearby(x,z,r)){if(FLUID_TILES.indexOf(b.tile)>=0)continue;const s=SHAPES[b.shape]||SHAPES.cube;if(s.profile==='ramp'||s.profile==='stairs'){if(b.y>=previousHead-.001&&b.y<=nextHead&&x+r>b.x&&x-r<b.x+1&&z+r>b.z&&z-r<b.z+1)bottom=Math.min(bottom,b.y);continue;}for(const bx of blockBoxes(b))if(!bx.oneWay&&overlaps(x,z,r,bx)&&bx.y0>=previousHead-.001&&bx.y0<=nextHead)bottom=Math.min(bottom,bx.y0);}return bottom;}
  // Fluid block containing point (feet height y), or null.
  fluidAt(x,y,z){const col=this.columns.get(`${Math.floor(x)},${Math.floor(z)}`);if(!col)return null;for(const b of col)if(FLUID_TILES.indexOf(b.tile)>=0&&y>=b.y-.05&&y<b.y+(SHAPES[b.shape]||SHAPES.cube).height)return b;return null;}
 }

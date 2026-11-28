@@ -696,6 +696,7 @@ export function mountLogicEditor(container, ctx) {
     targetKey: '',
     targetKind: '',
     targetName: '',
+    boundTarget: null,
     built: { cards: false, script: false },
     sheet: null,
     scriptText: '',
@@ -757,6 +758,20 @@ export function mountLogicEditor(container, ctx) {
   function target() {
     try { return ctx.getTarget ? ctx.getTarget() : null; } catch (e) { return null; }
   }
+
+  function snapshotTargetMeta(tg) {
+    if (!tg || typeof tg !== 'object') return null;
+    const kind = tg.kind === 'object' ? 'object' : 'scene';
+    return {
+      projectId: tg.projectId !== undefined ? String(tg.projectId) : '',
+      sceneId: tg.sceneId !== undefined ? String(tg.sceneId) : (kind === 'scene' && tg.id !== undefined ? String(tg.id) : ''),
+      objectId: kind === 'object' ? (tg.objectId !== undefined ? String(tg.objectId) : String(tg.id || '')) : null,
+      kind: kind,
+      id: tg.id !== undefined ? String(tg.id) : '',
+    };
+  }
+
+  const mountTarget = snapshotTargetMeta(target());
 
   function renderTabs() {
     tabs.innerHTML = LOGIC_TIERS.map(function (id) {
@@ -834,16 +849,24 @@ export function mountLogicEditor(container, ctx) {
     S.rules = next;
     S.sig = JSON.stringify(next);
     S.busy = true;
-    try { ctx.setRules(cloneRules(next)); } catch (e) { /* host failure must not break the editor */ }
+    const targetRef = S.boundTarget || mountTarget;
+    try { ctx.setRules(cloneRules(next), targetRef ? Object.assign({}, targetRef) : null); } catch (e) { /* host failure must not break the editor */ }
     S.busy = false;
   }
 
-  function flushScript() {
+  function flushPending() {
+    if (S.destroyed) return false;
     if (S.timer) {
       clearTimeout(S.timer);
       S.timer = 0;
       applyScript();
+      return true;
     }
+    return false;
+  }
+
+  function flushScript() {
+    flushPending();
   }
 
   function applyScript() {
@@ -1040,14 +1063,22 @@ export function mountLogicEditor(container, ctx) {
 
   function pullTarget() {
     const tg = target();
-    const key = tg ? String(tg.kind) + ':' + String(tg.id) : '';
-    const rules = tg && Array.isArray(tg.rules) ? cloneRules(tg.rules) : [];
+    const meta = snapshotTargetMeta(tg);
+    const key = meta ? (meta.projectId + ':' + meta.sceneId + ':' + meta.kind + ':' + meta.id) : '';
+    if (S.targetKey && key !== S.targetKey) {
+      flushPending();
+    }
+    const freshTg = (S.targetKey && key !== S.targetKey) ? target() : tg;
+    const freshMeta = snapshotTargetMeta(freshTg);
+    const freshKey = freshMeta ? (freshMeta.projectId + ':' + freshMeta.sceneId + ':' + freshMeta.kind + ':' + freshMeta.id) : '';
+    const rules = freshTg && Array.isArray(freshTg.rules) ? cloneRules(freshTg.rules) : [];
     const sig = JSON.stringify(rules);
-    const changed = key !== S.targetKey || sig !== S.sig;
-    const targetSwitched = key !== S.targetKey;
-    S.targetKey = key;
-    S.targetKind = tg ? (tg.kind === 'object' ? 'object' : 'scene') : '';
-    S.targetName = tg && tg.name ? String(tg.name) : '';
+    const changed = freshKey !== S.targetKey || sig !== S.sig;
+    const targetSwitched = freshKey !== S.targetKey;
+    S.targetKey = freshKey;
+    S.targetKind = freshTg ? (freshTg.kind === 'object' ? 'object' : 'scene') : '';
+    S.targetName = freshTg && freshTg.name ? String(freshTg.name) : '';
+    S.boundTarget = freshMeta;
     S.rules = rules;
     S.sig = sig;
     return { changed: changed, switched: targetSwitched };
@@ -1105,7 +1136,7 @@ export function mountLogicEditor(container, ctx) {
 
   renderAll(true);
 
-  return { refresh: refresh, destroy: destroy, root: root, _act: act, _state: S };
+  return { refresh: refresh, flushPending: flushPending, destroy: destroy, root: root, _act: act, _state: S };
 }
 
 // ---------------------------------------------------------------------------

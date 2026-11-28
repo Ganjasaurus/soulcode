@@ -404,6 +404,30 @@ function sampleTrilinear(values, nx, ny, nz, fx, fy, fz) {
   return c0 + (c1 - c0) * tz;
 }
 
+function clayBoundaryDistance(field, px, py, pz) {
+  const h = field.step;
+  const o = field.origin;
+  const s = field.size;
+  return Math.max(
+    o[1] + h - py,
+    o[0] + h - px,
+    px - o[0] - (s[0] - 2) * h,
+    o[2] + h - pz,
+    pz - o[2] - (s[2] - 2) * h,
+    py - o[1] - (s[1] - 2) * h
+  );
+}
+
+function setPigmentChanged(pigs, idx3, r, g, b) {
+  if (pigs[idx3] !== r || pigs[idx3 + 1] !== g || pigs[idx3 + 2] !== b) {
+    pigs[idx3] = r;
+    pigs[idx3 + 1] = g;
+    pigs[idx3 + 2] = b;
+    return true;
+  }
+  return false;
+}
+
 export function applyClayStroke(field, stroke) {
   if (!field || !field.values || !stroke || typeof stroke !== 'object') {
     return { changed: false, bbox: [0, 0, 0, 0, 0, 0] };
@@ -479,114 +503,148 @@ export function applyClayStroke(field, stroke) {
   const vals = field.values;
   const pigs = field.pigment;
 
-  for (let pi = 0; pi < points.length; pi++) {
-    const pt = points[pi];
-    const pDirX = dirX * pt.signX;
+  if (tool === 'hole') {
+    // Combine primary + mirrored tunnel SDF symmetrically before smooth subtraction.
+    const halfLen = radius * 1.9;
+    const k = radius * 0.2 * strength;
     for (let z = z0; z <= z1; z++) {
       const pz = oz + z * step;
       for (let y = y0; y <= y1; y++) {
         const py = oy + y * step;
         for (let x = x0; x <= x1; x++) {
           const px = ox + x * step;
-          const lx = px - pt.x;
-          const ly = py - pt.y;
-          const lz = pz - pt.z;
-          const dist = Math.hypot(lx, ly, lz);
           const idx = x + y * nx + z * nn;
           const oldVal = vals[idx];
-          let newVal = oldVal;
-
-          if (tool === 'add') {
-            const dSphere = dist - radius;
-            const k = radius * 0.45 * strength;
-            newVal = smin(oldVal, dSphere, k);
-            if (dist < radius * 1.15) {
-              const t = clamp(1 - dist / (radius * 1.15), 0, 1) * strength;
-              pigs[idx * 3] = Math.round(pigs[idx * 3] + (rgb[0] - pigs[idx * 3]) * t);
-              pigs[idx * 3 + 1] = Math.round(pigs[idx * 3 + 1] + (rgb[1] - pigs[idx * 3 + 1]) * t);
-              pigs[idx * 3 + 2] = Math.round(pigs[idx * 3 + 2] + (rgb[2] - pigs[idx * 3 + 2]) * t);
-            }
-          } else if (tool === 'carve') {
-            const dSphere = dist - radius;
-            const k = radius * 0.35 * strength;
-            newVal = smax(oldVal, -dSphere, k);
-          } else if (tool === 'hole') {
-            const halfLen = radius * 1.9;
-            const dTunnel = sdCapsule(
+          let dTunnel = Infinity;
+          for (let pi = 0; pi < points.length; pi++) {
+            const pt = points[pi];
+            const pDirX = dirX * pt.signX;
+            const dPart = sdCapsule(
               px, py, pz,
               pt.x - pDirX * halfLen, pt.y - dirY * halfLen, pt.z - dirZ * halfLen,
               pt.x + pDirX * halfLen, pt.y + dirY * halfLen, pt.z + dirZ * halfLen,
               radius * 0.65
             );
-            newVal = smax(oldVal, -dTunnel, radius * 0.2 * strength);
-          } else if (tool === 'inflate') {
-            if (dist < radius) {
-              const falloff = 1 - dist / radius;
-              const smoothF = falloff * falloff * (3 - 2 * falloff);
-              newVal = oldVal - smoothF * radius * 0.42 * strength;
-            }
-          } else if (tool === 'pinch') {
-            if (dist < radius && dist > 1e-4) {
-              const falloff = 1 - dist / radius;
-              const pull = falloff * falloff * 0.45 * strength;
-              const sx = (px + lx * pull - ox) / step;
-              const sy = (py + ly * pull - oy) / step;
-              const sz = (pz + lz * pull - oz) / step;
-              newVal = sampleTrilinear(snapshot, nx, ny, nz, sx, sy, sz);
-            }
-          } else if (tool === 'smooth') {
-            if (dist < radius) {
-              const falloff = 1 - dist / radius;
-              const w = falloff * strength * 0.65;
-              const avg = (
-                snapshot[idx - 1] + snapshot[idx + 1] +
-                snapshot[idx - nx] + snapshot[idx + nx] +
-                snapshot[idx - nn] + snapshot[idx + nn]
-              ) / 6;
-              newVal = oldVal + (avg - oldVal) * w;
-              for (let c = 0; c < 3; c++) {
-                const pc = (
-                  pigSnap[(idx - 1) * 3 + c] + pigSnap[(idx + 1) * 3 + c] +
-                  pigSnap[(idx - nx) * 3 + c] + pigSnap[(idx + nx) * 3 + c] +
-                  pigSnap[(idx - nn) * 3 + c] + pigSnap[(idx + nn) * 3 + c]
-                ) / 6;
-                pigs[idx * 3 + c] = Math.round(pigSnap[idx * 3 + c] + (pc - pigSnap[idx * 3 + c]) * w * 0.5);
-              }
-            }
-          } else if (tool === 'paint') {
-            if (dist < radius) {
-              const falloff = 1 - dist / radius;
-              const t = falloff * falloff * (3 - 2 * falloff) * strength;
-              const r0 = pigs[idx * 3];
-              const g0 = pigs[idx * 3 + 1];
-              const b0 = pigs[idx * 3 + 2];
-              const r1 = Math.round(r0 + (rgb[0] - r0) * t);
-              const g1 = Math.round(g0 + (rgb[1] - g0) * t);
-              const b1 = Math.round(b0 + (rgb[2] - b0) * t);
-              if (r1 !== r0 || g1 !== g0 || b1 !== b0) {
-                pigs[idx * 3] = r1;
-                pigs[idx * 3 + 1] = g1;
-                pigs[idx * 3 + 2] = b1;
-                changed = true;
-              }
-            }
-          } else if (tool === 'stamp') {
-            const dStamp = evalStampSdf(stampId, lx * pt.signX, ly, lz, radius);
-            const k = radius * 0.25 * strength;
-            newVal = smin(oldVal, dStamp, k);
-            if (dStamp < radius * 0.25) {
-              const t = clamp(1 - Math.max(0, dStamp) / (radius * 0.25), 0, 1) * strength;
-              pigs[idx * 3] = Math.round(pigs[idx * 3] + (rgb[0] - pigs[idx * 3]) * t);
-              pigs[idx * 3 + 1] = Math.round(pigs[idx * 3 + 1] + (rgb[1] - pigs[idx * 3 + 1]) * t);
-              pigs[idx * 3 + 2] = Math.round(pigs[idx * 3 + 2] + (rgb[2] - pigs[idx * 3 + 2]) * t);
-            }
+            if (dPart < dTunnel) dTunnel = dPart;
           }
-
-          const clamped = clamp(newVal, -8, 8);
+          const enclosed = Math.max(smax(oldVal, -dTunnel, k), clayBoundaryDistance(field, px, py, pz));
+          const clamped = clamp(enclosed, -8, 8);
           const safe = Math.abs(clamped) < 0.00001 ? (clamped < 0 ? -0.00001 : 0.00001) : clamped;
           if (Math.abs(safe - oldVal) > 1e-6) {
             vals[idx] = safe;
             changed = true;
+          }
+        }
+      }
+    }
+  } else {
+    for (let pi = 0; pi < points.length; pi++) {
+      const pt = points[pi];
+      for (let z = z0; z <= z1; z++) {
+        const pz = oz + z * step;
+        for (let y = y0; y <= y1; y++) {
+          const py = oy + y * step;
+          for (let x = x0; x <= x1; x++) {
+            const px = ox + x * step;
+            const lx = px - pt.x;
+            const ly = py - pt.y;
+            const lz = pz - pt.z;
+            const dist = Math.hypot(lx, ly, lz);
+            const idx = x + y * nx + z * nn;
+            const oldVal = vals[idx];
+            let newVal = oldVal;
+
+            if (tool === 'add') {
+              const dSphere = dist - radius;
+              const k = radius * 0.45 * strength;
+              newVal = smin(oldVal, dSphere, k);
+              if (dist < radius * 1.15) {
+                const t = clamp(1 - dist / (radius * 1.15), 0, 1) * strength;
+                const r1 = Math.round(pigs[idx * 3] + (rgb[0] - pigs[idx * 3]) * t);
+                const g1 = Math.round(pigs[idx * 3 + 1] + (rgb[1] - pigs[idx * 3 + 1]) * t);
+                const b1 = Math.round(pigs[idx * 3 + 2] + (rgb[2] - pigs[idx * 3 + 2]) * t);
+                if (setPigmentChanged(pigs, idx * 3, r1, g1, b1)) changed = true;
+              }
+            } else if (tool === 'carve') {
+              const dSphere = dist - radius;
+              const k = radius * 0.35 * strength;
+              newVal = smax(oldVal, -dSphere, k);
+            } else if (tool === 'inflate') {
+              if (dist < radius) {
+                const falloff = 1 - dist / radius;
+                const smoothF = falloff * falloff * (3 - 2 * falloff);
+                newVal = oldVal - smoothF * radius * 0.42 * strength;
+              }
+            } else if (tool === 'pinch') {
+              if (dist < radius && dist > 1e-4) {
+                const falloff = 1 - dist / radius;
+                const pull = falloff * falloff * 0.45 * strength;
+                const sx = (px + lx * pull - ox) / step;
+                const sy = (py + ly * pull - oy) / step;
+                const sz = (pz + lz * pull - oz) / step;
+                newVal = sampleTrilinear(snapshot, nx, ny, nz, sx, sy, sz);
+              }
+            } else if (tool === 'smooth') {
+              if (dist < radius) {
+                const falloff = 1 - dist / radius;
+                const w = falloff * strength * 0.65;
+                const avg = (
+                  snapshot[idx - 1] + snapshot[idx + 1] +
+                  snapshot[idx - nx] + snapshot[idx + nx] +
+                  snapshot[idx - nn] + snapshot[idx + nn]
+                ) / 6;
+                newVal = oldVal + (avg - oldVal) * w;
+                const rAvg = (
+                  pigSnap[(idx - 1) * 3] + pigSnap[(idx + 1) * 3] +
+                  pigSnap[(idx - nx) * 3] + pigSnap[(idx + nx) * 3] +
+                  pigSnap[(idx - nn) * 3] + pigSnap[(idx + nn) * 3]
+                ) / 6;
+                const gAvg = (
+                  pigSnap[(idx - 1) * 3 + 1] + pigSnap[(idx + 1) * 3 + 1] +
+                  pigSnap[(idx - nx) * 3 + 1] + pigSnap[(idx + nx) * 3 + 1] +
+                  pigSnap[(idx - nn) * 3 + 1] + pigSnap[(idx + nn) * 3 + 1]
+                ) / 6;
+                const bAvg = (
+                  pigSnap[(idx - 1) * 3 + 2] + pigSnap[(idx + 1) * 3 + 2] +
+                  pigSnap[(idx - nx) * 3 + 2] + pigSnap[(idx + nx) * 3 + 2] +
+                  pigSnap[(idx - nn) * 3 + 2] + pigSnap[(idx + nn) * 3 + 2]
+                ) / 6;
+                const r1 = Math.round(pigSnap[idx * 3] + (rAvg - pigSnap[idx * 3]) * w * 0.5);
+                const g1 = Math.round(pigSnap[idx * 3 + 1] + (gAvg - pigSnap[idx * 3 + 1]) * w * 0.5);
+                const b1 = Math.round(pigSnap[idx * 3 + 2] + (bAvg - pigSnap[idx * 3 + 2]) * w * 0.5);
+                if (setPigmentChanged(pigs, idx * 3, r1, g1, b1)) changed = true;
+              }
+            } else if (tool === 'paint') {
+              if (dist < radius) {
+                const falloff = 1 - dist / radius;
+                const t = falloff * falloff * (3 - 2 * falloff) * strength;
+                const r1 = Math.round(pigs[idx * 3] + (rgb[0] - pigs[idx * 3]) * t);
+                const g1 = Math.round(pigs[idx * 3 + 1] + (rgb[1] - pigs[idx * 3 + 1]) * t);
+                const b1 = Math.round(pigs[idx * 3 + 2] + (rgb[2] - pigs[idx * 3 + 2]) * t);
+                if (setPigmentChanged(pigs, idx * 3, r1, g1, b1)) changed = true;
+              }
+            } else if (tool === 'stamp') {
+              const dStamp = evalStampSdf(stampId, lx * pt.signX, ly, lz, radius);
+              const k = radius * 0.25 * strength;
+              newVal = smin(oldVal, dStamp, k);
+              if (dStamp < radius * 0.25) {
+                const t = clamp(1 - Math.max(0, dStamp) / (radius * 0.25), 0, 1) * strength;
+                const r1 = Math.round(pigs[idx * 3] + (rgb[0] - pigs[idx * 3]) * t);
+                const g1 = Math.round(pigs[idx * 3 + 1] + (rgb[1] - pigs[idx * 3 + 1]) * t);
+                const b1 = Math.round(pigs[idx * 3 + 2] + (rgb[2] - pigs[idx * 3 + 2]) * t);
+                if (setPigmentChanged(pigs, idx * 3, r1, g1, b1)) changed = true;
+              }
+            }
+
+            if (tool !== 'paint') {
+              const enclosed = Math.max(newVal, clayBoundaryDistance(field, px, py, pz));
+              const clamped = clamp(enclosed, -8, 8);
+              const safe = Math.abs(clamped) < 0.00001 ? (clamped < 0 ? -0.00001 : 0.00001) : clamped;
+              if (Math.abs(safe - oldVal) > 1e-6) {
+                vals[idx] = safe;
+                changed = true;
+              }
+            }
           }
         }
       }
@@ -652,88 +710,74 @@ export function createClayHistory(maxSteps) {
   };
 }
 
-// ---------- Mesh Extraction, Spatial Vertex-Weld Decimation & UV Projection ----------
+// ---------- Mesh Extraction, Manifold SDF Resampling LOD & UV Projection ----------
 
-function spatialWeldDecimate(positions, normals, colors, indices, cellSize) {
-  const vc = positions.length / 3;
-  const inv = 1 / Math.max(cellSize, 1e-4);
-  const cellMap = new Map();
-  const remap = new Int32Array(vc);
-  const accPos = [];
-  const accNorm = [];
-  const accCol = [];
-  const accCount = [];
+function resampleClayVolume(field, targetN) {
+  const n = clampInt(targetN, 12, FORGE_LIMITS.maxClayGrid, 24);
+  const nx = field.size[0];
+  const ny = field.size[1];
+  const nz = field.size[2];
+  const srcNn = nx * ny;
+  const extent = field.extent || CLAY_EXTENT;
+  const origin = [-extent, -extent, -extent];
+  const step = (extent * 2) / (n - 1);
+  const count = n * n * n;
+  const nn = n * n;
+  const values = new Float32Array(count);
+  const pigment = new Uint8Array(count * 3);
+  const scaleX = (nx - 1) / (n - 1);
+  const scaleY = (ny - 1) / (n - 1);
+  const scaleZ = (nz - 1) / (n - 1);
 
-  for (let i = 0; i < vc; i++) {
-    const px = positions[i * 3];
-    const py = positions[i * 3 + 1];
-    const pz = positions[i * 3 + 2];
-    const key = Math.floor(px * inv) + ',' + Math.floor(py * inv) + ',' + Math.floor(pz * inv);
-    let idx = cellMap.get(key);
-    if (idx === undefined) {
-      idx = accCount.length;
-      cellMap.set(key, idx);
-      accPos.push(px, py, pz);
-      accNorm.push(normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2]);
-      accCol.push(colors[i * 3], colors[i * 3 + 1], colors[i * 3 + 2]);
-      accCount.push(1);
-    } else {
-      accPos[idx * 3] += px;
-      accPos[idx * 3 + 1] += py;
-      accPos[idx * 3 + 2] += pz;
-      accNorm[idx * 3] += normals[i * 3];
-      accNorm[idx * 3 + 1] += normals[i * 3 + 1];
-      accNorm[idx * 3 + 2] += normals[i * 3 + 2];
-      accCol[idx * 3] += colors[i * 3];
-      accCol[idx * 3 + 1] += colors[i * 3 + 1];
-      accCol[idx * 3 + 2] += colors[i * 3 + 2];
-      accCount[idx]++;
-    }
-    remap[i] = idx;
-  }
-
-  const newVc = accCount.length;
-  const outPos = new Float32Array(newVc * 3);
-  const outNorm = new Float32Array(newVc * 3);
-  const outCol = new Float32Array(newVc * 3);
-  for (let i = 0; i < newVc; i++) {
-    const c = accCount[i];
-    outPos[i * 3] = accPos[i * 3] / c;
-    outPos[i * 3 + 1] = accPos[i * 3 + 1] / c;
-    outPos[i * 3 + 2] = accPos[i * 3 + 2] / c;
-    const nx = accNorm[i * 3];
-    const ny = accNorm[i * 3 + 1];
-    const nz = accNorm[i * 3 + 2];
-    const len = Math.hypot(nx, ny, nz) || 1;
-    outNorm[i * 3] = nx / len;
-    outNorm[i * 3 + 1] = ny / len;
-    outNorm[i * 3 + 2] = nz / len;
-    outCol[i * 3] = accCol[i * 3] / c;
-    outCol[i * 3 + 1] = accCol[i * 3 + 1] / c;
-    outCol[i * 3 + 2] = accCol[i * 3 + 2] / c;
-  }
-
-  const outIdxList = [];
-  for (let i = 0; i + 2 < indices.length; i += 3) {
-    const a = remap[indices[i]];
-    const b = remap[indices[i + 1]];
-    const c = remap[indices[i + 2]];
-    if (a !== b && b !== c && a !== c) {
-      outIdxList.push(a, b, c);
+  for (let iz = 0; iz < n; iz++) {
+    const fz = iz * scaleZ;
+    const sz = clamp(Math.round(fz), 0, nz - 1);
+    for (let iy = 0; iy < n; iy++) {
+      const fy = iy * scaleY;
+      const sy = clamp(Math.round(fy), 0, ny - 1);
+      for (let ix = 0; ix < n; ix++) {
+        const fx = ix * scaleX;
+        const sx = clamp(Math.round(fx), 0, nx - 1);
+        const dstIdx = ix + iy * n + iz * nn;
+        const srcIdx = sx + sy * nx + sz * srcNn;
+        values[dstIdx] = sampleTrilinear(field.values, nx, ny, nz, fx, fy, fz);
+        pigment[dstIdx * 3] = field.pigment[srcIdx * 3];
+        pigment[dstIdx * 3 + 1] = field.pigment[srcIdx * 3 + 1];
+        pigment[dstIdx * 3 + 2] = field.pigment[srcIdx * 3 + 2];
+      }
     }
   }
 
-  return {
-    positions: outPos,
-    normals: outNorm,
-    colors: outCol,
-    indices: new Uint32Array(outIdxList),
-  };
+  return restoreVolume({
+    extent: extent,
+    size: [n, n, n],
+    origin: origin,
+    step: step,
+    encloseBoundary: false,
+    values: values,
+    pigment: pigment,
+  });
 }
 
 export function buildClayMeshData(field, projection) {
   const proj = FLIP_PROJECTIONS.indexOf(projection) >= 0 ? projection : 'face';
-  const raw = meshVolume(field);
+  let raw = meshVolume(field);
+
+  // Enforce FORGE_LIMITS.maxClayVertices and maxClayTriangles via progressive coarser SDF resampling
+  // so every remeshed output stays watertight and manifold.
+  let curN = field && field.size ? field.size[0] : FORGE_LIMITS.defaultClayGrid;
+  let guard = 0;
+  while (
+    (raw.positions.length / 3 > FORGE_LIMITS.maxClayVertices || raw.indices.length / 3 > FORGE_LIMITS.maxClayTriangles) &&
+    curN > 12 &&
+    guard < 8
+  ) {
+    curN = Math.max(12, Math.floor(curN * 0.8));
+    const coarse = resampleClayVolume(field, curN);
+    raw = meshVolume(coarse);
+    guard++;
+  }
+
   let positions = raw.positions;
   let normals = raw.normals;
   let colors = raw.colors;
@@ -788,23 +832,7 @@ export function buildClayMeshData(field, projection) {
     positions[i * 3 + 2] = (positions[i * 3 + 2] - cz) * scale;
   }
 
-  // Enforce FORGE_LIMITS.maxClayVertices and maxClayTriangles via spatial vertex-weld decimation.
-  let cellSize = 0.04;
-  let guard = 0;
-  while (
-    (positions.length / 3 > FORGE_LIMITS.maxClayVertices || indices.length / 3 > FORGE_LIMITS.maxClayTriangles) &&
-    guard < 12
-  ) {
-    const dec = spatialWeldDecimate(positions, normals, colors, indices, cellSize);
-    positions = dec.positions;
-    normals = dec.normals;
-    colors = dec.colors;
-    indices = dec.indices;
-    cellSize *= 1.38;
-    guard++;
-  }
-
-  // Final hard triangle clamp if a contrived shape still exceeds triangle limit.
+  // Final hard triangle clamp if a contrived shape still exceeds triangle limit even at 12^3.
   if (indices.length / 3 > FORGE_LIMITS.maxClayTriangles) {
     indices = indices.subarray(0, FORGE_LIMITS.maxClayTriangles * 3);
   }
@@ -992,7 +1020,10 @@ export function encodeClayVolume(field) {
   const packed = new Uint8Array(count * 2);
 
   for (let i = 0; i < count; i++) {
-    const q = clamp(Math.round((field.values[i] / SDF_ENCODE_SCALE) * 127), -127, 127);
+    const d = field.values[i];
+    let q = clamp(Math.round((d / SDF_ENCODE_SCALE) * 127), -127, 127);
+    if (d < 0) q = Math.min(-1, q);
+    else if (q < 0) q = 0;
     packed[i] = q < 0 ? q + 256 : q;
   }
 
@@ -1030,7 +1061,7 @@ export function decodeClayVolume(encoded) {
       : (typeof obj.color === 'string' ? [obj.color] : null);
     const field = createClayVolume(obj.preset, obj.gridSize || FORGE_LIMITS.defaultClayGrid, palSeed);
     if (Array.isArray(obj.strokes)) {
-      const cap = Math.min(obj.strokes.length, 64);
+      const cap = Math.min(obj.strokes.length, 96);
       for (let i = 0; i < cap; i++) {
         applyClayStroke(field, obj.strokes[i]);
       }
@@ -1064,7 +1095,7 @@ export function decodeClayVolume(encoded) {
   for (let i = 0; i < count; i++) {
     const rawByte = packed[i];
     const signed = rawByte > 127 ? rawByte - 256 : rawByte;
-    values[i] = (signed / 127) * sdfScale;
+    values[i] = signed === 0 ? 0.00001 : (signed / 127) * sdfScale;
     const pIdx = packed[count + i];
     const rgb = palRgb[pIdx] || palRgb[0];
     pigment[i * 3] = rgb[0];

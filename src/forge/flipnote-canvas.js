@@ -75,25 +75,58 @@ function cloneFrame(frame) {
   };
 }
 
+export function exprBounds(val, maxFrameIdx) {
+  const hi = Math.max(0, maxFrameIdx);
+  if (Array.isArray(val) && val.length >= 2) {
+    const a = clampNum(Math.round(Number(val[0]) || 0), 0, hi);
+    const b = clampNum(Math.round(Number(val[1] !== undefined ? val[1] : a) || 0), a, hi);
+    return [a, b];
+  }
+  if (val && typeof val === 'object' && (val.start !== undefined || val.end !== undefined)) {
+    const a = clampNum(Math.round(Number(val.start) || 0), 0, hi);
+    const b = clampNum(Math.round(Number(val.end !== undefined ? val.end : a) || 0), a, hi);
+    return [a, b];
+  }
+  if (val !== undefined && val !== null && Number.isFinite(Number(val))) {
+    const a = clampNum(Math.round(Number(val) || 0), 0, hi);
+    return [a, a];
+  }
+  return [0, 0];
+}
+
 function cloneExpressions(expr, maxFrameIdx) {
   const hi = Math.max(0, maxFrameIdx);
-  const src = expr && typeof expr === 'object' ? expr : {};
+  const src = expr && typeof expr === 'object' ? expr : null;
   const out = {};
+  if (src) {
+    const keys = Object.keys(src);
+    let copied = 0;
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (FLIP_EXPRESSIONS.indexOf(k) < 0) continue;
+      const raw = src[k];
+      const ab = exprBounds(raw, hi);
+      if (raw && !Array.isArray(raw) && typeof raw === 'object') {
+        out[k] = { start: ab[0], end: ab[1] };
+      } else {
+        out[k] = [ab[0], ab[1]];
+      }
+      copied++;
+    }
+    if (copied > 0) return out;
+  }
   for (let i = 0; i < FLIP_EXPRESSIONS.length; i++) {
-    const key = FLIP_EXPRESSIONS[i];
-    const pair = Array.isArray(src[key]) ? src[key] : [0, 0];
-    const a = clampNum(Math.round(Number(pair[0]) || 0), 0, hi);
-    const b = clampNum(Math.round(Number(pair[1] !== undefined ? pair[1] : a) || 0), a, hi);
-    out[key] = [a, b];
+    out[FLIP_EXPRESSIONS[i]] = [0, 0];
   }
   return out;
 }
 
 export function createFlipnoteDoc(opts) {
   const o = opts && typeof opts === 'object' ? opts : {};
-  const size = o.size === FORGE_LIMITS.maxFlipSize ? FORGE_LIMITS.maxFlipSize : FORGE_LIMITS.defaultFlipSize;
+  const reqSize = Number(o.size);
+  const size = reqSize === FORGE_LIMITS.maxFlipSize ? FORGE_LIMITS.maxFlipSize : FORGE_LIMITS.defaultFlipSize;
   const frameCount = clampNum(Math.round(Number(o.frameCount || o.frames) || 4), 1, FORGE_LIMITS.maxFlipFrames);
-  const fps = clampNum(Math.round(Number(o.fps) || 6), 4, 16);
+  const fps = clampNum(Math.round(Number(o.fps) || 6), 1, 24);
   const projection = FLIP_PROJECTIONS.indexOf(o.projection) >= 0 ? o.projection : 'face';
   const frames = [];
   for (let i = 0; i < frameCount; i++) {
@@ -178,7 +211,7 @@ function stampCircleOnLayer(buf, size, cx, cy, brushSize, col, ditherLevel, isEr
     for (let x = x0; x <= x1; x++) {
       const dx = x - Math.round(cx);
       const dy = y - Math.round(cy);
-      if (brushSize > 1 && dx * dx + dy * dy > rSq) continue;
+      if (dx * dx + dy * dy > rSq) continue;
       if (!isErase && ditherLevel !== undefined && ditherLevel < 4 && !bayerDitherMask(x, y, ditherLevel)) {
         continue;
       }
@@ -520,6 +553,7 @@ export function bakeFlipnoteStrip(doc) {
   const src = 'data:image/png;base64,' + bytesToB64(pngBytes);
   return {
     src,
+    size: packed.frameWidth,
     width: packed.width,
     height: packed.height,
     frameWidth: packed.frameWidth,
@@ -530,6 +564,151 @@ export function bakeFlipnoteStrip(doc) {
     expressions: packed.expressions,
     bytes: pngBytes.byteLength,
     byteLength: pngBytes.byteLength,
+  };
+}
+
+function decodeBase64Prefix(dataUrl, maxBytes) {
+  if (typeof dataUrl !== 'string' || !dataUrl) return null;
+  if (dataUrl.length > FORGE_LIMITS.maxFlipBytes * 4 + 256) {
+    throw new RangeError('Flipnote strip payload exceeds byte limit');
+  }
+  const comma = dataUrl.indexOf(',');
+  if (comma >= 0 && !/^data:image\/(png|webp);base64$/i.test(dataUrl.slice(0, comma).trim())) {
+    throw new Error('Unsupported Flipnote image MIME type');
+  }
+  const rawSlice = comma >= 0 ? dataUrl.slice(comma + 1, comma + 1 + maxBytes * 2 + 32) : dataUrl.slice(0, maxBytes * 2 + 32);
+  const clean = rawSlice.replace(/\s+/g, '');
+  const quadLen = Math.floor(Math.min(clean.length, Math.ceil(maxBytes / 3) * 4) / 4) * 4;
+  if (quadLen < 16) return null;
+  const sub = clean.slice(0, quadLen);
+  if (/[^A-Za-z0-9+/=]/.test(sub)) return null;
+  try {
+    if (typeof atob === 'function') {
+      const bin = atob(sub);
+      const u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i) & 255;
+      return u8;
+    }
+    return new Uint8Array(Buffer.from(sub, 'base64'));
+  } catch (e) {
+    return null;
+  }
+}
+
+// Inspects PNG IHDR or WebP (VP8 / VP8L / VP8X) intrinsic dimensions from header bytes ONLY (zero RGBA allocation).
+export function validateFlipnoteStripHeader(dataUrl, stripMeta) {
+  if (typeof dataUrl !== 'string' || !dataUrl) {
+    throw new Error('Empty Flipnote image source');
+  }
+  const head = decodeBase64Prefix(dataUrl, 64);
+  if (!head || head.length < 24) {
+    throw new Error('Malformed Flipnote image header');
+  }
+  const dv = new DataView(head.buffer, head.byteOffset, head.byteLength);
+  let format = '';
+  let width = 0;
+  let height = 0;
+
+  // PNG: 89 50 4E 47 0D 0A 1A 0A + IHDR chunk at offset 8
+  if (
+    head[0] === 137 && head[1] === 80 && head[2] === 78 && head[3] === 71 &&
+    head[4] === 13 && head[5] === 10 && head[6] === 26 && head[7] === 10
+  ) {
+    if (head.length < 29 || head[12] !== 73 || head[13] !== 72 || head[14] !== 68 || head[15] !== 82) {
+      throw new Error('Malformed PNG IHDR chunk');
+    }
+    const ihdrLen = dv.getUint32(8, false);
+    if (ihdrLen < 13) throw new Error('Invalid PNG IHDR length');
+    width = dv.getUint32(16, false);
+    height = dv.getUint32(20, false);
+    format = 'png';
+  } else if (
+    head[0] === 82 && head[1] === 73 && head[2] === 70 && head[3] === 70 &&
+    head[8] === 87 && head[9] === 69 && head[10] === 66 && head[11] === 80
+  ) {
+    // WebP: RIFF....WEBP + VP8 / VP8L / VP8X
+    const c0 = head[12], c1 = head[13], c2 = head[14], c3 = head[15];
+    if (c0 === 86 && c1 === 80 && c2 === 56 && c3 === 32) { // 'VP8 '
+      if (head.length < 30 || head[23] !== 0x9d || head[24] !== 0x01 || head[25] !== 0x2a) {
+        throw new Error('Malformed WebP VP8 keyframe header');
+      }
+      width = (head[26] | (head[27] << 8)) & 0x3fff;
+      height = (head[28] | (head[29] << 8)) & 0x3fff;
+      format = 'webp';
+    } else if (c0 === 86 && c1 === 80 && c2 === 56 && c3 === 76) { // 'VP8L'
+      if (head.length < 25 || head[20] !== 0x2f) {
+        throw new Error('Malformed WebP VP8L header');
+      }
+      const b0 = head[21], b1 = head[22], b2 = head[23], b3 = head[24];
+      width = 1 + (b0 | ((b1 & 0x3f) << 8));
+      height = 1 + (((b1 >> 6) & 0x03) | (b2 << 2) | ((b3 & 0x0f) << 10));
+      format = 'webp';
+    } else if (c0 === 86 && c1 === 80 && c2 === 56 && c3 === 88) { // 'VP8X'
+      if (head.length < 30) throw new Error('Malformed WebP VP8X header');
+      width = 1 + (head[24] | (head[25] << 8) | (head[26] << 16));
+      height = 1 + (head[27] | (head[28] << 8) | (head[29] << 16));
+      format = 'webp';
+    } else {
+      throw new Error('Unsupported WebP chunk');
+    }
+  } else {
+    throw new Error('Flipnote image must be PNG or WebP');
+  }
+
+  const maxSide = FORGE_LIMITS.maxFlipSize; // 128
+  const maxStripW = maxSide * FORGE_LIMITS.maxFlipFrames; // 2048
+  if (!width || !height || height > maxSide || width > maxStripW) {
+    throw new RangeError('Flipnote image dimensions ' + width + 'x' + height + ' exceed ' + maxStripW + 'x' + maxSide);
+  }
+
+  const meta = stripMeta && typeof stripMeta === 'object' ? stripMeta : null;
+  let frames = 0;
+  if (meta && meta.frames !== undefined && meta.frames !== null) {
+    frames = Number(meta.frames);
+    if (!Number.isInteger(frames) || frames < 1 || frames > FORGE_LIMITS.maxFlipFrames || width % frames !== 0) {
+      throw new RangeError('Flipnote strip width ' + width + ' is incompatible with frames=' + meta.frames);
+    }
+  } else {
+    if (width % height !== 0) {
+      throw new RangeError('Flipnote strip width ' + width + ' is not a multiple of frame height ' + height);
+    }
+    frames = width / height;
+    if (frames < 1 || frames > FORGE_LIMITS.maxFlipFrames) {
+      throw new RangeError('Flipnote inferred frame count ' + frames + ' exceeds ' + FORGE_LIMITS.maxFlipFrames);
+    }
+  }
+
+  const frameWidth = width / frames;
+  const frameHeight = height;
+  if (frameWidth < 1 || frameWidth > maxSide || frameWidth !== frameHeight) {
+    throw new RangeError('Flipnote frame dimensions ' + frameWidth + 'x' + frameHeight + ' must be square <= ' + maxSide);
+  }
+
+  if (meta) {
+    if (meta.width !== undefined && Number(meta.width) !== width) {
+      throw new RangeError('Flipnote width metadata mismatch');
+    }
+    if (meta.height !== undefined && Number(meta.height) !== height) {
+      throw new RangeError('Flipnote height metadata mismatch');
+    }
+    if (meta.frameWidth !== undefined && Number(meta.frameWidth) !== frameWidth) {
+      throw new RangeError('Flipnote frameWidth metadata mismatch');
+    }
+    if (meta.frameHeight !== undefined && Number(meta.frameHeight) !== frameHeight) {
+      throw new RangeError('Flipnote frameHeight metadata mismatch');
+    }
+    if (meta.size !== undefined && Number(meta.size) !== frameHeight) {
+      throw new RangeError('Flipnote size metadata mismatch');
+    }
+  }
+
+  return {
+    format: format,
+    width: width,
+    height: height,
+    frames: frames,
+    frameWidth: frameWidth,
+    frameHeight: frameHeight,
   };
 }
 
@@ -560,13 +739,15 @@ function paethPredictor(a, b, c) {
   return pb <= pc ? b : c;
 }
 
-// Pure-JS 8-bit non-interlaced RGBA/RGB PNG decoder (works synchronously in Node & Browser).
-export function decodePngRgbaSync(dataUrl) {
+// Pure-JS 8-bit non-interlaced RGBA/RGB PNG decoder (validates header BEFORE allocating RGBA buffers).
+export function decodePngRgbaSync(dataUrl, stripMeta) {
+  if (typeof dataUrl !== 'string' || !dataUrl) return null;
+  const hdr = validateFlipnoteStripHeader(dataUrl, stripMeta);
+  if (hdr.format !== 'png') return null;
+
   const bytes = b64ToBytes(dataUrl);
-  if (!bytes || bytes.length < 33) return null;
-  const sig = [137, 80, 78, 71, 13, 10, 26, 10];
-  for (let i = 0; i < 8; i++) {
-    if (bytes[i] !== sig[i]) return null;
+  if (!bytes || bytes.length < 33 || bytes.length > FORGE_LIMITS.maxFlipBytes) {
+    throw new RangeError('Flipnote PNG byte size out of bounds');
   }
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let width = 0, height = 0, bitDepth = 0, colorType = 0, interlace = 0;
@@ -592,9 +773,8 @@ export function decodePngRgbaSync(dataUrl) {
     }
     off = dataStart + len + 4;
   }
-  if (!width || !height || width > 4096 || height > 4096 || bitDepth !== 8 || interlace !== 0 || !idatTotal) {
-    return null;
-  }
+  if (width !== hdr.width || height !== hdr.height || !idatTotal) return null;
+  if (bitDepth !== 8 || interlace !== 0) return null;
   const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : 0;
   if (!bpp) return null;
 
@@ -611,16 +791,17 @@ export function decodePngRgbaSync(dataUrl) {
   const fdictOffset = (flg & 0x20) ? 6 : 2;
   if (zlibBuf.length <= fdictOffset + 4) return null;
 
+  const stride = width * bpp + 1;
+  const exactOutBytes = stride * height;
   let rawScanlines = null;
   try {
     rawScanlines = inflateRaw(zlibBuf.subarray(fdictOffset, zlibBuf.length - 4), {
-      maxOut: (width * bpp + 1) * height + 64,
+      maxOut: exactOutBytes,
     });
   } catch (e) {
     return null;
   }
-  const stride = width * bpp + 1;
-  if (!rawScanlines || rawScanlines.length < stride * height) return null;
+  if (!rawScanlines || rawScanlines.length !== exactOutBytes) return null;
 
   const unfilt = new Uint8Array(width * bpp * height);
   const rowBytes = width * bpp;
@@ -684,16 +865,11 @@ function sliceStripRgbaIntoDoc(doc, stripRgba, stripW, stripH) {
 
 export function hydrateFlipnoteDocFromStrip(stripMeta) {
   if (!stripMeta || typeof stripMeta !== 'object' || !stripMeta.src) return null;
-  const rawSize = Number(stripMeta.frameWidth || stripMeta.height) === 128 ? 128 : 64;
-  const decoded = decodePngRgbaSync(stripMeta.src);
-  let frames = clampNum(Math.round(Number(stripMeta.frames) || 0), 0, FORGE_LIMITS.maxFlipFrames);
-  if (!frames) {
-    if (decoded && decoded.height > 0) {
-      frames = clampNum(Math.round(decoded.width / decoded.height) || 1, 1, FORGE_LIMITS.maxFlipFrames);
-    } else {
-      frames = 1;
-    }
-  }
+  const hdr = validateFlipnoteStripHeader(stripMeta.src, stripMeta);
+  const declaredSize = Number(stripMeta.size || stripMeta.frameWidth || stripMeta.frameHeight || hdr.frameHeight);
+  const rawSize = declaredSize === FORGE_LIMITS.maxFlipSize ? FORGE_LIMITS.maxFlipSize : FORGE_LIMITS.defaultFlipSize;
+  const decoded = decodePngRgbaSync(stripMeta.src, stripMeta);
+  const frames = clampNum(hdr.frames, 1, FORGE_LIMITS.maxFlipFrames);
   const doc = createFlipnoteDoc({
     size: rawSize,
     frames: frames,
@@ -986,7 +1162,12 @@ export function mountFlipnoteCanvas(container, opts) {
   };
 
   const initStrip = o.initialFlipnote && o.initialFlipnote.src ? o.initialFlipnote : null;
+  if (initStrip) {
+    validateFlipnoteStripHeader(initStrip.src, initStrip);
+  }
   let dirty = false;
+  let fpsEdited = false;
+  let exprEdited = false;
   let doc = o.doc
     ? o.doc
     : (initStrip
@@ -1012,11 +1193,14 @@ export function mountFlipnoteCanvas(container, opts) {
 
   const bakeCurrent = function () {
     if (!dirty && initStrip && initStrip.src) {
-      return Object.assign({}, initStrip, {
-        projection: doc.projection,
-        fps: doc.fps,
-        expressions: cloneExpressions(doc.expressions, doc.frames.length - 1),
-      });
+      const preserved = Object.assign({}, initStrip, { projection: doc.projection });
+      if (fpsEdited) preserved.fps = doc.fps;
+      if (exprEdited) {
+        preserved.expressions = cloneExpressions(doc.expressions, doc.frames.length - 1);
+      } else if (initStrip.expressions) {
+        preserved.expressions = JSON.parse(JSON.stringify(initStrip.expressions));
+      }
+      return preserved;
     }
     return bakeFlipnoteStrip(doc);
   };
@@ -1024,8 +1208,12 @@ export function mountFlipnoteCanvas(container, opts) {
   if (!container) {
     return {
       getDoc: function () { return doc; },
+      getDisplayFrame: function () { return playing ? playFrame : doc.activeFrame; },
       isDirty: function () { return dirty; },
       bake: bakeCurrent,
+      setProjection: function (nextProj) {
+        if (FLIP_PROJECTIONS.indexOf(nextProj) >= 0) doc.projection = nextProj;
+      },
       setExpression: function () {},
       refresh: function () {},
       destroy: function () { destroyed = true; },
@@ -1068,8 +1256,9 @@ export function mountFlipnoteCanvas(container, opts) {
 
     const exprButtons = FLIP_EXPRESSIONS.map(function (ex) {
       const cls = activeExpr === ex ? ' active' : '';
-      const range = doc.expressions[ex] || [0, 0];
-      return '<button type="button" class="fn-btn' + cls + '" data-fn-expr="' + ex + '">' + escFn(tr('forge.expr.' + ex, ex, ex)) + ' #' + (range[0] + 1) + '</button>';
+      const range = exprBounds(doc.expressions[ex], doc.frames.length - 1);
+      const labelRange = range[0] === range[1] ? ('#' + (range[0] + 1)) : ('#' + (range[0] + 1) + '-' + (range[1] + 1));
+      return '<button type="button" class="fn-btn' + cls + '" data-fn-expr="' + ex + '">' + escFn(tr('forge.expr.' + ex, ex, ex)) + ' ' + labelRange + '</button>';
     }).join('');
 
     container.innerHTML = [
@@ -1105,7 +1294,7 @@ export function mountFlipnoteCanvas(container, opts) {
       '    <button type="button" class="fn-btn" id="fn-dup-frame">' + iconFn('copy') + '<span>' + escFn(tr('forge.dupFrame', 'Copy', '复制')) + '</span></button>',
       '    <button type="button" class="fn-btn" id="fn-del-frame">' + iconFn('trash') + '</button>',
       '    <button type="button" class="fn-btn" id="fn-play" aria-pressed="' + String(playing) + '">' + iconFn(playing ? 'pause' : 'play') + '<span>' + doc.fps + ' fps</span></button>',
-      '    <input id="fn-fps" type="range" min="4" max="16" value="' + doc.fps + '" style="width:72px">',
+      '    <input id="fn-fps" type="range" min="1" max="24" value="' + doc.fps + '" style="width:72px">',
       '  </div>',
       '  <div class="fn-row" id="fn-expr-row">' + exprButtons + '</div>',
       '</div>',
@@ -1359,7 +1548,8 @@ export function mountFlipnoteCanvas(container, opts) {
       }
     };
     q('#fn-fps').oninput = function (e) {
-      doc.fps = clampNum(Number(e.target.value) || 6, 4, 16);
+      doc.fps = clampNum(Number(e.target.value) || 6, 1, 24);
+      fpsEdited = true;
       if (playing) { stopPlay(); }
       q('#fn-play').innerHTML = iconFn('play') + '<span>' + doc.fps + ' fps</span>';
       emitChange(false);
@@ -1368,6 +1558,7 @@ export function mountFlipnoteCanvas(container, opts) {
       b.onclick = function () {
         const ex = b.getAttribute('data-fn-expr');
         activeExpr = ex;
+        exprEdited = true;
         doc.expressions[ex] = [doc.activeFrame, doc.activeFrame];
         renderMarkup();
         bindEvents();
@@ -1380,13 +1571,14 @@ export function mountFlipnoteCanvas(container, opts) {
   bindEvents();
   paintCanvases();
 
-  // Browser Image -> 2D canvas pixel hydration fallback if sync PNG decode was skipped (e.g. indexed/interlaced PNG)
-  if (initStrip && initStrip.src && !doc.hydratedFromStrip && typeof Image !== 'undefined' && typeof document !== 'undefined') {
+  // Browser Image -> 2D canvas pixel hydration fallback ONLY when hydrateFlipnoteDocFromStrip explicitly set hydratedFromStrip === false
+  if (initStrip && initStrip.src && doc.hydratedFromStrip === false && typeof Image !== 'undefined' && typeof document !== 'undefined') {
     const img = new Image();
     img.onload = function () {
       if (destroyed || dirty) return;
       const w = Math.max(1, img.naturalWidth || img.width || doc.size * doc.frames.length);
       const h = Math.max(1, img.naturalHeight || img.height || doc.size);
+      if (h > FORGE_LIMITS.maxFlipSize || w > FORGE_LIMITS.maxFlipSize * FORGE_LIMITS.maxFlipFrames) return;
       const tmp = document.createElement('canvas');
       tmp.width = w;
       tmp.height = h;
@@ -1405,12 +1597,20 @@ export function mountFlipnoteCanvas(container, opts) {
 
   return {
     getDoc: function () { return doc; },
+    getDisplayFrame: function () { return playing ? playFrame : doc.activeFrame; },
     isDirty: function () { return dirty; },
     bake: bakeCurrent,
+    setProjection: function (nextProj) {
+      if (FLIP_PROJECTIONS.indexOf(nextProj) >= 0) {
+        doc.projection = nextProj;
+        const projSel = q('#fn-proj');
+        if (projSel && projSel.value !== nextProj) projSel.value = nextProj;
+      }
+    },
     setExpression: function (expr) {
       if (FLIP_EXPRESSIONS.indexOf(expr) >= 0) {
         activeExpr = expr;
-        const pair = doc.expressions[expr] || [0, 0];
+        const pair = exprBounds(doc.expressions[expr], doc.frames.length - 1);
         doc.activeFrame = clampNum(pair[0], 0, doc.frames.length - 1);
         paintCanvases();
       }

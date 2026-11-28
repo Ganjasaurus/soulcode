@@ -519,11 +519,15 @@ function evaluateProceduralPose(bones, slot, t, puppet) {
 
 // Default 4-frame blinking Flipnote face strip (used only if flipnote-canvas.js isn't injected yet)
 function makeFallbackFlipnoteStrip(size) {
-  const fw = size || 64;
+  const fw = size === FORGE_LIMITS.maxFlipSize ? FORGE_LIMITS.maxFlipSize : FORGE_LIMITS.defaultFlipSize;
+  if (flipModDefault && typeof flipModDefault.makeDefaultFlipnote === 'function' && typeof flipModDefault.bakeFlipnoteStrip === 'function') {
+    return flipModDefault.bakeFlipnoteStrip(flipModDefault.makeDefaultFlipnote('mochi', fw));
+  }
   const frames = 4;
   if (typeof document === 'undefined') {
     return {
-      src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAABCAYAAAD5PA/NAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      src: '',
+      size: fw,
       width: fw * frames,
       height: fw,
       frames: frames,
@@ -583,6 +587,19 @@ function makeFallbackFlipnoteStrip(size) {
 export function brushSizeToRadius(size) {
   const sz = Number.isFinite(Number(size)) ? Number(size) : 0.22;
   return clamp(Math.round(sz * 165) / 100, 0.08, 1.15);
+}
+
+export function computeFlipFrameUvRect(frameIdx, totalFrames, frameWidth) {
+  const n = Math.max(1, Math.floor(Number(totalFrames) || 1));
+  const f = clamp(Math.floor(Number(frameIdx) || 0), 0, n - 1);
+  const fw = Math.max(1, Math.floor(Number(frameWidth) || 64));
+  const halfTexel = 0.5 / fw;
+  return [
+    (f + halfTexel) / n,
+    Math.max(0, 1 - 2 * halfTexel) / n,
+    0,
+    1,
+  ];
 }
 
 export function unwrapMocapPoseEvent(evt) {
@@ -754,13 +771,17 @@ export function openCreatureForge(ctx) {
     } catch (e) { clayField = null; }
   }
 
-  // Flipnote state
+  // Flipnote state (validate intrinsic PNG/WebP header BEFORE any decode allocation or Image load)
   const initFlip = (initCreature && initCreature.flipnote) || null;
   let projection = (initFlip && FLIP_PROJECTIONS.indexOf(initFlip.projection) >= 0) ? initFlip.projection : 'face';
   let flipDoc = null;
   let flipBaked = null;
   let flipEdited = false;
   if (initFlip && initFlip.src) {
+    const hdrCheck = (flipMod && flipMod.validateFlipnoteStripHeader) || flipModDefault.validateFlipnoteStripHeader;
+    if (typeof hdrCheck === 'function') {
+      hdrCheck(initFlip.src, initFlip);
+    }
     flipBaked = Object.assign({}, initFlip);
     if (flipMod && typeof flipMod.hydrateFlipnoteDocFromStrip === 'function') {
       flipDoc = flipMod.hydrateFlipnoteDocFromStrip(initFlip);
@@ -987,8 +1008,30 @@ export function openCreatureForge(ctx) {
     }
   }
 
+  let fallbackFlipImg = null;
+  let fallbackFlipImgSrc = '';
+
   function refreshFlipTexture() {
-    if (!hasWebGL) return;
+    if (flipBaked && flipBaked.src) {
+      const hdrCheck = (flipMod && flipMod.validateFlipnoteStripHeader) || flipModDefault.validateFlipnoteStripHeader;
+      if (typeof hdrCheck === 'function') {
+        try { hdrCheck(flipBaked.src, flipBaked); } catch (e) { return; }
+      }
+    }
+    if (!hasWebGL) {
+      if (flipBaked && flipBaked.src && flipBaked.src !== fallbackFlipImgSrc && typeof Image !== 'undefined') {
+        const im2d = new Image();
+        fallbackFlipImgSrc = flipBaked.src;
+        im2d.onload = function () {
+          if (destroyed) return;
+          if (im2d.naturalHeight <= FORGE_LIMITS.maxFlipSize && im2d.naturalWidth <= FORGE_LIMITS.maxFlipSize * FORGE_LIMITS.maxFlipFrames) {
+            fallbackFlipImg = im2d;
+          }
+        };
+        im2d.src = flipBaked.src;
+      }
+      return;
+    }
     const canPackDoc = flipDoc && (flipEdited || flipDoc.hydratedFromStrip || !(initFlip && initFlip.src));
     if (canPackDoc && flipMod && typeof flipMod.packFlipnoteStrip === 'function') {
       try {
@@ -1003,6 +1046,7 @@ export function openCreatureForge(ctx) {
     const img = new Image();
     img.onload = function () {
       if (destroyed) return;
+      if (img.naturalHeight > FORGE_LIMITS.maxFlipSize || img.naturalWidth > FORGE_LIMITS.maxFlipSize * FORGE_LIMITS.maxFlipFrames) return;
       const tex = new THREE.Texture(img);
       applyLoadedFlipTexture(tex);
     };
@@ -1051,9 +1095,14 @@ export function openCreatureForge(ctx) {
     geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(weights.skinWeight, 4));
     if (md.indices) geo.setIndex(new THREE.BufferAttribute(md.indices, 1));
 
+    const initRect = computeFlipFrameUvRect(
+      0,
+      Number(flipBaked && flipBaked.frames) || 1,
+      Number(flipBaked && (flipBaked.frameWidth || flipBaked.size || flipBaked.height)) || 64
+    );
     const uniforms = {
       uFlipMap: { value: flipTexture },
-      uFlipRect: { value: new THREE.Vector4(0, 1 / Math.max(1, Number(flipBaked.frames) || 1), 0, 1) },
+      uFlipRect: { value: new THREE.Vector4(initRect[0], initRect[1], initRect[2], initRect[3]) },
       uFlipUse: { value: flipTexture ? 1 : 0 },
     };
     flipUniforms = uniforms;
@@ -1120,6 +1169,14 @@ export function openCreatureForge(ctx) {
 
   function computeActiveFrameIndex(tSec) {
     const total = Math.max(1, Number(flipBaked && flipBaked.frames) || 1);
+    if (activeTab === 'flipnote') {
+      if (flipMountHandle && typeof flipMountHandle.getDisplayFrame === 'function') {
+        return clamp(Math.floor(Number(flipMountHandle.getDisplayFrame()) || 0), 0, total - 1);
+      }
+      if (flipDoc && typeof flipDoc.activeFrame === 'number') {
+        return clamp(Math.floor(flipDoc.activeFrame), 0, total - 1);
+      }
+    }
     const fps = clamp(Number(flipBaked && flipBaked.fps) || 6, 1, 24);
     const exprs = (flipBaked && flipBaked.expressions) || {};
     let expr = activeExpression;
@@ -1127,9 +1184,18 @@ export function openCreatureForge(ctx) {
       expr = 'blink';
     }
     const range = exprs[expr];
+    let lo = -1, hi = -1;
     if (Array.isArray(range) && range.length >= 2) {
-      const lo = clamp(Math.floor(range[0]), 0, total - 1);
-      const hi = clamp(Math.floor(range[1]), lo, total - 1);
+      lo = clamp(Math.floor(Number(range[0]) || 0), 0, total - 1);
+      hi = clamp(Math.floor(Number(range[1]) || 0), lo, total - 1);
+    } else if (range && typeof range === 'object' && (range.start !== undefined || range.end !== undefined)) {
+      lo = clamp(Math.floor(Number(range.start) || 0), 0, total - 1);
+      hi = clamp(Math.floor(Number(range.end !== undefined ? range.end : range.start) || 0), lo, total - 1);
+    } else if (range !== undefined && range !== null && Number.isFinite(Number(range))) {
+      lo = clamp(Math.floor(Number(range) || 0), 0, total - 1);
+      hi = lo;
+    }
+    if (lo >= 0 && hi >= lo) {
       const span = hi - lo + 1;
       return lo + (Math.floor(tSec * fps) % span);
     }
@@ -1187,7 +1253,9 @@ export function openCreatureForge(ctx) {
     const totalFrames = Math.max(1, Number(flipBaked && flipBaked.frames) || 1);
     const frameIdx = computeActiveFrameIndex(tSec);
     if (flipUniforms) {
-      flipUniforms.uFlipRect.value.set(frameIdx / totalFrames, 1 / totalFrames, 0, 1);
+      const fw = Number(flipBaked && (flipBaked.frameWidth || flipBaked.size || flipBaked.height)) || 64;
+      const uvR = computeFlipFrameUvRect(frameIdx, totalFrames, fw);
+      flipUniforms.uFlipRect.value.set(uvR[0], uvR[1], uvR[2], uvR[3]);
     }
 
     if (hasWebGL && glRenderer && glCamera && glScene) {
@@ -1217,7 +1285,7 @@ export function openCreatureForge(ctx) {
       }
       glRenderer.render(glScene, glCamera);
     } else {
-      drawFallback2D(previewCanvas, cssW, cssH, dpr, tSec);
+      drawFallback2D(previewCanvas, cssW, cssH, dpr, tSec, frameIdx);
     }
 
     drawGizmoOverlay(cssW, cssH, dpr, activeBones);
@@ -1226,7 +1294,9 @@ export function openCreatureForge(ctx) {
     }
   }
 
-  function drawFallback2D(canvas, w, h, dpr, tSec) {
+  let fallbackFaceCanvas = null;
+
+  function drawFallback2D(canvas, w, h, dpr, tSec, frameIdx) {
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
@@ -1248,11 +1318,38 @@ export function openCreatureForge(ctx) {
     g.beginPath();
     g.arc(cx, cy, r, 0, Math.PI * 2);
     g.fill();
-    g.fillStyle = '#233242';
-    g.beginPath();
-    g.arc(cx - r * 0.3, cy - r * 0.1, r * 0.1, 0, Math.PI * 2);
-    g.arc(cx + r * 0.3, cy - r * 0.1, r * 0.1, 0, Math.PI * 2);
-    g.fill();
+
+    let drewFlip = false;
+    const compFn = (flipMod && flipMod.compositeFlipnoteFrame) || flipModDefault.compositeFlipnoteFrame;
+    if (flipDoc && typeof compFn === 'function' && typeof document !== 'undefined' && typeof ImageData !== 'undefined') {
+      const sz = flipDoc.size || 64;
+      const fIdx = clamp(Number(frameIdx) || 0, 0, Math.max(0, flipDoc.frames.length - 1));
+      if (!fallbackFaceCanvas) fallbackFaceCanvas = document.createElement('canvas');
+      if (fallbackFaceCanvas.width !== sz) { fallbackFaceCanvas.width = sz; fallbackFaceCanvas.height = sz; }
+      const fg = fallbackFaceCanvas.getContext('2d');
+      if (fg) {
+        fg.putImageData(new ImageData(compFn(flipDoc, fIdx), sz, sz), 0, 0);
+        g.imageSmoothingEnabled = false;
+        g.drawImage(fallbackFaceCanvas, cx - r * 0.72, cy - r * 0.72, r * 1.44, r * 1.44);
+        drewFlip = true;
+      }
+    } else if (fallbackFlipImg) {
+      const total = Math.max(1, Number(flipBaked && flipBaked.frames) || 1);
+      const fw = Math.max(1, Math.floor(fallbackFlipImg.naturalWidth / total));
+      const fh = Math.max(1, fallbackFlipImg.naturalHeight);
+      const fIdx = clamp(Number(frameIdx) || 0, 0, total - 1);
+      g.imageSmoothingEnabled = false;
+      g.drawImage(fallbackFlipImg, fIdx * fw, 0, fw, fh, cx - r * 0.72, cy - r * 0.72, r * 1.44, r * 1.44);
+      drewFlip = true;
+    }
+
+    if (!drewFlip) {
+      g.fillStyle = '#233242';
+      g.beginPath();
+      g.arc(cx - r * 0.3, cy - r * 0.1, r * 0.1, 0, Math.PI * 2);
+      g.arc(cx + r * 0.3, cy - r * 0.1, r * 0.1, 0, Math.PI * 2);
+      g.fill();
+    }
     g.restore();
   }
 
@@ -1611,6 +1708,12 @@ export function openCreatureForge(ctx) {
               clayField.values.set(nextField.values);
               clayField.pigment.set(nextField.pigment);
               clayField.starter = nextField.starter;
+              if (clayField.dirty && typeof clayField.dirty.fill === 'function') {
+                clayField.dirty.fill(1);
+              }
+              if (clayField.active && nextField.active && clayField.active.length === nextField.active.length) {
+                clayField.active.set(nextField.active);
+              }
               const sz = clayField.size;
               delta = {
                 changed: true,
@@ -1681,6 +1784,20 @@ export function openCreatureForge(ctx) {
   // Tab 2: Flipnote Pane (Projection + Embedded flipnote-canvas.js)
   // -------------------------------------------------------------------------
 
+  function setProjection(nextProj) {
+    if (FLIP_PROJECTIONS.indexOf(nextProj) < 0 || nextProj === projection) return;
+    projection = nextProj;
+    if (flipDoc) flipDoc.projection = projection;
+    if (flipBaked) flipBaked.projection = projection;
+    if (flipMountHandle && typeof flipMountHandle.setProjection === 'function') {
+      flipMountHandle.setProjection(projection);
+    }
+    qa('[data-flip-proj]').forEach(function (b) {
+      b.classList.toggle('active', b.getAttribute('data-flip-proj') === projection);
+    });
+    rebuildPreviewMesh();
+  }
+
   function renderFlipnotePane() {
     const pane = q('[data-forge-pane="flipnote"]');
     if (!pane) return;
@@ -1703,12 +1820,7 @@ export function openCreatureForge(ctx) {
 
     qa('[data-flip-proj]').forEach(function (btn) {
       btn.onclick = function () {
-        projection = btn.getAttribute('data-flip-proj');
-        flipBaked.projection = projection;
-        rebuildPreviewMesh();
-        qa('[data-flip-proj]').forEach(function (b) {
-          b.classList.toggle('active', b.getAttribute('data-flip-proj') === projection);
-        });
+        setProjection(btn.getAttribute('data-flip-proj'));
       };
     });
 
@@ -1728,12 +1840,7 @@ export function openCreatureForge(ctx) {
         icon: icon,
         esc: esc,
         onProjectionChange: function (nextProj) {
-          if (FLIP_PROJECTIONS.indexOf(nextProj) >= 0) {
-            projection = nextProj;
-            if (flipDoc) flipDoc.projection = projection;
-            flipBaked.projection = projection;
-            rebuildPreviewMesh();
-          }
+          setProjection(nextProj);
         },
         onChange: function (baked, nextDoc) {
           if (nextDoc) flipDoc = nextDoc;
@@ -2012,12 +2119,16 @@ export function openCreatureForge(ctx) {
       }
       if (mocapInstance && typeof mocapInstance.startCamera === 'function') {
         cameraActive = true;
-        Promise.resolve(mocapInstance.startCamera()).then(function (ok) {
-          if (ok === false) cameraActive = false;
-          renderMocapPane();
+        Promise.resolve(mocapInstance.startCamera()).then(function (res) {
+          if (!res || res === false || res.ok === false || destroyed) {
+            cameraActive = false;
+            liveMocapPose = null;
+          }
+          if (!destroyed) renderMocapPane();
         }).catch(function () {
           cameraActive = false;
-          renderMocapPane();
+          liveMocapPose = null;
+          if (!destroyed) renderMocapPane();
         });
         renderMocapPane();
         return;
@@ -2373,12 +2484,13 @@ export function openCreatureForge(ctx) {
       clay: clayOut,
       flipnote: {
         src: flipBaked.src,
+        size: Number(flipBaked.size || flipBaked.frameWidth || flipBaked.height) || 64,
         width: Number(flipBaked.width) || 256,
         height: Number(flipBaked.height) || 64,
         frames: clamp(Number(flipBaked.frames) || 1, 1, FORGE_LIMITS.maxFlipFrames),
         fps: clamp(Number(flipBaked.fps) || 6, 1, 24),
-        frameWidth: Number(flipBaked.frameWidth) || 64,
-        frameHeight: Number(flipBaked.frameHeight) || 64,
+        frameWidth: Number(flipBaked.frameWidth || flipBaked.size) || 64,
+        frameHeight: Number(flipBaked.frameHeight || flipBaked.size || flipBaked.height) || 64,
         projection: projection,
         expressions: flipBaked.expressions || { neutral: [0, 0] },
       },
@@ -2399,17 +2511,32 @@ export function openCreatureForge(ctx) {
     };
   }
 
+  function utf8ByteLength(str) {
+    if (typeof TextEncoder !== 'undefined') {
+      return new TextEncoder().encode(str).byteLength;
+    }
+    let n = 0;
+    for (let i = 0; i < str.length; i++) {
+      const c = str.charCodeAt(i);
+      n += c < 0x80 ? 1 : c < 0x800 ? 2 : 3;
+    }
+    return n;
+  }
+
   function saveCreature() {
     const assetObj = buildAssetObject();
-    const byteLen = JSON.stringify(assetObj).length;
+    const byteLen = utf8ByteLength(JSON.stringify(assetObj));
     if (byteLen > FORGE_LIMITS.maxCreatureBytes) {
-      // Trim clay encoded blob if total exceeds 384 KiB budget, keeping compact stroke descriptor
-      if (assetObj.creature && assetObj.creature.clay && assetObj.creature.clay.data) {
-        delete assetObj.creature.clay.data;
+      if (opts.toast) {
+        opts.toast(tr('forge.err.tooLarge', 'Creature exceeds 384 KB budget — simplify clay or frames.', '生物体积超出 384 KB 上限，请适当精简泥塑或帧数。'));
       }
+      return false;
     }
     if (typeof opts.onSave === 'function') {
-      opts.onSave(assetObj);
+      const ok = opts.onSave(assetObj);
+      if (ok === false) {
+        return false;
+      }
     }
     cleanup();
     return assetObj;
@@ -2567,6 +2694,8 @@ export function openCreatureForge(ctx) {
   return {
     getAsset: buildAssetObject,
     setTab: setTab,
+    setProjection: setProjection,
+    getProjection: function () { return projection; },
     applySculptStroke: applySculptStroke,
     undo: performUndo,
     redo: performRedo,
@@ -2626,6 +2755,7 @@ export const creatureForgeCss = [
   '.cf-pill.active{background:#1f3b4a;border-color:var(--cyan,#61dff3);color:var(--cyan,#61dff3)}',
   '.cf-drawer{flex:1 1 auto;min-width:0;min-height:0;max-height:none;overflow-y:auto;-webkit-overflow-scrolling:touch;padding-right:2px;padding-bottom:8px}',
   '@media(min-width:900px){.cf-drawer{max-height:390px}}',
+  '@media (max-height:460px) and (orientation:landscape){.cf-header{padding-bottom:4px;margin-bottom:4px}.cf-title-row{margin-bottom:4px}.cf-name-input,.cf-save-btn,.cf-tab{height:38px;min-height:38px}.cf-body{flex-direction:row;align-items:stretch}.cf-stage{flex:0 0 42%;height:auto;margin-bottom:0;margin-right:10px}.cf-drawer{flex:1 1 0;height:auto;max-height:none;overflow-y:auto}}',
   '.cf-sec-label{font-size:10px;letter-spacing:0.9px;font-weight:700;color:#84a0b4;margin:8px 0 6px}',
   '.cf-chip-grid{display:grid;grid-gap:6px;margin-bottom:8px}',
   '.cf-grid-3{grid-template-columns:repeat(3,minmax(0,1fr))}',

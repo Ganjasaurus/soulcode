@@ -12,7 +12,8 @@ import http from 'node:http';
 import { existsSync, readdirSync } from 'node:fs';
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
-import { extname, join, normalize, relative, resolve } from 'node:path';
+import { extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { chromium } from '@playwright/test';
 
@@ -103,11 +104,26 @@ with zipfile.ZipFile(zp, 'r') as zf:
   );
 }
 
-function safeResolveUnder(baseDir, subPath) {
-  const cleaned = decodeURIComponent(subPath).replace(/^\/+/, '');
+export function safeResolveUnder(baseDir, subPath) {
+  let decoded = '';
+  try {
+    decoded = decodeURIComponent(String(subPath || ''));
+  } catch {
+    return null;
+  }
+  if (decoded.includes('\0') || /^[a-zA-Z]:/.test(decoded)) {
+    return null;
+  }
+  const cleaned = decoded.replace(/^[\\/]+/, '');
   const full = resolve(baseDir, normalize(cleaned));
   const rel = relative(baseDir, full);
-  if (rel.startsWith('..') || rel.includes('..\\') || rel.includes('../')) {
+  if (
+    isAbsolute(rel) ||
+    rel === '..' ||
+    rel.startsWith('..' + sep) ||
+    rel.startsWith('../') ||
+    rel.startsWith('..\\')
+  ) {
     return null;
   }
   return full;
@@ -432,15 +448,20 @@ async function main() {
         const zipOut = await wb.call('codec:zip', { entries: [{ name: 'hello.txt', data: 'SoulCode RedNote' }] });
         const unzipOut = await wb.call('codec:unzip', { bytes: zipOut.zipBytes });
 
-        // Simulate 30s background worker reclamation ("system") and foreground recovery
+        // Simulate 30s background worker reclamation ("system") with an active binary codec:unzip (transferable ArrayBuffer) in-flight
         window.__xhsSim.setSimulatedHidden(true, { expireDeadlineImmediately: true });
         window.__xhsSim.reclaimWorker();
         await new Promise((r) => setTimeout(r, 30));
         const modeReclaimed = wb.getMode();
         const activeDuringReclaim = window.__xhsSim.activeWorkerCount;
 
+        // Enqueue an in-flight binary unzip call with transferable ArrayBuffer while reclaimed/hidden
+        const transferBufCopy = new Uint8Array(zipOut.zipBytes);
+        const inflightUnzipPromise = wb.call('codec:unzip', { bytes: transferBufCopy }, [transferBufCopy.buffer]);
+
         window.__xhsSim.setSimulatedHidden(false);
         await new Promise((r) => setTimeout(r, 40));
+        const inflightUnzipOut = await inflightUnzipPromise;
         const ping2 = await wb.call('ping', {});
         const modeRecovered = wb.getMode();
         const activeAfterRecover = window.__xhsSim.activeWorkerCount;
@@ -452,6 +473,7 @@ async function main() {
           codePrefix: enc.code.slice(0, 6),
           decodedName: dec.project.name,
           unzippedLen: unzipOut.files['hello.txt'].length,
+          replayedInflightUnzippedLen: inflightUnzipOut.files['hello.txt'].length,
           modeReclaimed,
           activeDuringReclaim,
           ping2: ping2.pong,
@@ -466,6 +488,7 @@ async function main() {
       assert.equal(workerRes.codePrefix, 'SOUL1:');
       assert.equal(workerRes.decodedName, '晶石奇旅');
       assert.equal(workerRes.unzippedLen, 16);
+      assert.equal(workerRes.replayedInflightUnzippedLen, 16);
       assert.equal(workerRes.modeReclaimed, 'worker-reclaimed');
       assert.equal(workerRes.activeDuringReclaim, 0);
       assert.equal(workerRes.ping2, true);
@@ -487,6 +510,35 @@ async function main() {
       const sdkRes = await page.evaluate(async () => {
         const st = window.__xhsStorage;
         const sdk = window.__xhsSdk;
+        const mt = window.xhs && window.xhs.miniTool;
+        if (mt && typeof mt.writeFile !== 'function') {
+          const vfs = Object.create(null);
+          mt.writeFile = async (opts) => {
+            const p = String((opts && opts.filePath) || '');
+            const d = String((opts && opts.data) || '');
+            vfs[p] = opts && opts.append && vfs[p] ? (vfs[p] + d) : d;
+            return { errMsg: 'writeFile:ok' };
+          };
+          mt.appendFile = async (opts) => {
+            const p = String((opts && opts.filePath) || '');
+            const d = String((opts && opts.data) || '');
+            vfs[p] = (vfs[p] || '') + d;
+            return { errMsg: 'appendFile:ok' };
+          };
+          mt.readFile = async (opts) => {
+            const p = String((opts && opts.filePath) || '');
+            if (!Object.prototype.hasOwnProperty.call(vfs, p)) throw new Error('ENOENT');
+            const full = vfs[p];
+            const off = Math.max(0, Number(opts && opts.offset) || 0);
+            const len = Math.max(1, Number(opts && opts.length) || full.length || 1);
+            const slice = full.slice(off, off + len);
+            return { data: slice, eof: off + slice.length >= full.length, errMsg: 'readFile:ok' };
+          };
+          mt.unlink = async (opts) => {
+            delete vfs[String((opts && opts.filePath) || '')];
+            return { errMsg: 'unlink:ok' };
+          };
+        }
         await st.hydrate();
 
         const missing = await st.getItem('sc.nonexistent');
@@ -882,7 +934,11 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+const isMainModule =
+  process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+if (isMainModule) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

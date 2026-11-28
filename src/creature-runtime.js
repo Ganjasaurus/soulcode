@@ -183,14 +183,24 @@ export function resolveCreatureAnim(obj, expressions, t, flipMeta) {
   const frame = activeRange[0] + step;
   const scaleX = 1 / totalFrames;
   const offsetX = frame * scaleX;
+  const fw = clamp(
+    Math.round(Number(meta.frameWidth || meta.size) || FORGE_LIMITS.defaultFlipSize),
+    1,
+    FORGE_LIMITS.maxFlipSize
+  );
+  const uMin = fw <= 1 ? (frame + 0.5) / totalFrames : (frame + 0.5 / fw) / totalFrames;
+  const uSpan = fw <= 1 ? 0 : (1 - 1 / fw) / totalFrames;
 
   return {
     slot: slot,
     expression: expression,
     frame: frame,
     totalFrames: totalFrames,
+    frameWidth: fw,
     offsetX: offsetX,
     scaleX: scaleX,
+    uMin: uMin,
+    uSpan: uSpan,
   };
 }
 
@@ -471,7 +481,7 @@ function buildFallbackClayMeshData(colorHex) {
   const colors = new Float32Array(totalVerts * 3);
   const uvs = new Float32Array(totalVerts * 2);
   const uvMask = new Float32Array(totalVerts);
-  const indices = new Uint16Array(totalVerts);
+  const indices = totalVerts <= 65535 ? new Uint16Array(totalVerts) : new Uint32Array(totalVerts);
 
   let pOff = 0;
   let uOff = 0;
@@ -577,7 +587,17 @@ function buildSkinnedClayGeometry(creature, boneDefs, fallbackColor) {
   geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skin.skinIndex, 4));
   geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skin.skinWeight, 4));
   if (meshData.indices && meshData.indices.length >= 3) {
-    geo.setIndex(new THREE.BufferAttribute(meshData.indices, 1));
+    let idxArr = meshData.indices;
+    if (vc <= 65535 && !(idxArr instanceof Uint16Array)) {
+      const u16 = new Uint16Array(idxArr.length);
+      for (let i = 0; i < idxArr.length; i++) u16[i] = idxArr[i];
+      idxArr = u16;
+    } else if (vc > 65535 && !(idxArr instanceof Uint32Array)) {
+      const u32 = new Uint32Array(idxArr.length);
+      for (let i = 0; i < idxArr.length; i++) u32[i] = idxArr[i];
+      idxArr = u32;
+    }
+    geo.setIndex(new THREE.BufferAttribute(idxArr, 1));
   }
   if (!normals) geo.computeVertexNormals();
   geo.computeBoundingBox();
@@ -604,8 +624,12 @@ function estimateGeometryBytes(geo) {
 // WebGL1-Safe Flipnote Alpha-Over Shader Composite (Zero per-frame uploads!)
 // ---------------------------------------------------------------------------
 
-function createCreatureMaterial(flipTex, totalFrames, hasFlip, onMaterial) {
-  const uFlipRect = { value: new THREE.Vector4(0, 1 / Math.max(1, totalFrames), hasFlip ? 1 : 0, 1) };
+function createCreatureMaterial(flipTex, totalFrames, hasFlip, onMaterial, frameWidth) {
+  const safeFrames = Math.max(1, totalFrames);
+  const fw = clamp(Math.round(Number(frameWidth) || FORGE_LIMITS.defaultFlipSize), 1, FORGE_LIMITS.maxFlipSize);
+  const initUMin = fw <= 1 ? 0.5 / safeFrames : (0.5 / fw) / safeFrames;
+  const initUSpan = fw <= 1 ? 0 : (1 - 1 / fw) / safeFrames;
+  const uFlipRect = { value: new THREE.Vector4(initUMin, initUSpan, hasFlip ? 1 : 0, 1) };
   const uFlipMap = { value: flipTex || getFallbackTexture() };
 
   const mat = new THREE.MeshStandardMaterial({
@@ -656,7 +680,7 @@ function createCreatureMaterial(flipTex, totalFrames, hasFlip, onMaterial) {
         [
           '#include <color_fragment>',
           'if ( uFlipRect.z > 0.5 && vFlipMask > 0.01 && vFlipUv.x >= 0.0 && vFlipUv.x <= 1.0 && vFlipUv.y >= 0.0 && vFlipUv.y <= 1.0 ) {',
-          '  vec2 scFlipCoord = vec2( uFlipRect.x + vFlipUv.x * uFlipRect.y, vFlipUv.y );',
+          '  vec2 scFlipCoord = vec2( uFlipRect.x + clamp( vFlipUv.x, 0.0, 1.0 ) * uFlipRect.y, clamp( vFlipUv.y, 0.0, 1.0 ) );',
           '  vec4 scFlipCol = texture2D( uFlipMap, scFlipCoord );',
           '  float scFlipA = scFlipCol.a * clamp( vFlipMask, 0.0, 1.0 ) * uFlipRect.w;',
           '  diffuseColor.rgb = mix( diffuseColor.rgb, scFlipCol.rgb, scFlipA );',
@@ -750,58 +774,301 @@ function evaluateFallbackPose(boneDefs, decodedClip, timeSec, slot) {
   return poses;
 }
 
+export function shortestAngleDelta(from, to) {
+  const d = (Number(to) || 0) - (Number(from) || 0);
+  return Math.atan2(Math.sin(d), Math.cos(d));
+}
+
+function normalizeClipFrames(rawFrames, fpsVal) {
+  if (!Array.isArray(rawFrames) || rawFrames.length === 0) return null;
+  const fps = clamp(Math.round(Number(fpsVal) || FORGE_LIMITS.clipFps), 1, 60);
+  const fCount = Math.min(rawFrames.length, FORGE_LIMITS.maxClipFrames);
+  let bCount = 0;
+  if (fCount > 0 && Array.isArray(rawFrames[0])) {
+    bCount = Math.min(rawFrames[0].length, FORGE_LIMITS.maxBones);
+  }
+  if (fCount <= 0 || bCount <= 0) return null;
+  const frames = [];
+  for (let f = 0; f < fCount; f++) {
+    const srcFrame = Array.isArray(rawFrames[f]) ? rawFrames[f] : [];
+    const fr = [];
+    for (let b = 0; b < bCount; b++) {
+      const item = srcFrame[b];
+      if (Array.isArray(item)) {
+        fr.push([
+          Number.isFinite(Number(item[0])) ? Number(item[0]) : 0,
+          Number.isFinite(Number(item[1])) ? Number(item[1]) : 0,
+          Number.isFinite(Number(item[2])) ? Number(item[2]) : 0,
+        ]);
+      } else if (item && typeof item === 'object') {
+        const rot = Array.isArray(item.rot) ? item.rot : null;
+        if (rot) {
+          fr.push([
+            Number.isFinite(Number(rot[0])) ? Number(rot[0]) : 0,
+            Number.isFinite(Number(rot[1])) ? Number(rot[1]) : 0,
+            Number.isFinite(Number(rot[2])) ? Number(rot[2]) : 0,
+          ]);
+        } else {
+          fr.push([
+            Number.isFinite(Number(item.rx !== undefined ? item.rx : item.x)) ? Number(item.rx !== undefined ? item.rx : item.x) : 0,
+            Number.isFinite(Number(item.ry !== undefined ? item.ry : item.y)) ? Number(item.ry !== undefined ? item.ry : item.y) : 0,
+            Number.isFinite(Number(item.rz !== undefined ? item.rz : item.z)) ? Number(item.rz !== undefined ? item.rz : item.z) : 0,
+          ]);
+        }
+      } else {
+        fr.push([0, 0, 0]);
+      }
+    }
+    frames.push(fr);
+  }
+  return { v: 1, fps: fps, boneCount: bCount, frameCount: fCount, frames: frames };
+}
+
 function decodeClipSafe(raw) {
   if (!raw) return null;
   if (typeof raw === 'string' && _engineDeps.decodeClip) {
-    try { return _engineDeps.decodeClip(raw); } catch (e) { return null; }
+    try {
+      const dec = _engineDeps.decodeClip(raw);
+      if (dec && Array.isArray(dec.frames)) {
+        return normalizeClipFrames(dec.frames, dec.fps);
+      }
+    } catch (e) {
+      return null;
+    }
+    return null;
   }
-  if (typeof raw === 'object' && Array.isArray(raw.frames)) return raw;
+  if (Array.isArray(raw)) {
+    return normalizeClipFrames(raw, FORGE_LIMITS.clipFps);
+  }
+  if (typeof raw === 'object' && Array.isArray(raw.frames)) {
+    return normalizeClipFrames(raw.frames, raw.fps);
+  }
   return null;
 }
 
 // ---------------------------------------------------------------------------
-// Deterministic Content Fingerprinting & Main 3D Attachment (`attachCreatureToGroup`)
+// Intrinsic Image Header Parser (PNG / WebP / GIF / JPEG) for Flipnote Caps & Byte Accounting
 // ---------------------------------------------------------------------------
 
-function hashStringSampled(str) {
+function decodeBase64Slice(b64, maxDecodedBytes) {
+  const clean = String(b64 || '').replace(/-/g, '+').replace(/_/g, '/').replace(/\s+/g, '');
+  if (!clean) return new Uint8Array(0);
+  const maxChars = maxDecodedBytes ? Math.min(clean.length, Math.ceil(maxDecodedBytes / 3) * 4) : clean.length;
+  const sub = clean.slice(0, maxChars - (maxChars % 4));
+  const tail = maxChars < clean.length ? '' : clean.slice(sub.length);
+  const padLen = tail ? (4 - (tail.length % 4)) % 4 : 0;
+  const input = sub + tail + '==='.slice(0, padLen);
+  if (!input) return new Uint8Array(0);
+  if (typeof atob === 'function') {
+    try {
+      const bin = atob(input);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    } catch (e) {
+      return new Uint8Array(0);
+    }
+  }
+  if (typeof Buffer !== 'undefined') {
+    const buf = Buffer.from(input, 'base64');
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+  return new Uint8Array(0);
+}
+
+/**
+ * Parses intrinsic image dimensions from PNG IHDR, WebP (VP8/VP8L/VP8X), GIF, or JPEG headers
+ * without allocating pixel buffers. Returns { width, height, format } or null.
+ */
+export function parseImageHeaderDimensions(src) {
+  if (typeof src !== 'string') return null;
+  const s = src.trim();
+  if (!/^data:image\//i.test(s)) return null;
+  const comma = s.indexOf(',');
+  if (comma < 0) return null;
+  const meta = s.slice(0, comma);
+  if (!/;base64/i.test(meta)) return null;
+  // 64 KiB header window covers PNG/WebP/GIF headers and JPEG EXIF before SOF
+  const bytes = decodeBase64Slice(s.slice(comma + 1), 65536);
+  if (!bytes || bytes.length < 10) return null;
+
+  // PNG: 89 50 4E 47 0D 0A 1A 0A + IHDR
+  if (
+    bytes.length >= 24 &&
+    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a &&
+    bytes[12] === 0x49 && bytes[13] === 0x48 && bytes[14] === 0x44 && bytes[15] === 0x52
+  ) {
+    const width = ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
+    const height = ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
+    return { width: width, height: height, format: 'png' };
+  }
+
+  // WebP: RIFF....WEBP + VP8X / VP8L / VP8
+  if (
+    bytes.length >= 30 &&
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) {
+    const c0 = bytes[12];
+    const c1 = bytes[13];
+    const c2 = bytes[14];
+    const c3 = bytes[15];
+    if (c0 === 0x56 && c1 === 0x50 && c2 === 0x38 && c3 === 0x58) {
+      // VP8X
+      const width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+      const height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+      return { width: width, height: height, format: 'webp' };
+    }
+    if (c0 === 0x56 && c1 === 0x50 && c2 === 0x38 && c3 === 0x4c && bytes[20] === 0x2f) {
+      // VP8L
+      const b0 = bytes[21];
+      const b1 = bytes[22];
+      const b2 = bytes[23];
+      const b3 = bytes[24];
+      const width = 1 + (b0 | ((b1 & 0x3f) << 8));
+      const height = 1 + (((b1 & 0xc0) >> 6) | (b2 << 2) | ((b3 & 0x0f) << 10));
+      return { width: width, height: height, format: 'webp' };
+    }
+    if (c0 === 0x56 && c1 === 0x50 && c2 === 0x38 && c3 === 0x20) {
+      // VP8 lossy keyframe
+      if (bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a) {
+        const width = (bytes[26] | (bytes[27] << 8)) & 0x3fff;
+        const height = (bytes[28] | (bytes[29] << 8)) & 0x3fff;
+        return { width: width, height: height, format: 'webp' };
+      }
+    }
+  }
+
+  // GIF87a / GIF89a
+  if (
+    bytes.length >= 10 &&
+    bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38
+  ) {
+    const width = bytes[6] | (bytes[7] << 8);
+    const height = bytes[8] | (bytes[9] << 8);
+    return { width: width, height: height, format: 'gif' };
+  }
+
+  // JPEG SOF0/1/2
+  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let pos = 2;
+    while (pos + 9 < bytes.length) {
+      if (bytes[pos] !== 0xff) break;
+      const marker = bytes[pos + 1];
+      if (marker === 0xd9 || marker === 0xda) break;
+      if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+        const height = (bytes[pos + 5] << 8) | bytes[pos + 6];
+        const width = (bytes[pos + 7] << 8) | bytes[pos + 8];
+        return { width: width, height: height, format: 'jpeg' };
+      }
+      const segLen = (bytes[pos + 2] << 8) | bytes[pos + 3];
+      if (segLen < 2) break;
+      pos += 2 + segLen;
+    }
+  }
+
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Complete Full-Content Fingerprinting & Main 3D Attachment (`attachCreatureToGroup`)
+// ---------------------------------------------------------------------------
+
+function hashFullString(str) {
   const s = typeof str === 'string' ? str : '';
   const len = s.length;
   if (!len) return '0';
-  let h = 2166136261;
-  const step = len > 512 ? Math.max(1, Math.floor(len / 256)) : 1;
-  for (let i = 0; i < len; i += step) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 16777619);
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < len; i++) {
+    const ch = s.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= (ch + (i & 255));
+    h2 = Math.imul(h2, 0x85ebca6b);
   }
-  const mid = len >> 1;
-  const pre = s.slice(0, 12);
-  const cen = s.slice(Math.max(0, mid - 6), Math.min(len, mid + 6));
-  const suf = s.slice(Math.max(0, len - 12));
-  return len + '_' + ((h >>> 0).toString(36)) + '_' + pre + '_' + cen + '_' + suf;
+  h1 ^= h1 >>> 16;
+  h1 = Math.imul(h1, 0x85ebca6b);
+  h1 ^= h1 >>> 13;
+  h2 ^= h2 >>> 16;
+  h2 = Math.imul(h2, 0xc2b2ae35);
+  h2 ^= h2 >>> 13;
+  return len + '_' + ((h1 >>> 0).toString(36)) + '_' + ((h2 >>> 0).toString(36));
+}
+
+function hashFeedInt(state, v) {
+  const n = v | 0;
+  state.h1 ^= n & 0xffff;
+  state.h1 = Math.imul(state.h1, 0x01000193);
+  state.h1 ^= (n >>> 16) & 0xffff;
+  state.h1 = Math.imul(state.h1, 0x01000193);
+  state.h2 ^= n ^ state.idx;
+  state.h2 = Math.imul(state.h2, 0x85ebca6b);
+  state.idx += 1;
+}
+
+function hashFeedStr(state, str) {
+  const s = typeof str === 'string' ? str : '';
+  hashFeedInt(state, s.length);
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charCodeAt(i);
+    state.h1 ^= ch;
+    state.h1 = Math.imul(state.h1, 0x01000193);
+    state.h2 ^= (ch + (state.idx & 255));
+    state.h2 = Math.imul(state.h2, 0x85ebca6b);
+    state.idx += 1;
+  }
+}
+
+function hashAllStrokes(strokes) {
+  if (!Array.isArray(strokes) || !strokes.length) return 'st0';
+  const st = { h1: 0x811c9dc5, h2: 0x9e3779b9, idx: 0 };
+  hashFeedInt(st, strokes.length);
+  for (let i = 0; i < strokes.length; i++) {
+    const s = strokes[i] || {};
+    const p = Array.isArray(s.pos) ? s.pos : [s.x, s.y, s.z];
+    hashFeedStr(st, String(s.tool || s.op || ''));
+    hashFeedInt(st, Math.round((Number(p[0]) || 0) * 1000));
+    hashFeedInt(st, Math.round((Number(p[1]) || 0) * 1000));
+    hashFeedInt(st, Math.round((Number(p[2]) || 0) * 1000));
+    hashFeedInt(st, Math.round((Number(s.radius !== undefined ? s.radius : s.size) || 0) * 1000));
+    hashFeedInt(st, Math.round((Number(s.strength) || 0) * 1000));
+    hashFeedInt(st, s.mirrorX ? 1 : 0);
+    hashFeedInt(st, s.mirrorY ? 1 : 0);
+    hashFeedInt(st, s.mirrorZ ? 1 : 0);
+    hashFeedStr(st, String(s.color || ''));
+    hashFeedStr(st, String(s.stamp || s.shape || ''));
+    hashFeedStr(st, String(s.axis || ''));
+  }
+  return 'st' + strokes.length + '_' + ((st.h1 >>> 0).toString(36)) + '_' + ((st.h2 >>> 0).toString(36));
 }
 
 function checksumBones(boneDefs) {
-  let h = 2166136261;
+  const st = { h1: 0x811c9dc5, h2: 0x9e3779b9, idx: 0 };
+  hashFeedInt(st, boneDefs.length);
   for (let i = 0; i < boneDefs.length; i++) {
-    const b = boneDefs[i];
+    const b = boneDefs[i] || {};
     const p = b.pos || [0, 0, 0];
+    const lp = b.localPos || [0, 0, 0];
     const t = b.tip || [0, 0, 0];
-    const parts = [
-      Math.round((Number(p[0]) || 0) * 1000),
-      Math.round((Number(p[1]) || 0) * 1000),
-      Math.round((Number(p[2]) || 0) * 1000),
-      Math.round((Number(t[0]) || 0) * 1000),
-      Math.round((Number(t[1]) || 0) * 1000),
-      Math.round((Number(t[2]) || 0) * 1000),
-      Math.round((Number(b.radius) || 0) * 1000),
-      b.parent | 0,
-    ];
-    for (let k = 0; k < parts.length; k++) {
-      h ^= parts[k] & 0xffff;
-      h = Math.imul(h, 16777619);
-    }
+    hashFeedStr(st, String(b.id || ''));
+    hashFeedStr(st, String(b.name || ''));
+    hashFeedStr(st, String(b.role || ''));
+    hashFeedStr(st, b.mirrorOf !== undefined && b.mirrorOf !== null ? String(b.mirrorOf) : '');
+    hashFeedInt(st, b.parent | 0);
+    hashFeedInt(st, Math.round((Number(p[0]) || 0) * 1000));
+    hashFeedInt(st, Math.round((Number(p[1]) || 0) * 1000));
+    hashFeedInt(st, Math.round((Number(p[2]) || 0) * 1000));
+    hashFeedInt(st, Math.round((Number(lp[0]) || 0) * 1000));
+    hashFeedInt(st, Math.round((Number(lp[1]) || 0) * 1000));
+    hashFeedInt(st, Math.round((Number(lp[2]) || 0) * 1000));
+    hashFeedInt(st, Math.round((Number(t[0]) || 0) * 1000));
+    hashFeedInt(st, Math.round((Number(t[1]) || 0) * 1000));
+    hashFeedInt(st, Math.round((Number(t[2]) || 0) * 1000));
+    hashFeedInt(st, Math.round((Number(b.radius) || 0) * 1000));
   }
-  return boneDefs.length + '_' + ((h >>> 0).toString(36));
+  return boneDefs.length + '_' + ((st.h1 >>> 0).toString(36)) + '_' + ((st.h2 >>> 0).toString(36));
 }
 
 export function computeCreatureGeoKey(asset, obj, boneDefs) {
@@ -815,30 +1082,28 @@ export function computeCreatureGeoKey(asset, obj, boneDefs) {
   const clay = creature && creature.clay ? creature.clay : null;
   let claySig;
   if (typeof clay === 'string') {
-    claySig = 'str:' + hashStringSampled(clay);
+    claySig = 'str:' + hashFullString(clay);
   } else if (clay && typeof clay === 'object') {
     const rawBlob = typeof clay.data === 'string'
       ? clay.data
       : (typeof clay.encoded === 'string' ? clay.encoded : '');
-    const strokes = Array.isArray(clay.strokes) ? clay.strokes : [];
-    let strokeSig = 'st0';
-    if (strokes.length > 0) {
-      const last = strokes[strokes.length - 1] || {};
-      const lp = Array.isArray(last.pos) ? last.pos : [last.x, last.y, last.z];
-      strokeSig = 'st' + strokes.length + ':' + String(last.tool || '') + ':' +
-        Math.round((Number(lp[0]) || 0) * 100) + ',' +
-        Math.round((Number(lp[1]) || 0) * 100) + ',' +
-        Math.round((Number(lp[2]) || 0) * 100) + ':' +
-        Math.round((Number(last.radius || last.size) || 0) * 100) + ':' +
-        String(last.color || '') + ':' + String(last.stamp || '');
+    let valSig = 'v0';
+    if (clay.values && typeof clay.values.length === 'number' && clay.values.length > 0) {
+      const vst = { h1: 0x811c9dc5, h2: 0x9e3779b9, idx: 0 };
+      hashFeedInt(vst, clay.values.length);
+      for (let i = 0; i < clay.values.length; i++) {
+        hashFeedInt(vst, Math.round((Number(clay.values[i]) || 0) * 1000));
+      }
+      valSig = 'v' + clay.values.length + '_' + ((vst.h1 >>> 0).toString(36)) + '_' + ((vst.h2 >>> 0).toString(36));
     }
     claySig = [
       String(clay.preset || 'custom'),
       String(clay.color || ''),
-      String(clay.gridSize || ''),
-      Array.isArray(clay.palette) ? clay.palette.join(',') : '',
-      rawBlob ? ('d:' + hashStringSampled(rawBlob)) : 'd:0',
-      strokeSig,
+      String(clay.gridSize || clay.size || ''),
+      Array.isArray(clay.palette) ? hashFullString(clay.palette.join(',')) : '',
+      rawBlob ? ('d:' + hashFullString(rawBlob)) : 'd:0',
+      valSig,
+      hashAllStrokes(clay.strokes),
     ].join('|');
   } else {
     claySig = 'col:' + String(o.color || '#ff94b8');
@@ -850,6 +1115,14 @@ export function computeCreatureGeoKey(asset, obj, boneDefs) {
   return 'creature:geo:' + assetKey + ':' + claySig + ':p=' + proj + ':r=' + rigPreset + ':b=' + boneSum;
 }
 
+export function computeCreatureTexKey(asset, flipData) {
+  const assetKey = asset && asset.id ? String(asset.id) : 'anon';
+  const src = flipData && typeof flipData.src === 'string' ? flipData.src : '';
+  const frames = clamp(Math.round(Number(flipData && flipData.frames) || 1), 1, FORGE_LIMITS.maxFlipFrames);
+  const size = clamp(Math.round(Number(flipData && flipData.size) || FORGE_LIMITS.defaultFlipSize), 16, FORGE_LIMITS.maxFlipSize);
+  return 'creature:flip:' + assetKey + ':' + frames + 'x' + size + ':' + hashFullString(src);
+}
+
 export function attachCreatureToGroup(group, obj, asset, opts) {
   const options = opts || {};
   const onMaterial = options.onMaterial || null;
@@ -859,7 +1132,6 @@ export function attachCreatureToGroup(group, obj, asset, opts) {
   const flipData = creature && creature.flipnote && typeof creature.flipnote === 'object' ? creature.flipnote : null;
 
   const boneDefs = normalizeBoneList(rigData.bones, rigData.preset || 'biped', null);
-  const assetKey = asset && asset.id ? String(asset.id) : ('fallback:' + String(o.color || '#ff94b8'));
   const geoKey = computeCreatureGeoKey(asset, o, boneDefs);
 
   // Lease REAL GPU geometry bytes into memoryManager without rebuilding on a cache hit
@@ -890,23 +1162,69 @@ export function attachCreatureToGroup(group, obj, asset, opts) {
     prebuiltGeo.dispose();
   }
 
-  // Flipnote texture lease (zero per-frame uploads!)
+  // Flipnote texture lease: validate intrinsic header dimensions (<= 128*16 x 128) & charge actual RGBA pixel bytes
+  const maxFlipW = FORGE_LIMITS.maxFlipSize * FORGE_LIMITS.maxFlipFrames;
+  const maxFlipH = FORGE_LIMITS.maxFlipSize;
   let texLease = null;
   let flipTex = null;
-  const hasFlip = Boolean(flipData && typeof flipData.src === 'string' && flipData.src.length > 0);
+  let hasFlip = Boolean(flipData && typeof flipData.src === 'string' && flipData.src.length > 0);
   const flipFrames = clamp(Math.round(Number(flipData && flipData.frames) || 1), 1, FORGE_LIMITS.maxFlipFrames);
   const flipSize = clamp(Math.round(Number(flipData && flipData.size) || FORGE_LIMITS.defaultFlipSize), 16, FORGE_LIMITS.maxFlipSize);
+  let actualFrameWidth = flipSize;
+  let parsedDims = null;
 
   if (hasFlip) {
-    const texKey = 'creature:flip:' + assetKey + ':' + hashStringSampled(flipData.src);
-    const texBytes = flipFrames * flipSize * flipSize * 4;
+    parsedDims = parseImageHeaderDimensions(flipData.src);
+    if (
+      parsedDims &&
+      (parsedDims.width <= 0 || parsedDims.height <= 0 || parsedDims.width > maxFlipW || parsedDims.height > maxFlipH)
+    ) {
+      hasFlip = false;
+    }
+  }
+
+  const flipMeta = {
+    frames: flipFrames,
+    fps: (flipData && flipData.fps) || 8,
+    size: flipSize,
+    frameWidth: actualFrameWidth,
+  };
+
+  if (hasFlip) {
+    if (parsedDims && parsedDims.width >= flipFrames) {
+      actualFrameWidth = Math.max(1, Math.round(parsedDims.width / flipFrames));
+      flipMeta.frameWidth = actualFrameWidth;
+    }
+    const texKey = computeCreatureTexKey(asset, flipData);
+    const texAlreadyCached = Boolean(
+      (mm && typeof mm.has === 'function' && mm.has(texKey)) ||
+      (!mm && _localCache.has(texKey))
+    );
+    const actualPixelBytes = parsedDims
+      ? (parsedDims.width * parsedDims.height * 4)
+      : Math.min(maxFlipW * maxFlipH * 4, flipFrames * flipSize * flipSize * 4);
+    const leaseTexBytes = texAlreadyCached ? undefined : actualPixelBytes;
+
     texLease = acquireResource(
       texKey,
-      texBytes,
+      leaseTexBytes,
       function () {
         let tex;
         if (typeof Image !== 'undefined' && typeof THREE.TextureLoader === 'function') {
-          tex = new THREE.TextureLoader().load(flipData.src);
+          tex = new THREE.TextureLoader().load(flipData.src, function (loadedTex) {
+            const img = loadedTex && loadedTex.image;
+            const iw = (img && (img.naturalWidth || img.width)) || 0;
+            const ih = (img && (img.naturalHeight || img.height)) || 0;
+            if (iw > maxFlipW || ih > maxFlipH) {
+              loadedTex.image = { data: new Uint8Array(4), width: 1, height: 1 };
+              loadedTex.needsUpdate = true;
+              if (mat && mat.userData && mat.userData.uFlipRect) {
+                mat.userData.uFlipRect.value.z = 0;
+              }
+            } else if (iw >= flipFrames) {
+              flipMeta.frameWidth = Math.max(1, Math.round(iw / flipFrames));
+            }
+          });
         } else {
           tex = new THREE.DataTexture(new Uint8Array(4), 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
           tex.needsUpdate = true;
@@ -927,7 +1245,7 @@ export function attachCreatureToGroup(group, obj, asset, opts) {
     flipTex = texLease.value;
   }
 
-  const mat = createCreatureMaterial(flipTex, flipFrames, hasFlip, onMaterial);
+  const mat = createCreatureMaterial(flipTex, flipFrames, hasFlip, onMaterial, flipMeta.frameWidth);
   const skinned = new THREE.SkinnedMesh(geo, mat);
   skinned.castShadow = true;
   skinned.receiveShadow = true;
@@ -937,7 +1255,7 @@ export function attachCreatureToGroup(group, obj, asset, opts) {
   skinned.bind(skelPack.skeleton);
   group.add(skinned);
 
-  // Pre-decode recorded clips once at attachment time
+  // Pre-decode & normalize recorded clips ONCE at attachment time and cache on ctrl
   const rawClips = creature && creature.clips && typeof creature.clips === 'object' ? creature.clips : {};
   const decodedClips = {
     idle: decodeClipSafe(rawClips.idle),
@@ -947,7 +1265,6 @@ export function attachCreatureToGroup(group, obj, asset, opts) {
   };
 
   const flipExpressions = (flipData && flipData.expressions) || {};
-  const flipMeta = { frames: flipFrames, fps: (flipData && flipData.fps) || 8 };
 
   let disposed = false;
   const ctrl = {
@@ -955,6 +1272,7 @@ export function attachCreatureToGroup(group, obj, asset, opts) {
     skeleton: skelPack.skeleton,
     bones: skelPack.bones,
     boneDefs: boneDefs,
+    decodedClips: decodedClips,
     uFlipRect: mat.userData.uFlipRect,
     lastAnim: null,
     update: function (dt, t, runtimeObj) {
@@ -965,13 +1283,13 @@ export function attachCreatureToGroup(group, obj, asset, opts) {
       const anim = resolveCreatureAnim(targetObj, flipExpressions, timeSec, flipMeta);
       ctrl.lastAnim = anim;
 
-      // Update Flipnote UV strip offset (zero texture re-upload!)
-      mat.userData.uFlipRect.value.x = anim.offsetX;
-      mat.userData.uFlipRect.value.y = anim.scaleX;
+      // Update Flipnote UV strip between active frame's first and last texel centers (zero bleed!)
+      mat.userData.uFlipRect.value.x = anim.uMin;
+      mat.userData.uFlipRect.value.y = anim.uSpan;
 
-      // Evaluate & smoothly blend bone Euler rotations
+      // Evaluate & smoothly blend bone Euler rotations using cached normalized clips (zero per-frame decode)
       let poses = null;
-      const activeClip = decodedClips[anim.slot] || null;
+      const activeClip = ctrl.decodedClips[anim.slot] || null;
       if (_engineDeps.evaluateRigPose) {
         try {
           poses = _engineDeps.evaluateRigPose(boneDefs, activeClip, timeSec, anim.slot);
@@ -1007,9 +1325,9 @@ export function attachCreatureToGroup(group, obj, asset, opts) {
             oz = Number(pose.posOffset[2]) || 0;
           }
         }
-        bone.rotation.x += (tx - bone.rotation.x) * blend;
-        bone.rotation.y += (ty - bone.rotation.y) * blend;
-        bone.rotation.z += (tz - bone.rotation.z) * blend;
+        bone.rotation.x += shortestAngleDelta(bone.rotation.x, tx) * blend;
+        bone.rotation.y += shortestAngleDelta(bone.rotation.y, ty) * blend;
+        bone.rotation.z += shortestAngleDelta(bone.rotation.z, tz) * blend;
         const rp = bone.userData.restPos;
         if (rp) {
           bone.position.x += (rp[0] + ox - bone.position.x) * blend;

@@ -48,3 +48,45 @@ test('scene rules run through the Logic VM: start, collect, say, give, goto',()=
 test('per-object rules and variables',()=>{const p=blank([hero(0,0),object('npc',.4,0,{logic:[{when:{type:'touch',args:{}},if:[],do:[{type:'add',args:{var:'hugs',value:1}},{type:'score',args:{value:2}}]}]})]);p.vars=[{name:'hugs',value:0}];const v=validateProject(p);const ev=events();const s=new Simulation(v,0,ev);steps(s,3);assert.equal(s.vars.hugs,1);assert.equal(s.score,2);assert.equal(ev.count('var'),1);});
 test('runtime spawn cap holds',()=>{const p=blank([hero(0,0)]);const s=new Simulation(p);let made=0;for(let i=0;i<200;i++)if(s.spawn('coin',0,0))made++;assert.equal(made,64);});
 test('anim states and v1 fields stay readable by the renderer',()=>{const p=blank([hero(0,0)],{side:true});const s=new Simulation(p);steps(s,2);assert.equal(s.player.animState,'idle');steps(s,5,{right:true});assert.equal(s.player.animState,'run');s.update(1/60,{action:true});s.update(1/60,{});assert.equal(s.player.animState,'jump');});
+// ---------- Step 4d P1/P2 regressions ----------
+test('water ramp/stair blocks never become solid floor, wall or ceiling',()=>{
+ const p=blank([hero(-1.5,.5)]);
+ paintCell(p.scenes[0].map,{x:0,z:0,y:0},{tool:'block',shape:'ramp',tile:'water',rot:1});
+ paintCell(p.scenes[0].map,{x:1,z:0,y:0},{tool:'block',shape:'stairs',tile:'water',rot:1});
+ const idx=new TerrainIndex(p.scenes[0]);
+ assert.equal(idx.blocked(.5,.5,0,1.1,.28),false);
+ assert.equal(idx.floor(.5,.5,.5,.28),0,'does not stand on water ramp');
+ assert.equal(idx.ceiling(.5,.5,.5,1.5,.28),Infinity,'water ramp is not a ceiling');
+ const s=new Simulation(p);steps(s,40,{right:true});assert.ok(s.player.x>.3,'walks through water ramp');assert.equal(s.player.y,0);
+});
+test('terminal guard fires only one end state and flushes terminal VM rules once; boss blocks projectile auto-win',()=>{
+ const p=blank([hero(0,0)]);p.scenes[0].logic=[{when:{type:'win',args:{}},if:[],do:[{type:'say',args:{text:'gg'}}]}];
+ const ev=events();const s=new Simulation(validateProject(p),0,ev);
+ s.win();s.lose();assert.equal(s.won,true);assert.equal(s.lost,false);
+ s.flushEndVm();steps(s,5);assert.equal(ev.list.filter(e=>e.type==='message').length,1,'win rule ran exactly once');
+ // Boss alive blocks projectile auto-win
+ const bp=blank([object('ship',0,3),object('slime',0,1,{behaviors:[{type:'hazard',enabled:true}]}),object('boss',4,-2,{behaviors:[{type:'boss',enabled:true},{type:'health',enabled:true,hp:10}]})],{target:1});
+ bp.genre='shooter';const bs=new Simulation(bp);steps(bs,40,{action:true});
+ assert.equal(bs.objects[1].removed,true);assert.equal(bs.won,false,'cannot auto-win while boss is alive');
+});
+test('explicit scoreMode scene, deterministic unique spawn IDs, switch excluded from door hide, breakable HP, merge spawn cap, zero jumpBuffer',()=>{
+ // Explicit scoreMode === 'scene' with 0 collectibles
+ const p=blank([hero(0,0),object('portal',3,0)],{target:4});p.rules.scoreMode='scene';
+ const s=new Simulation(p);assert.equal(s.goalMode,'scene');assert.equal(s.sceneGoal,4);
+ // Deterministic spawn-N skips existing spawn-1 without Math.random
+ const p2=blank([hero(0,0),object('coin',2,0,{id:'spawn-1'})]);
+ const realRnd=Math.random;Math.random=()=>{throw new Error('Math.random called');};
+ try{const s2=new Simulation(p2);const sp=s2.spawn('coin',1,0);assert.equal(sp.id,'spawn-2');}finally{Math.random=realRnd;}
+ // Switch not hidden by group door toggle
+ const p3=blank([hero(0,0),object('lever',0,0,{group:'gate',behaviors:[{type:'switch',enabled:true,group:'gate'}]}),object('door',4,0,{group:'gate',behaviors:[{type:'door',enabled:true,color:'gold'}]})]);
+ const s3=new Simulation(p3);s3.toggleGroup('gate');assert.equal(s3.objects[2].open,true);s3.toggleGroup('gate');assert.equal(s3.objects[2].open,false);assert.equal(s3.objects[1].removed,undefined,'lever stays visible');
+ // Breakable initializes HP from breakable behavior
+ const p4=blank([hero(0,0,[{type:'melee',enabled:true}]),object('barrel',.9,0,{behaviors:[{type:'solid',enabled:true},{type:'breakable',enabled:true,hp:3}]})]);
+ const s4=new Simulation(p4);assert.equal(s4.objects[1].hp,3);s4.player.angle=Math.PI/2;s4.update(1/60,{attack:true});assert.equal(s4.objects[1].hp,2);assert.equal(s4.objects[1].removed,undefined);
+ // Merge checks spawn cap before consuming inputs
+ const p5=blank([hero(-4,0),object('fruit',0,0,{behaviors:[{type:'merge',enabled:true,tier:9,nextKind:'house'}]}),object('fruit',.2,0,{behaviors:[{type:'merge',enabled:true,tier:9,nextKind:'house'}]})]);
+ const s5=new Simulation(p5);s5.spawned=64;s5.mergePass();assert.equal(s5.objects[1].removed,undefined);assert.equal(s5.objects[2].removed,undefined);
+ // Grounded jump works with jumpBuffer === 0
+ const p6=blank([hero(0,0)]);p6.world={backdropAssetId:'',jumpBuffer:0};
+ const ev6=events();const s6=new Simulation(p6,0,ev6);steps(s6,2);s6.update(1/60,{action:true});assert.equal(ev6.count('jump'),1);
+});

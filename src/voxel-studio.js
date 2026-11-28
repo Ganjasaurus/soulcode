@@ -65,13 +65,14 @@ export function decodeVoxelCells(b64, size = GRID_S) {
 }
 
 export function normalizeVoxel(raw) {
-  const s = clamp(Math.round(Number(raw?.s || raw?.size) || GRID_S), 4, 16);
-  const rawPal = Array.isArray(raw?.pal || raw?.palette) ? (raw.pal || raw.palette) : DEFAULT_VOXEL_PALETTE;
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const s = clamp(Math.round(Number(src.s || src.size) || GRID_S), 4, 16);
+  const rawPal = Array.isArray(src.pal || src.palette) ? (src.pal || src.palette) : DEFAULT_VOXEL_PALETTE;
   const pal = rawPal
     .slice(0, LIMITS.voxelPaletteMax)
     .map((c) => (/^#[0-9a-f]{6}$/i.test(String(c || '')) ? String(c).toLowerCase() : '#41d9f2'));
   while (pal.length < 1) pal.push('#41d9f2');
-  const cells = decodeVoxelCells(raw?.cells || '', s);
+  const cells = decodeVoxelCells(src.cells || '', s);
   for (let i = 0; i < cells.length; i++) {
     if (cells[i] > pal.length) cells[i] = pal.length;
   }
@@ -597,7 +598,7 @@ export function openVoxelStudio(ctx = {}) {
         <button type="button" id="vox-clear">${icon('trash')} ${esc(tr('create.voxel.clear', 'Clear', '清空'))}</button>
       </div>
       <label class="field-label" for="vox-name">${esc(tr('create.voxel.nameLabel', 'Toy name', '模型名称'))}</label>
-      <input id="vox-name" class="text-input" value="${esc(asset?.name || tr('create.voxel.defaultName', 'My Voxel Toy', '我的积木模型'))}" maxlength="60">
+      <input id="vox-name" class="text-input" value="${esc((asset && asset.name) || tr('create.voxel.defaultName', 'My Voxel Toy', '我的积木模型'))}" maxlength="60">
       <div class="modal-actions">
         <button type="button" id="vox-export-json" class="button">${icon('download')}JSON</button>
         <button type="button" id="vox-save" class="button primary">${icon('check')}${esc(tr('create.voxel.save', 'Save 3D Toy', '保存 3D 模型'))}</button>
@@ -861,15 +862,18 @@ export function openVoxelStudio(ctx = {}) {
     }
     const voxel = packVoxelModel(cells, palette, s);
     const entry = {
-      id: asset?.id || uid(),
+      id: (asset && asset.id) || uid(),
       name: (q('#vox-name').value || '').trim().slice(0, 60) || tr('create.voxel.defaultName', 'My Voxel Toy', '我的积木模型'),
       kind: 'voxel',
       voxel,
       thumb: renderThumbDataUrl(),
     };
     if (typeof onSave === 'function') {
-      onSave(entry);
-    } else if (project && typeof change === 'function') {
+      const ok = onSave(entry);
+      if (ok === false) return;
+      return;
+    }
+    if (project && typeof change === 'function') {
       change(() => {
         project.assets = Array.isArray(project.assets) ? project.assets : [];
         const idx = project.assets.findIndex((a) => a.id === entry.id);
@@ -892,6 +896,14 @@ export function openVoxelStudio(ctx = {}) {
   return {
     destroy() {
       activePointers.clear();
+      dragOrbit = null;
+      if (canvas) {
+        canvas.onpointerdown = null;
+        canvas.onpointermove = null;
+        canvas.onpointerup = null;
+        canvas.onpointercancel = null;
+        canvas.onwheel = null;
+      }
     },
   };
 }

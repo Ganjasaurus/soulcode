@@ -1,5 +1,6 @@
 // Project storage facade. NEVER hangs: every backend call has a deadline and falls through
 // platform (xhs) -> IndexedDB -> localStorage -> memory. Templates / Import never depend on it.
+// Inside XHS >= 9.46, browser localStorage fallback is strictly forbidden and native errors propagate visibly.
 import {XHS_STORAGE_KEYS, getPlatform} from './contracts.js';
 import {exportFile} from './export-file.js';
 
@@ -33,9 +34,31 @@ function platformStore() {
   } catch (e) { return null; }
 }
 
+function isLockedXhsContainer() {
+  const p = platformStore();
+  if (p) {
+    if (typeof p.allowsBrowserFallback === 'function') return !p.allowsBrowserFallback();
+    if (typeof p.mode === 'function') {
+      const pm = p.mode();
+      if (pm === 'local') return false;
+      if (pm === 'xhs') return true;
+    }
+    return true;
+  }
+  try {
+    const sdk = getPlatform().sdk;
+    if (sdk && typeof sdk.isXhsEnv === 'function' && sdk.isXhsEnv()) {
+      const cv = typeof sdk.getSyncClientVersion === 'function' ? sdk.getSyncClientVersion() : null;
+      if (cv !== null && cv > 0 && cv < 9460) return false;
+      return true;
+    }
+  } catch (e) {}
+  return false;
+}
+
 function openDb() {
   if (dbPromise) return dbPromise;
-  dbPromise = new Promise((resolve, reject) => {
+  const raw = new Promise((resolve, reject) => {
     let r;
     try {
       if (typeof indexedDB === 'undefined' || !indexedDB) { reject(new Error('indexedDB unavailable')); return; }
@@ -46,8 +69,10 @@ function openDb() {
     r.onerror = () => reject(r.error || new Error('indexedDB error'));
     r.onblocked = () => reject(new Error('indexedDB blocked'));
   });
-  dbPromise.catch(() => { dbPromise = null; });
-  return deadline(dbPromise, OPEN_MS, 'indexedDB open');
+  const p = deadline(raw, OPEN_MS, 'indexedDB open');
+  dbPromise = p;
+  p.catch(() => { if (dbPromise === p) dbPromise = null; });
+  return p;
 }
 
 function idbRequest(kind, arg) {
@@ -74,11 +99,44 @@ function lsIndex() {
   try { const v = JSON.parse(raw); return Array.isArray(v) ? v : []; } catch (e) { return []; }
 }
 
+function parseIndexList(raw) {
+  let cur = raw;
+  let depth = 0;
+  while (typeof cur === 'string' && cur.length > 0 && depth < 4) {
+    try { cur = JSON.parse(cur); } catch (e) { break; }
+    depth++;
+  }
+  return Array.isArray(cur) ? cur : [];
+}
+
 async function resolveMode() {
-  if (mode) return mode;
-  if (platformStore()) { mode = 'xhs'; return mode; }
+  const p = platformStore();
+  if (p) {
+    if (typeof p.hydrate === 'function') {
+      try { await deadline(Promise.resolve(p.hydrate()), OP_MS, 'xhs hydrate'); } catch (e) {}
+    }
+    if (typeof p.mode === 'function' && p.mode() === 'local') {
+      mode = 'local';
+      return mode;
+    }
+    mode = 'xhs';
+    return mode;
+  }
+  if (isLockedXhsContainer()) {
+    mode = 'xhs';
+    return mode;
+  }
+  if (mode && mode !== 'xhs') return mode;
   try { await openDb(); mode = 'idb'; } catch (e) { mode = lsWrite('sc.probe', '1') ? 'local' : 'memory'; }
   return mode;
+}
+
+export async function hydrate() {
+  const p = platformStore();
+  if (p && typeof p.hydrate === 'function') {
+    await deadline(Promise.resolve(p.hydrate()), OP_MS, 'xhs hydrate');
+  }
+  return await resolveMode();
 }
 
 export function backend() { return mode || 'memory'; }
@@ -87,11 +145,15 @@ export function persistent() { return backend() !== 'memory'; }
 export function lastId() {
   const p = platformStore();
   const cached = p && typeof p.getCached === 'function' ? p.getCached(XHS_STORAGE_KEYS.LAST_ID) : '';
-  return cached || lsRead(LEGACY_LAST) || lsRead(XHS_STORAGE_KEYS.LAST_ID) || '';
+  if (cached) return cached;
+  if (isLockedXhsContainer()) return '';
+  return lsRead(LEGACY_LAST) || lsRead(XHS_STORAGE_KEYS.LAST_ID) || '';
 }
 
 function rememberLast(id) {
-  lsWrite(LEGACY_LAST, id);
+  if (!isLockedXhsContainer()) {
+    lsWrite(LEGACY_LAST, id);
+  }
   const p = platformStore();
   try {
     if (p && typeof p.setItemCachedSync === 'function') p.setItemCachedSync(XHS_STORAGE_KEYS.LAST_ID, id);
@@ -102,22 +164,29 @@ function rememberLast(id) {
 function summary(p) { return {id: p.id, name: p.name, updated: p.updated}; }
 
 async function xhsIndex(p) {
+  if (!p) return [];
   try {
     const raw = await deadline(Promise.resolve(p.getItem(XHS_STORAGE_KEYS.INDEX)), OP_MS, 'xhs index');
-    if (!raw) return [];
-    const v = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    return Array.isArray(v) ? v : [];
+    return parseIndexList(raw);
   } catch (e) { return []; }
 }
 
 async function writeThrough(m, project) {
   if (m === 'xhs') {
     const p = platformStore();
-    if (typeof p.saveLargeProject === 'function') await deadline(Promise.resolve(p.saveLargeProject(project.id, project)), OP_MS, 'xhs save');
-    else await deadline(Promise.resolve(p.setItem(XHS_STORAGE_KEYS.PROJ_PREFIX + project.id, JSON.stringify(project))), OP_MS, 'xhs save');
-    const idx = (await xhsIndex(p)).filter(x => x.id !== project.id);
-    idx.push(summary(project));
-    await deadline(Promise.resolve(p.setItem(XHS_STORAGE_KEYS.INDEX, JSON.stringify(idx))), OP_MS, 'xhs index save');
+    if (!p) throw new Error('Saving is not available on this device');
+    if (typeof p.saveLargeProject === 'function') {
+      // saveLargeProject owns the native project index (Array format) and requires both project & index writes to succeed
+      const ok = await deadline(Promise.resolve(p.saveLargeProject(project.id, project)), OP_MS, 'xhs save');
+      if (ok === false) throw new Error('Saving is not available on this device');
+      return;
+    }
+    const okProj = await deadline(Promise.resolve(p.setItem(XHS_STORAGE_KEYS.PROJ_PREFIX + project.id, project)), OP_MS, 'xhs save');
+    if (okProj === false) throw new Error('Saving is not available on this device');
+    const idx = (await xhsIndex(p)).filter(x => x && x.id !== project.id);
+    idx.unshift(summary(project));
+    const okIdx = await deadline(Promise.resolve(p.setItem(XHS_STORAGE_KEYS.INDEX, idx)), OP_MS, 'xhs index save');
+    if (okIdx === false) throw new Error('Saving is not available on this device');
     return;
   }
   if (m === 'idb') { await idbRequest('put', project); return; }
@@ -125,7 +194,7 @@ async function writeThrough(m, project) {
     if (!lsWrite(LS_PREFIX + project.id, JSON.stringify(project))) throw new Error('localStorage full');
     const idx = lsIndex().filter(x => x.id !== project.id);
     idx.push(summary(project));
-    lsWrite(LS_INDEX, JSON.stringify(idx));
+    if (!lsWrite(LS_INDEX, JSON.stringify(idx))) throw new Error('localStorage full');
     return;
   }
   throw new Error('memory');
@@ -133,15 +202,23 @@ async function writeThrough(m, project) {
 
 export async function saveProject(project) {
   memory.set(project.id, project);
-  rememberLast(project.id);
   let m = await resolveMode();
   try {
     await writeThrough(m, project);
+    rememberLast(project.id);
   } catch (e) {
-    // Degrade one step at a time so a blocked/full backend never loses the session's work.
-    if (m === 'xhs' || m === 'idb') {
+    // Strictly never fall back to localStorage inside XHS >= 9.46; propagate failure visibly
+    if (m === 'xhs' || isLockedXhsContainer()) {
+      throw new Error('Saving is not available on this device');
+    }
+    // On Web Studio or confirmed < 9.46 client, degrade idb -> local -> memory
+    if (m === 'idb') {
       mode = 'local';
-      try { await writeThrough('local', project); return; } catch (e2) { /* fall to memory */ }
+      try {
+        await writeThrough('local', project);
+        rememberLast(project.id);
+        return;
+      } catch (e2) { /* fall to memory */ }
     }
     mode = 'memory';
     throw new Error('Saving is not available on this device');
@@ -154,8 +231,19 @@ export async function allProjects() {
   try {
     if (m === 'idb') list = await idbRequest('getAll');
     else if (m === 'xhs') {
-      const p = platformStore(), idx = await xhsIndex(p);
-      for (const s of idx) { const full = await loadProject(s.id); if (full) list.push(full); }
+      const p = platformStore();
+      if (p && typeof p.allProjects === 'function') {
+        const res = await deadline(Promise.resolve(p.allProjects()), OP_MS, 'xhs allProjects');
+        if (Array.isArray(res)) list = res;
+      } else if (p) {
+        const idx = await xhsIndex(p);
+        for (let i = 0; i < idx.length; i++) {
+          const s = idx[i];
+          if (!s || !s.id) continue;
+          const full = await loadProject(s.id);
+          if (full) list.push(full);
+        }
+      }
     } else if (m === 'local') {
       for (const s of lsIndex()) { const raw = lsRead(LS_PREFIX + s.id); if (raw) { try { list.push(JSON.parse(raw)); } catch (e) { /* skip */ } } }
     }
@@ -171,8 +259,13 @@ export async function loadProject(id) {
     if (m === 'idb') { const p = await idbRequest('get', id); if (p) return p; }
     else if (m === 'xhs') {
       const s = platformStore();
-      if (typeof s.loadLargeProject === 'function') { const p = await deadline(Promise.resolve(s.loadLargeProject(id)), OP_MS, 'xhs load'); if (p) return typeof p === 'string' ? JSON.parse(p) : p; }
-      else { const raw = await deadline(Promise.resolve(s.getItem(XHS_STORAGE_KEYS.PROJ_PREFIX + id)), OP_MS, 'xhs load'); if (raw) return JSON.parse(raw); }
+      if (s && typeof s.loadLargeProject === 'function') {
+        const p = await deadline(Promise.resolve(s.loadLargeProject(id)), OP_MS, 'xhs load');
+        if (p) return typeof p === 'string' ? JSON.parse(p) : p;
+      } else if (s) {
+        const raw = await deadline(Promise.resolve(s.getItem(XHS_STORAGE_KEYS.PROJ_PREFIX + id)), OP_MS, 'xhs load');
+        if (raw) return typeof raw === 'string' ? JSON.parse(raw) : raw;
+      }
     } else if (m === 'local') {
       const raw = lsRead(LS_PREFIX + id); if (raw) return JSON.parse(raw);
     }
@@ -187,10 +280,16 @@ export async function deleteProject(id) {
     if (m === 'idb') await idbRequest('delete', id);
     else if (m === 'xhs') {
       const s = platformStore();
-      if (typeof s.deleteLargeProject === 'function') await deadline(Promise.resolve(s.deleteLargeProject(id)), OP_MS, 'xhs delete');
-      else if (typeof s.removeItem === 'function') await deadline(Promise.resolve(s.removeItem(XHS_STORAGE_KEYS.PROJ_PREFIX + id)), OP_MS, 'xhs delete');
-      const idx = (await xhsIndex(s)).filter(x => x.id !== id);
-      await deadline(Promise.resolve(s.setItem(XHS_STORAGE_KEYS.INDEX, JSON.stringify(idx))), OP_MS, 'xhs index save');
+      if (!s) return;
+      if (typeof s.deleteLargeProject === 'function') {
+        await deadline(Promise.resolve(s.deleteLargeProject(id)), OP_MS, 'xhs delete');
+      } else {
+        if (typeof s.removeItem === 'function') {
+          await deadline(Promise.resolve(s.removeItem(XHS_STORAGE_KEYS.PROJ_PREFIX + id)), OP_MS, 'xhs delete');
+        }
+        const idx = (await xhsIndex(s)).filter(x => x && x.id !== id);
+        await deadline(Promise.resolve(s.setItem(XHS_STORAGE_KEYS.INDEX, idx)), OP_MS, 'xhs index save');
+      }
     } else if (m === 'local') {
       try { localStorage.removeItem(LS_PREFIX + id); } catch (e) { /* ignore */ }
       lsWrite(LS_INDEX, JSON.stringify(lsIndex().filter(x => x.id !== id)));

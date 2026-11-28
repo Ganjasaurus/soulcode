@@ -87,16 +87,18 @@ export function createMemoryManager(opts) {
 
   const cache = new Map();
   const pools = Object.create(null);
+  const pooledBuffers = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
   const listeners = [];
   let usedBytes = 0;
   let pooledBytes = 0;
   let tick = 0;
 
   function getStats() {
+    const totalBytes = usedBytes + pooledBytes;
     return {
       usedBytes: usedBytes,
       budgetBytes: budgetBytes,
-      ratio: budgetBytes > 0 ? usedBytes / budgetBytes : 0,
+      ratio: budgetBytes > 0 ? totalBytes / budgetBytes : 0,
       tier: tier,
       entries: cache.size,
       pooledBytes: pooledBytes,
@@ -137,7 +139,9 @@ export function createMemoryManager(opts) {
       const list = pools[kinds[i]];
       if (list) {
         for (let j = 0; j < list.length; j++) {
-          cleared += list[j].byteLength;
+          const buf = list[j];
+          cleared += buf.byteLength;
+          if (pooledBuffers && buf && buf.buffer) pooledBuffers.delete(buf.buffer);
         }
         list.length = 0;
       }
@@ -153,7 +157,11 @@ export function createMemoryManager(opts) {
     let evictedCount = 0;
     let evictedBytes = 0;
 
-    if (usedBytes > targetBytes) {
+    if (usedBytes + pooledBytes > targetBytes && pooledBytes > 0) {
+      clearPools();
+    }
+
+    if (usedBytes + pooledBytes > targetBytes) {
       const candidates = [];
       cache.forEach(function collect(entry) {
         if (entry.refs <= 0) candidates.push(entry);
@@ -161,16 +169,12 @@ export function createMemoryManager(opts) {
       candidates.sort(function byLru(a, b) {
         return a.lastUsed - b.lastUsed;
       });
-      for (let i = 0; i < candidates.length && usedBytes > targetBytes; i++) {
+      for (let i = 0; i < candidates.length && usedBytes + pooledBytes > targetBytes; i++) {
         const entry = candidates[i];
         evictedCount++;
         evictedBytes += entry.bytes;
         disposeEntry(entry);
       }
-    }
-
-    if (usedBytes + pooledBytes > targetBytes) {
-      clearPools();
     }
 
     return {
@@ -181,7 +185,7 @@ export function createMemoryManager(opts) {
   }
 
   function isTempKey(k) {
-    return k.indexOf('temp:') === 0 || k.indexOf('-temp:') >= 0;
+    return k.indexOf('temp:') === 0;
   }
 
   function purgeTemp() {
@@ -221,10 +225,10 @@ export function createMemoryManager(opts) {
         if (delta !== 0) {
           existing.bytes = size;
           usedBytes = Math.max(0, usedBytes + delta);
-          if (usedBytes > budgetBytes) {
+          if (usedBytes + pooledBytes > budgetBytes) {
             evictToBudget(PRESSURE_RATIO);
           }
-          if (budgetBytes > 0 && usedBytes / budgetBytes >= PRESSURE_RATIO) {
+          if (budgetBytes > 0 && (usedBytes + pooledBytes) / budgetBytes >= PRESSURE_RATIO) {
             notifyPressure('acquire');
           }
         }
@@ -232,7 +236,7 @@ export function createMemoryManager(opts) {
       return existing.value;
     }
 
-    if (usedBytes + size > budgetBytes) {
+    if (usedBytes + pooledBytes + size > budgetBytes) {
       const desiredRatio = budgetBytes > 0 ? Math.max(0, Math.min(PRESSURE_RATIO, (budgetBytes - size) / budgetBytes)) : 0;
       evictToBudget(desiredRatio);
     }
@@ -250,7 +254,7 @@ export function createMemoryManager(opts) {
     });
     usedBytes += size;
 
-    if (budgetBytes > 0 && usedBytes / budgetBytes >= PRESSURE_RATIO) {
+    if (budgetBytes > 0 && (usedBytes + pooledBytes) / budgetBytes >= PRESSURE_RATIO) {
       notifyPressure('acquire');
     }
     return value;
@@ -269,7 +273,7 @@ export function createMemoryManager(opts) {
     if (!entry) return false;
     entry.refs = Math.max(0, entry.refs - 1);
     entry.lastUsed = ++tick;
-    if (entry.refs === 0 && usedBytes > budgetBytes) {
+    if (entry.refs === 0 && usedBytes + pooledBytes > budgetBytes) {
       evictToBudget(PRESSURE_RATIO);
     }
     return true;
@@ -285,6 +289,7 @@ export function createMemoryManager(opts) {
         if (list[i].length === length) {
           const buf = list.splice(i, 1)[0];
           pooledBytes = Math.max(0, pooledBytes - buf.byteLength);
+          if (pooledBuffers && buf.buffer) pooledBuffers.delete(buf.buffer);
           buf.fill(0);
           return buf;
         }
@@ -300,10 +305,13 @@ export function createMemoryManager(opts) {
     // Only pool whole backing buffers (never subarrays that pin huge buffers).
     if (buf.byteOffset !== 0 || buf.byteLength !== buf.buffer.byteLength) return false;
     if (buf.byteLength <= 0 || buf.byteLength > MAX_SINGLE_POOL_BYTES) return false;
+    if (pooledBuffers && pooledBuffers.has(buf.buffer)) return false;
     if (pooledBytes + buf.byteLength > maxPoolBytes) return false;
+    if (usedBytes + pooledBytes + buf.byteLength > budgetBytes) return false;
     if (!pools[nk]) pools[nk] = [];
     if (pools[nk].length >= MAX_POOLED_PER_KIND) return false;
     pools[nk].push(buf);
+    if (pooledBuffers) pooledBuffers.add(buf.buffer);
     pooledBytes += buf.byteLength;
     return true;
   }
@@ -353,7 +361,15 @@ export function createMemoryManager(opts) {
       window.removeEventListener('soulcode:memory-trim', onMemoryTrim);
       boundWin = false;
     }
-    evictToBudget(0);
+    const allEntries = [];
+    cache.forEach(function snapAll(entry) {
+      allEntries.push(entry);
+    });
+    for (let i = 0; i < allEntries.length; i++) {
+      allEntries[i].refs = 0;
+      disposeEntry(allEntries[i]);
+    }
+    usedBytes = 0;
     clearPools();
     listeners.length = 0;
   }

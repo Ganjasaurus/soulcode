@@ -139,7 +139,7 @@ export function mergeInputChannels(channels) {
     turnLeft: Boolean(k.turnLeft || t.turnLeft || p.turnLeft),
     turnRight: Boolean(k.turnRight || t.turnRight || p.turnRight),
     action: Boolean(k.action || t.action || p.action),
-    jump: Boolean(k.jump || t.jump || p.jump || k.action || t.action || p.action),
+    jump: Boolean(k.jump || t.jump || p.jump || k.action || t.action),
     attack: Boolean(k.attack || t.attack || p.attack),
     dash: Boolean(k.dash || t.dash || p.dash),
     parry: Boolean(k.parry || t.parry || p.parry),
@@ -171,6 +171,62 @@ export function mergeInputChannels(channels) {
   return out;
 }
 
+export function readGamepads() {
+  try {
+    if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return [];
+    const raw = navigator.getGamepads();
+    return raw ? Array.from(raw) : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+const PAD_BUTTON_MAP = [
+  ['a', 0],
+  ['b', 1],
+  ['x', 2],
+  ['y', 3],
+  ['lb', 4],
+  ['rb', 5],
+  ['lt', 6],
+  ['rt', 7],
+  ['menu', 9],
+];
+
+export function createPadSuppressState() {
+  return { a: false, b: false, x: false, y: false, lb: false, rb: false, lt: false, rt: false, menu: false };
+}
+
+export function captureHeldPadButtons(gp) {
+  const held = createPadSuppressState();
+  if (!gp || gp.connected === false) return held;
+  for (let i = 0; i < PAD_BUTTON_MAP.length; i++) {
+    held[PAD_BUTTON_MAP[i][0]] = btnPressed(gp, PAD_BUTTON_MAP[i][1]);
+  }
+  return held;
+}
+
+function applyPadChannelButtons(padChannel, raw, suppress, rx) {
+  const sup = suppress || null;
+  const effA = Boolean(raw.a && !(sup && sup.a));
+  const effB = Boolean(raw.b && !(sup && sup.b));
+  const effX = Boolean(raw.x && !(sup && sup.x));
+  const effY = Boolean(raw.y && !(sup && sup.y));
+  const effLB = Boolean(raw.lb && !(sup && sup.lb));
+  const effRB = Boolean(raw.rb && !(sup && sup.rb));
+  const effLT = Boolean(raw.lt && !(sup && sup.lt));
+  const effRT = Boolean(raw.rt && !(sup && sup.rt));
+
+  padChannel.turnLeft = (rx || 0) < 0 || effLB;
+  padChannel.turnRight = (rx || 0) > 0 || effRB;
+  padChannel.action = effA || effRT;
+  padChannel.jump = effA;
+  padChannel.attack = effX || effRT;
+  padChannel.dash = effB || effRB;
+  padChannel.parry = effLT || effLB;
+  padChannel.interact = effY || effX;
+}
+
 function btnPressed(gp, idx) {
   const b = gp && gp.buttons && gp.buttons[idx];
   if (!b) return false;
@@ -187,14 +243,20 @@ function deadzoneAxis(val, dz) {
 /**
  * Reads a standard Gamepad into the isolated `padChannel` and computes rising edges
  * for Menu pause, card navigation (D-pad / Left Stick / A / B), and Right Stick lookX/lookY.
+ * Reserves digital directional flags strictly for D-pad so analog sticks preserve graded walk speed,
+ * and supports per-button release suppression without blocking independent bumper/trigger bindings.
  */
-export function pollGamepadState(gp, padChannel, prevState, dz = 0.25) {
+export function pollGamepadState(gp, padChannel, prevState, dz = 0.25, suppressState = null) {
   const prev = prevState || { a: false, b: false, menu: false, up: false, down: false, left: false, right: false };
-  const edges = { a: false, b: false, menu: false, navUp: false, navDown: false, active: false };
+  const raw = createPadSuppressState();
+  const edges = { a: false, b: false, menu: false, navUp: false, navDown: false, active: false, raw: raw, rx: 0 };
 
   if (!gp || gp.connected === false) {
     clearChannel(padChannel);
     prev.a = prev.b = prev.menu = prev.up = prev.down = prev.left = prev.right = false;
+    if (suppressState) {
+      for (let i = 0; i < PAD_BUTTON_MAP.length; i++) suppressState[PAD_BUTTON_MAP[i][0]] = false;
+    }
     return edges;
   }
 
@@ -207,48 +269,54 @@ export function pollGamepadState(gp, padChannel, prevState, dz = 0.25) {
   const dDown = btnPressed(gp, 13);
   const dLeft = btnPressed(gp, 14);
   const dRight = btnPressed(gp, 15);
-  const btnA = btnPressed(gp, 0);
-  const btnB = btnPressed(gp, 1);
-  const btnX = btnPressed(gp, 2);
-  const btnY = btnPressed(gp, 3);
-  const btnLB = btnPressed(gp, 4);
-  const btnRB = btnPressed(gp, 5);
-  const btnLT = btnPressed(gp, 6);
-  const btnRT = btnPressed(gp, 7);
-  const btnMenu = btnPressed(gp, 9);
+  raw.a = btnPressed(gp, 0);
+  raw.b = btnPressed(gp, 1);
+  raw.x = btnPressed(gp, 2);
+  raw.y = btnPressed(gp, 3);
+  raw.lb = btnPressed(gp, 4);
+  raw.rb = btnPressed(gp, 5);
+  raw.lt = btnPressed(gp, 6);
+  raw.rt = btnPressed(gp, 7);
+  raw.menu = btnPressed(gp, 9);
 
-  padChannel.left = lx < 0 || dLeft;
-  padChannel.right = lx > 0 || dRight;
-  padChannel.up = ly < 0 || dUp;
-  padChannel.down = ly > 0 || dDown;
-  padChannel.turnLeft = rx < 0 || btnLB;
-  padChannel.turnRight = rx > 0 || btnRB;
-  padChannel.action = btnA || btnRT;
-  padChannel.jump = btnA;
-  padChannel.attack = btnX || btnRT;
-  padChannel.dash = btnB || btnRB;
-  padChannel.parry = btnLT || btnLB;
-  padChannel.interact = btnY || btnX;
-  padChannel.moveX = lx || (dRight ? 1 : 0) - (dLeft ? 1 : 0);
-  padChannel.moveZ = ly || (dDown ? 1 : 0) - (dUp ? 1 : 0);
+  if (suppressState) {
+    for (let i = 0; i < PAD_BUTTON_MAP.length; i++) {
+      const k = PAD_BUTTON_MAP[i][0];
+      if (!raw[k]) suppressState[k] = false;
+    }
+  }
+
+  // Reserve digital directional flags strictly for D-pad; keep analog stick magnitude in moveX/moveZ.
+  padChannel.left = dLeft;
+  padChannel.right = dRight;
+  padChannel.up = dUp;
+  padChannel.down = dDown;
+  const dpadX = (dRight ? 1 : 0) - (dLeft ? 1 : 0);
+  const dpadZ = (dDown ? 1 : 0) - (dUp ? 1 : 0);
+  padChannel.moveX = dpadX !== 0 ? dpadX : lx;
+  padChannel.moveZ = dpadZ !== 0 ? dpadZ : ly;
   padChannel.lookX = rx;
   padChannel.lookY = ry;
+
+  applyPadChannelButtons(padChannel, raw, suppressState, rx);
 
   const navUpNow = dUp || ly < -0.5;
   const navDownNow = dDown || ly > 0.5;
 
-  edges.a = btnA && !prev.a;
-  edges.b = btnB && !prev.b;
-  edges.menu = btnMenu && !prev.menu;
+  edges.a = raw.a && !prev.a && !(suppressState && suppressState.a);
+  edges.b = raw.b && !prev.b && !(suppressState && suppressState.b);
+  edges.menu = raw.menu && !prev.menu && !(suppressState && suppressState.menu);
   edges.navUp = navUpNow && !prev.up;
   edges.navDown = navDownNow && !prev.down;
+  edges.rx = rx;
   edges.active = Boolean(
-    lx || ly || rx || ry || dUp || dDown || dLeft || dRight || btnA || btnB || btnX || btnY || btnLB || btnRB || btnLT || btnRT || btnMenu
+    lx || ly || rx || ry || dUp || dDown || dLeft || dRight ||
+    raw.a || raw.b || raw.x || raw.y || raw.lb || raw.rb || raw.lt || raw.rt || raw.menu
   );
 
-  prev.a = btnA;
-  prev.b = btnB;
-  prev.menu = btnMenu;
+  prev.a = raw.a;
+  prev.b = raw.b;
+  prev.menu = raw.menu;
   prev.up = navUpNow;
   prev.down = navDownNow;
   prev.left = dLeft || lx < -0.5;
@@ -280,6 +348,7 @@ export class GameSession {
     platform = null,
     onStop = () => {},
     onPauseChange = null,
+    suppressPadButtons = null,
   }) {
     this.host = host;
     this.project = project;
@@ -309,7 +378,11 @@ export class GameSession {
     this.input = mergeInputChannels(this.channels);
     this.lastInputSource = 'keyboard';
     this._padPrev = { a: false, b: false, menu: false, up: false, down: false, left: false, right: false };
+    this._padSuppress = createPadSuppressState();
+    this._padRaw = createPadSuppressState();
+    this._padLastRx = 0;
     this._suppressPadActionUntilRelease = false;
+    this._seedHeldGamepadButtons(suppressPadButtons);
     this._cardButtons = [];
     this._cardActions = [];
     this._cardIndex = 0;
@@ -491,7 +564,7 @@ export class GameSession {
 
     // Optional RedNote v9.55 wake-lock & gyroscope hooks
     if (this.platform && typeof this.platform.setKeepScreenOn === 'function') {
-      try { this.platform.setKeepScreenOn({ keepScreenOn: true }); } catch (e) { /* noop */ }
+      try { this.platform.setKeepScreenOn(true); } catch (e) { /* noop */ }
     }
     this._stopGyro = null;
     if (project.world && project.world.gyro && this.platform && typeof this.platform.startGyro === 'function') {
@@ -561,10 +634,75 @@ export class GameSession {
     return this.paused;
   }
 
+  _seedHeldGamepadButtons(extraSuppressed) {
+    if (!this._padSuppress) this._padSuppress = createPadSuppressState();
+    if (!this._padPrev) {
+      this._padPrev = { a: false, b: false, menu: false, up: false, down: false, left: false, right: false };
+    }
+    const pads = readGamepads();
+    const gp = pads.find((p) => p && p.connected !== false) || null;
+    if (gp) {
+      const held = captureHeldPadButtons(gp);
+      for (let i = 0; i < PAD_BUTTON_MAP.length; i++) {
+        const k = PAD_BUTTON_MAP[i][0];
+        if (held[k]) this._padSuppress[k] = true;
+      }
+      const lx = deadzoneAxis(gp.axes && gp.axes[0], 0.25);
+      const ly = deadzoneAxis(gp.axes && gp.axes[1], 0.25);
+      if (held.a) this._padPrev.a = true;
+      if (held.b) this._padPrev.b = true;
+      if (held.menu) this._padPrev.menu = true;
+      if (btnPressed(gp, 12) || ly < -0.5) this._padPrev.up = true;
+      if (btnPressed(gp, 13) || ly > 0.5) this._padPrev.down = true;
+      if (btnPressed(gp, 14) || lx < -0.5) this._padPrev.left = true;
+      if (btnPressed(gp, 15) || lx > 0.5) this._padPrev.right = true;
+    }
+    if (Array.isArray(extraSuppressed)) {
+      for (let i = 0; i < extraSuppressed.length; i++) {
+        const key = extraSuppressed[i];
+        if (Object.prototype.hasOwnProperty.call(this._padSuppress, key)) {
+          this._padSuppress[key] = true;
+          if (Object.prototype.hasOwnProperty.call(this._padPrev, key)) this._padPrev[key] = true;
+        }
+      }
+    } else if (extraSuppressed && typeof extraSuppressed === 'object') {
+      const keys = Object.keys(extraSuppressed);
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        if (extraSuppressed[key] && Object.prototype.hasOwnProperty.call(this._padSuppress, key)) {
+          this._padSuppress[key] = true;
+          if (Object.prototype.hasOwnProperty.call(this._padPrev, key)) this._padPrev[key] = true;
+        }
+      }
+    }
+    this._suppressPadActionUntilRelease = Boolean(this._padSuppress.a);
+  }
+
+  _consumePadButton(btnKey) {
+    if (!this._padSuppress) this._padSuppress = createPadSuppressState();
+    const key = btnKey === true ? 'a' : btnKey;
+    if (key && Object.prototype.hasOwnProperty.call(this._padSuppress, key)) {
+      this._padSuppress[key] = true;
+    }
+    this._suppressPadActionUntilRelease = Boolean(this._padSuppress.a);
+    if (this._padRaw) {
+      applyPadChannelButtons(this.channels.gamepad, this._padRaw, this._padSuppress, this._padLastRx || 0);
+    } else if (key === 'a') {
+      this.channels.gamepad.action = false;
+      this.channels.gamepad.jump = false;
+    } else if (key === 'b') {
+      this.channels.gamepad.dash = false;
+    }
+  }
+
   reset() {
     this.setPaused(false);
     this._isPauseCard = false;
-    this._suppressPadActionUntilRelease = Boolean(this._padPrev && this._padPrev.a);
+    this._seedHeldGamepadButtons(null);
+    if (this._padPrev && this._padPrev.a) this._padSuppress.a = true;
+    if (this._padPrev && this._padPrev.b) this._padSuppress.b = true;
+    if (this._padPrev && this._padPrev.menu) this._padSuppress.menu = true;
+    this._suppressPadActionUntilRelease = Boolean(this._padSuppress.a);
     this.overlay.hidden = true;
     this._cardButtons = [];
     this._cardActions = [];
@@ -809,35 +947,39 @@ export class GameSession {
     this._applyCardFocus();
   }
 
-  _activateCardIndex(index, fromGamepadA) {
+  _activateCardIndex(index, consumedPadBtn) {
     const entry = this._cardActions[index];
     this.overlay.hidden = true;
     this._isPauseCard = false;
     this._cardButtons = [];
     this._cardActions = [];
-    if (fromGamepadA) {
-      this._suppressPadActionUntilRelease = true;
-      this.channels.gamepad.action = false;
-      this.channels.gamepad.jump = false;
+    if (consumedPadBtn) {
+      this._consumePadButton(consumedPadBtn);
     }
     this.setPaused(false);
     if (entry && typeof entry.action === 'function') entry.action();
   }
 
-  _closePauseCard() {
+  _closePauseCard(consumedPadBtn) {
     if (!this._isPauseCard) return;
     this.overlay.hidden = true;
     this._isPauseCard = false;
     this._cardButtons = [];
     this._cardActions = [];
+    if (consumedPadBtn) {
+      this._consumePadButton(consumedPadBtn);
+    }
     this.setPaused(false);
     this.note(this.t('play.resumed'));
   }
 
-  togglePauseMenu() {
+  togglePauseMenu(consumedPadBtn) {
     if (!this.overlay.hidden) {
-      if (this._isPauseCard) this._closePauseCard();
+      if (this._isPauseCard) this._closePauseCard(consumedPadBtn);
       return;
+    }
+    if (consumedPadBtn) {
+      this._consumePadButton(consumedPadBtn);
     }
     this.showCard(
       '❚❚',
@@ -1038,34 +1180,33 @@ export class GameSession {
     const dt = Math.min((t - this.last) / 1000, 0.05);
     this.last = t;
 
-    const pads = navigator.getGamepads ? Array.from(navigator.getGamepads()) : [];
+    if (!this._padSuppress) this._padSuppress = createPadSuppressState();
+    const pads = readGamepads();
     const gp = pads.find((p) => p && p.connected !== false) || null;
-    const padEdges = pollGamepadState(gp, this.channels.gamepad, this._padPrev, 0.25);
+    const padEdges = pollGamepadState(gp, this.channels.gamepad, this._padPrev, 0.25, this._padSuppress);
+    this._padRaw = padEdges.raw || createPadSuppressState();
+    this._padLastRx = padEdges.rx || 0;
     if (padEdges.active) {
       this._unlockAudio();
       this.lastInputSource = 'gamepad';
     }
 
-    // P1 Fix: Gamepad Menu toggles Pause Card; D-pad/stick + A/B navigate cards cleanly
+    // P1 Fix: Gamepad Menu toggles Pause Card; D-pad/stick + A/B navigate cards cleanly.
+    // Every button consumed by Start, Card confirm (A), or Pause close (B/Menu) is suppressed
+    // individually until physically released while preserving independent bumper/trigger bindings.
     if (padEdges.menu) {
-      this.togglePauseMenu();
+      this.togglePauseMenu('menu');
     } else if (!this.overlay.hidden && this._cardButtons.length) {
       if (padEdges.navUp) this._moveCardFocus(-1);
       else if (padEdges.navDown) this._moveCardFocus(1);
-      else if (padEdges.a) this._activateCardIndex(this._cardIndex, true);
+      else if (padEdges.a) this._activateCardIndex(this._cardIndex, 'a');
       else if (padEdges.b) {
-        if (this._isPauseCard) this._closePauseCard();
-        else if (this._cardButtons.length > 1) this._activateCardIndex(this._cardButtons.length - 1, false);
+        if (this._isPauseCard) this._closePauseCard('b');
+        else if (this._cardButtons.length > 1) this._activateCardIndex(this._cardButtons.length - 1, 'b');
       }
     }
 
-    // Suppress gamepad action/jump bleed after pressing A on a card until button A is released
-    if (!this._padPrev.a) {
-      this._suppressPadActionUntilRelease = false;
-    } else if (this._suppressPadActionUntilRelease) {
-      this.channels.gamepad.action = false;
-      this.channels.gamepad.jump = false;
-    }
+    this._suppressPadActionUntilRelease = Boolean(this._padSuppress.a);
 
     // P0 Fix: Merge isolated channels cleanly every frame
     const merged = mergeInputChannels(this.channels);
@@ -1181,7 +1322,7 @@ export class GameSession {
       try { this.platform.stopGyro(); } catch (e) { /* noop */ }
     }
     if (this.platform && typeof this.platform.setKeepScreenOn === 'function') {
-      try { this.platform.setKeepScreenOn({ keepScreenOn: false }); } catch (e) { /* noop */ }
+      try { this.platform.setKeepScreenOn(false); } catch (e) { /* noop */ }
     }
 
     this._creatureAnims.clear();

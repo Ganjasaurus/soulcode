@@ -44,6 +44,79 @@ function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
 }
 
+const MODEL_TEX_KEYS = [
+  'map',
+  'normalMap',
+  'roughnessMap',
+  'metalnessMap',
+  'emissiveMap',
+  'aoMap',
+  'alphaMap',
+  'bumpMap',
+  'specularMap',
+  'envMap',
+];
+
+function isSafeDataUri(uri) {
+  if (typeof uri !== 'string') return false;
+  const trimmed = uri.trim();
+  if (!trimmed) return false;
+  if (/^data:[a-z0-9.+-]+\/[a-z0-9.+-]+(?:;[a-z0-9.+-]+(?:=[^;,]+)?)*,/i.test(trimmed)) return true;
+  return /^data:(?:;base64)?,/i.test(trimmed);
+}
+
+/**
+ * Full-content 64-bit dual-lane FNV-1a/Murmur digest (visits every character; zero prefix/suffix truncation).
+ */
+export function digestFullString(str) {
+  const s = typeof str === 'string' ? str : '';
+  const len = s.length;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < len; i++) {
+    const ch = s.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= (ch + (i & 255));
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  h1 ^= h1 >>> 16;
+  h1 = Math.imul(h1, 0x85ebca6b);
+  h1 ^= h1 >>> 13;
+  h2 ^= h2 >>> 16;
+  h2 = Math.imul(h2, 0xc2b2ae35);
+  h2 ^= h2 >>> 13;
+  return len + ':' + (h1 >>> 0).toString(36) + ':' + (h2 >>> 0).toString(36);
+}
+
+function digestFullBytes(bytes) {
+  const len = bytes ? bytes.length : 0;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < len; i++) {
+    const b = bytes[i] & 255;
+    h1 ^= b;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= (b + (i & 255));
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  h1 ^= h1 >>> 16;
+  h1 = Math.imul(h1, 0x85ebca6b);
+  h1 ^= h1 >>> 13;
+  h2 ^= h2 >>> 16;
+  h2 = Math.imul(h2, 0xc2b2ae35);
+  h2 ^= h2 >>> 13;
+  return len + ':' + (h1 >>> 0).toString(36) + ':' + (h2 >>> 0).toString(36);
+}
+
+function lruGet(map, key) {
+  if (!map.has(key)) return undefined;
+  const val = map.get(key);
+  map.delete(key);
+  map.set(key, val);
+  return val;
+}
+
 function lruSet(map, key, val, limit, onEvict) {
   if (map.has(key)) map.delete(key);
   map.set(key, val);
@@ -252,17 +325,34 @@ export function meshVoxel(voxelObj) {
 }
 
 /**
+ * Computes a complete content-digest cache key for a voxel object (visits all cells & palette entries).
+ */
+export function computeVoxelCacheKey(voxelObj) {
+  if (!voxelObj || typeof voxelObj !== 'object') return '';
+  const palArr = Array.isArray(voxelObj.pal || voxelObj.palette)
+    ? (voxelObj.pal || voxelObj.palette)
+    : [];
+  const palSig = digestFullString(palArr.join(','));
+  const rawCells = voxelObj.cells;
+  let cellSig = '';
+  if (typeof rawCells === 'string' && rawCells.length > 0) {
+    cellSig = 's:' + digestFullString(rawCells);
+  } else if (rawCells instanceof Uint8Array || Array.isArray(rawCells)) {
+    cellSig = 'b:' + digestFullBytes(rawCells);
+  }
+  if (!cellSig) return '';
+  return String(voxelObj.s || voxelObj.size || 10) + '|' + palSig + '|' + cellSig;
+}
+
+/**
  * Builds a cached Three.js vertex-colored BufferGeometry for a 10x10x10 voxel sculpture (1 draw call).
  */
 export function buildVoxelGeometry(voxelObj) {
-  const pal = Array.isArray(voxelObj && (voxelObj.pal || voxelObj.palette))
-    ? (voxelObj.pal || voxelObj.palette).join(',')
-    : '';
-  const cells = typeof (voxelObj && voxelObj.cells) === 'string' ? voxelObj.cells : '';
-  const cacheKey = cells ? (String(voxelObj.s || 10) + '|' + pal + '|' + cells.length + '|' + cells.slice(0, 24) + '|' + cells.slice(-24)) : '';
+  const cacheKey = computeVoxelCacheKey(voxelObj);
 
-  if (cacheKey && voxelGeoCache.has(cacheKey)) {
-    return voxelGeoCache.get(cacheKey);
+  if (cacheKey) {
+    const cached = lruGet(voxelGeoCache, cacheKey);
+    if (cached) return cached;
   }
 
   const data = meshVoxel(voxelObj);
@@ -753,6 +843,7 @@ function buildMergedToyGeometry(kind, c, extraKey) {
 
 function detectModelFormat(asset, bytes) {
   if (bytes.length >= 4 && bytes[0] === 0x67 && bytes[1] === 0x6c && bytes[2] === 0x54 && bytes[3] === 0x46) return 'glb';
+  if (asset.format === 'clai' || /\.clai(?:\.json)?$/i.test(asset.name || '')) return 'clai';
   if (asset.format === 'obj' || /model\/obj/i.test(asset.src) || /\.obj$/i.test(asset.name || '')) return 'obj';
   if (asset.format === 'gltf' || /model\/gltf\+json/i.test(asset.src) || /\.gltf$/i.test(asset.name || '')) return 'gltf';
   for (let i = 0; i < Math.min(bytes.length, 64); i++) {
@@ -763,66 +854,353 @@ function detectModelFormat(asset, bytes) {
   return 'glb';
 }
 
+function validateGltfJsonUris(json) {
+  if (!json || typeof json !== 'object') {
+    throw new Error('Invalid glTF JSON payload');
+  }
+  if (json.format === 'clai') {
+    throw new Error('Raw .clai JSON payload cannot be parsed directly as glTF');
+  }
+  if (!json.asset || typeof json.asset.version !== 'string') {
+    throw new Error('Missing glTF asset version header');
+  }
+  if (Array.isArray(json.buffers)) {
+    for (let i = 0; i < json.buffers.length; i++) {
+      const b = json.buffers[i];
+      if (b && b.uri !== undefined && !isSafeDataUri(b.uri)) {
+        throw new Error('Rejected external or relative glTF buffer URI');
+      }
+    }
+  }
+  if (Array.isArray(json.images)) {
+    for (let i = 0; i < json.images.length; i++) {
+      const im = json.images[i];
+      if (im && im.uri !== undefined && !isSafeDataUri(im.uri)) {
+        throw new Error('Rejected external or relative glTF image URI');
+      }
+    }
+  }
+}
+
+function buildGlbArrayBuffer(jsonObj, binParts, totalBinLen) {
+  const jsonBytes = new TextEncoder().encode(JSON.stringify(jsonObj));
+  const jPad = (4 - (jsonBytes.byteLength % 4)) % 4;
+  const jLen = jsonBytes.byteLength + jPad;
+  const hasBin = totalBinLen > 0;
+  const total = 12 + 8 + jLen + (hasBin ? 8 + totalBinLen : 0);
+  const out = new Uint8Array(total);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, 0x46546c67, true);
+  dv.setUint32(4, 2, true);
+  dv.setUint32(8, total, true);
+  dv.setUint32(12, jLen, true);
+  dv.setUint32(16, 0x4e4f534a, true);
+  out.set(jsonBytes, 20);
+  for (let i = 0; i < jPad; i++) out[20 + jsonBytes.byteLength + i] = 0x20;
+  if (hasBin) {
+    const binStart = 20 + jLen;
+    dv.setUint32(binStart, totalBinLen, true);
+    dv.setUint32(binStart + 4, 0x004e4942, true);
+    let cur = binStart + 8;
+    for (let i = 0; i < binParts.length; i++) {
+      out.set(binParts[i], cur);
+      cur += binParts[i].byteLength;
+    }
+  }
+  return out.buffer;
+}
+
+/**
+ * Validates GLB/glTF JSON buffer & image URIs (rejecting external/relative URIs) and decodes
+ * embedded data: buffers locally into an in-memory GLB ArrayBuffer so GLTFLoader never calls network loaders.
+ */
+export function inspectAndPrepareGltf(bytes, format) {
+  if (!bytes || bytes.byteLength === 0) {
+    throw new Error('Empty glTF/GLB payload');
+  }
+  let json = null;
+  let binChunk = null;
+
+  if (format === 'glb') {
+    if (bytes.byteLength < 20) throw new Error('Truncated GLB header');
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const magic = dv.getUint32(0, true);
+    const version = dv.getUint32(4, true);
+    const totalLen = dv.getUint32(8, true);
+    if (magic !== 0x46546c67 || version !== 2) throw new Error('Unsupported GLB header');
+    if (totalLen > bytes.byteLength) throw new Error('Truncated GLB container');
+    const chunk0Len = dv.getUint32(12, true);
+    const chunk0Type = dv.getUint32(16, true);
+    if (chunk0Type !== 0x4e4f534a || 20 + chunk0Len > bytes.byteLength) {
+      throw new Error('Invalid GLB JSON chunk');
+    }
+    json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + chunk0Len)));
+    const binHeader = 20 + chunk0Len;
+    if (binHeader + 8 <= bytes.byteLength) {
+      const chunk1Len = dv.getUint32(binHeader, true);
+      const chunk1Type = dv.getUint32(binHeader + 4, true);
+      if (chunk1Type === 0x004e4942 && binHeader + 8 + chunk1Len <= bytes.byteLength) {
+        binChunk = bytes.subarray(binHeader + 8, binHeader + 8 + chunk1Len);
+      }
+    }
+  } else {
+    json = JSON.parse(new TextDecoder().decode(bytes));
+  }
+
+  validateGltfJsonUris(json);
+
+  const buffers = Array.isArray(json.buffers) ? json.buffers : [];
+  let hasEmbeddedDataBuf = false;
+  for (let i = 0; i < buffers.length; i++) {
+    if (buffers[i] && typeof buffers[i].uri === 'string') {
+      hasEmbeddedDataBuf = true;
+      break;
+    }
+  }
+
+  if (hasEmbeddedDataBuf) {
+    const binParts = [];
+    const offsets = [];
+    let totalBin = 0;
+    for (let i = 0; i < buffers.length; i++) {
+      const b = buffers[i];
+      let rawBuf = null;
+      if (b && typeof b.uri === 'string') {
+        rawBuf = decodeDataUrlBytes(b.uri);
+      } else if (i === 0 && binChunk) {
+        rawBuf = binChunk;
+      } else {
+        throw new Error('Missing embedded glTF buffer bytes');
+      }
+      offsets.push(totalBin);
+      binParts.push(rawBuf);
+      totalBin += rawBuf.byteLength;
+      const pad = (4 - (rawBuf.byteLength % 4)) % 4;
+      if (pad) {
+        binParts.push(new Uint8Array(pad));
+        totalBin += pad;
+      }
+    }
+    const nextJson = Object.assign({}, json);
+    if (Array.isArray(json.bufferViews)) {
+      nextJson.bufferViews = json.bufferViews.map((bv) => {
+        if (!bv || typeof bv !== 'object') return bv;
+        const idx = typeof bv.buffer === 'number' ? bv.buffer : 0;
+        const baseOff = offsets[idx] || 0;
+        return Object.assign({}, bv, {
+          buffer: 0,
+          byteOffset: (Number(bv.byteOffset) || 0) + baseOff,
+        });
+      });
+    }
+    nextJson.buffers = [{ byteLength: totalBin }];
+    return buildGlbArrayBuffer(nextJson, binParts, totalBin);
+  }
+
+  if (format === 'glb') {
+    return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  }
+  return JSON.stringify(json);
+}
+
+// Defensive offline plugin on gltfLoader: decode any remaining data: buffers locally and block external URIs.
+gltfLoader.register((parser) => {
+  if (parser && parser.fileLoader) {
+    parser.fileLoader.load = function (url, onLoad, _onProgress, onError) {
+      if (!isSafeDataUri(url)) {
+        if (typeof onError === 'function') onError(new Error('Rejected external or relative glTF buffer URI'));
+        return;
+      }
+      try {
+        const decoded = decodeDataUrlBytes(url);
+        const ab = decoded.buffer.slice(decoded.byteOffset, decoded.byteOffset + decoded.byteLength);
+        Promise.resolve().then(() => {
+          if (typeof onLoad === 'function') onLoad(ab);
+        });
+      } catch (err) {
+        if (typeof onError === 'function') onError(err);
+      }
+    };
+  }
+  if (parser && parser.textureLoader) {
+    const safeTexLoader = new THREE.TextureLoader(parser.options && parser.options.manager);
+    const origLoad = safeTexLoader.load.bind(safeTexLoader);
+    safeTexLoader.load = function (url, onLoad, onProgress, onError) {
+      const s = typeof url === 'string' ? url.trim() : '';
+      if (!isSafeDataUri(s) && !/^blob:/i.test(s)) {
+        if (typeof onError === 'function') onError(new Error('Rejected external or relative glTF image URI'));
+        return null;
+      }
+      return origLoad(s, onLoad, onProgress, onError);
+    };
+    parser.textureLoader = safeTexLoader;
+  }
+  return { name: 'SC_OFFLINE_SAFE_LOADER' };
+});
+
 function markCachedTextures(root) {
+  if (!root || typeof root.traverse !== 'function') return;
   root.traverse((n) => {
     const mats = n.material ? (Array.isArray(n.material) ? n.material : [n.material]) : [];
     for (let i = 0; i < mats.length; i++) {
       const m = mats[i];
-      const keys = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap'];
-      for (let k = 0; k < keys.length; k++) {
-        if (m[keys[k]]) m[keys[k]].userData.cachedModelTexture = true;
+      for (let k = 0; k < MODEL_TEX_KEYS.length; k++) {
+        if (m[MODEL_TEX_KEYS[k]]) m[MODEL_TEX_KEYS[k]].userData.cachedModelTexture = true;
       }
     }
   });
 }
 
-function loadModelTemplate(asset, onReady) {
-  const key = asset.id + ':' + asset.src.length + ':' + asset.src.slice(-32);
-  const hit = modelCache.get(key);
-  if (hit) {
-    if (hit.status === 'ready') onReady(hit);
-    else if (hit.status === 'pending') hit.waiters.push(onReady);
-    return;
+/**
+ * Disposes an Object3D subtree cleanly, including owned SkinnedMesh skeletons, geometries, materials,
+ * and (when includeCached === true, e.g. on modelCache eviction) cached model textures.
+ */
+export function disposeObjectGroup(root, includeCached) {
+  if (!root || typeof root.traverse !== 'function') return;
+  const skeletons = new Set();
+  const geometries = new Set();
+  const materials = new Set();
+  const textures = new Set();
+  root.traverse((n) => {
+    n.userData.disposed = true;
+    if (n.userData.mixer && typeof n.userData.mixer.stopAllAction === 'function') {
+      n.userData.mixer.stopAllAction();
+    }
+    if (n.isSkinnedMesh && n.skeleton && typeof n.skeleton.dispose === 'function') {
+      skeletons.add(n.skeleton);
+    }
+    if (n.geometry && (includeCached || !n.geometry.userData.sharedToyGeo)) {
+      geometries.add(n.geometry);
+    }
+    if (n.material) {
+      const mats = Array.isArray(n.material) ? n.material : [n.material];
+      for (let i = 0; i < mats.length; i++) {
+        const m = mats[i];
+        materials.add(m);
+        for (let k = 0; k < MODEL_TEX_KEYS.length; k++) {
+          const tex = m[MODEL_TEX_KEYS[k]];
+          if (tex && typeof tex.dispose === 'function' && (includeCached || !tex.userData || !tex.userData.cachedModelTexture)) {
+            textures.add(tex);
+          }
+        }
+      }
+    }
+  });
+  skeletons.forEach((sk) => sk.dispose());
+  geometries.forEach((g) => g.dispose());
+  materials.forEach((m) => m.dispose());
+  textures.forEach((t) => t.dispose());
+}
+
+function disposeCachedModelEntry(entry) {
+  if (entry && entry.scene) {
+    disposeObjectGroup(entry.scene, true);
+    entry.scene = null;
   }
-  if (modelCache.size >= MAX_MODEL_CACHE) modelCache.delete(modelCache.keys().next().value);
-  const entry = { status: 'pending', scene: null, animations: [], format: 'glb', waiters: [onReady] };
-  modelCache.set(key, entry);
+}
+
+export function computeModelCacheKey(asset) {
+  const id = asset && asset.id ? String(asset.id) : '';
+  const fmt = asset && asset.format ? String(asset.format) : '';
+  const src = asset && typeof asset.src === 'string' ? asset.src : '';
+  return id + '|' + fmt + '|' + digestFullString(src);
+}
+
+export function loadModelTemplate(asset, onReady, onError) {
+  const key = computeModelCacheKey(asset);
+  const hit = lruGet(modelCache, key);
+  if (hit) {
+    if (hit.status === 'ready') {
+      if (typeof onReady === 'function') onReady(hit);
+    } else if (hit.status === 'error') {
+      const err = hit.error || new Error('Model load failed');
+      if (typeof onError === 'function') onError(err, hit);
+      else if (typeof onReady === 'function') onReady(hit);
+    } else if (hit.status === 'pending') {
+      hit.waiters.push({ onReady: onReady, onError: onError });
+    }
+    return hit;
+  }
+
+  const entry = {
+    status: 'pending',
+    scene: null,
+    animations: [],
+    format: 'glb',
+    error: null,
+    waiters: [{ onReady: onReady, onError: onError }],
+  };
+  lruSet(modelCache, key, entry, MAX_MODEL_CACHE, disposeCachedModelEntry);
+
+  const finishReady = (scene, animations) => {
+    entry.scene = scene || new THREE.Group();
+    entry.animations = animations || [];
+    markCachedTextures(entry.scene);
+    entry.status = 'ready';
+    const w = entry.waiters.splice(0);
+    for (let i = 0; i < w.length; i++) {
+      if (w[i] && typeof w[i].onReady === 'function') {
+        try { w[i].onReady(entry); } catch (e) { /* noop */ }
+      }
+    }
+  };
+
+  const finishError = (err) => {
+    const errorObj = err instanceof Error ? err : new Error(String(err || 'Model parse failed'));
+    entry.status = 'error';
+    entry.error = errorObj;
+    const w = entry.waiters.splice(0);
+    for (let i = 0; i < w.length; i++) {
+      const waiter = w[i];
+      if (!waiter) continue;
+      if (typeof waiter.onError === 'function') {
+        try { waiter.onError(errorObj, entry); } catch (e) { /* noop */ }
+      } else if (typeof waiter.onReady === 'function') {
+        try { waiter.onReady(entry); } catch (e) { /* noop */ }
+      }
+    }
+  };
+
   try {
+    if (!asset || typeof asset.src !== 'string' || !asset.src.length) {
+      throw new Error('Model asset is missing source data');
+    }
     const bytes = decodeDataUrlBytes(asset.src);
+    if (!bytes || !bytes.byteLength) {
+      throw new Error('Model asset decoded to 0 bytes');
+    }
     const format = detectModelFormat(asset, bytes);
     entry.format = format;
+    if (format === 'clai') {
+      throw new Error('Raw .clai model must be converted to GLB before loading');
+    }
     if (format === 'obj') {
-      entry.scene = objLoader.parse(new TextDecoder().decode(bytes));
-      entry.animations = [];
-      markCachedTextures(entry.scene);
-      entry.status = 'ready';
-      const w = entry.waiters.splice(0);
-      for (let i = 0; i < w.length; i++) w[i](entry);
+      const parsed = objLoader.parse(new TextDecoder().decode(bytes));
+      let hasMesh = false;
+      parsed.traverse((n) => {
+        if (n.isMesh && n.geometry && n.geometry.attributes && n.geometry.attributes.position && n.geometry.attributes.position.count > 0) {
+          hasMesh = true;
+        }
+      });
+      if (!hasMesh) throw new Error('OBJ payload contained no valid mesh geometry');
+      finishReady(parsed, []);
     } else {
-      const input = format === 'gltf'
-        ? new TextDecoder().decode(bytes)
-        : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      const safeInput = inspectAndPrepareGltf(bytes, format);
       gltfLoader.parse(
-        input,
+        safeInput,
         '',
         (gltf) => {
-          entry.scene = gltf.scene || (gltf.scenes && gltf.scenes[0]) || new THREE.Group();
-          entry.animations = gltf.animations || [];
-          markCachedTextures(entry.scene);
-          entry.status = 'ready';
-          const w = entry.waiters.splice(0);
-          for (let i = 0; i < w.length; i++) w[i](entry);
+          finishReady(gltf.scene || (gltf.scenes && gltf.scenes[0]) || new THREE.Group(), gltf.animations || []);
         },
-        () => {
-          entry.status = 'error';
-          entry.waiters.length = 0;
+        (err) => {
+          finishError(err || new Error('glTF parse failed'));
         }
       );
     }
   } catch (err) {
-    entry.status = 'error';
-    entry.waiters.length = 0;
+    finishError(err);
   }
+  return entry;
 }
 
 function populateModelGroup(g, o, entry, onMaterial) {
@@ -830,13 +1208,7 @@ function populateModelGroup(g, o, entry, onMaterial) {
   while (g.children.length) {
     const ch = g.children[0];
     g.remove(ch);
-    ch.traverse((n) => {
-      if (n.geometry && !n.geometry.userData.sharedToyGeo) n.geometry.dispose();
-      if (n.material) {
-        const mats = Array.isArray(n.material) ? n.material : [n.material];
-        for (let i = 0; i < mats.length; i++) mats[i].dispose();
-      }
-    });
+    disposeObjectGroup(ch, false);
   }
   const modelRoot = cloneSkeleton(entry.scene);
   modelRoot.traverse((node) => {
@@ -1121,7 +1493,21 @@ export function makeToyMesh(o, assets, opts) {
     ph.position.y = 0.4;
     g.add(ph);
     if (asset && asset.src) {
-      loadModelTemplate(asset, (entry) => populateModelGroup(g, o, entry, onMaterial));
+      loadModelTemplate(
+        asset,
+        (entry) => {
+          if (entry && entry.status === 'ready') {
+            populateModelGroup(g, o, entry, onMaterial);
+            g.userData.modelStatus = 'ready';
+            if (typeof options.onModelReady === 'function') options.onModelReady(g, entry);
+          }
+        },
+        (err, entry) => {
+          g.userData.modelStatus = 'error';
+          g.userData.modelError = err;
+          if (typeof options.onModelError === 'function') options.onModelError(err, g, entry);
+        }
+      );
     }
   } else if (o.kind === 'voxel') {
     const asset = list.find((a) => a.id === o.assetId && a.kind === 'voxel' && a.voxel);

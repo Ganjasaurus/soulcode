@@ -30,6 +30,12 @@ export function padConnected() {
 
 export function start() {}
 
+export function readGamepads() {
+  return [];
+}
+
+export function syncPadState() {}
+
 export function audio(ctx) {
   return ctx;
 }
@@ -46,24 +52,30 @@ export function exit() {}
 
 export function watchContext(canvas, hooks) {
   var cfg = hooks || {};
-  var w = { losses: 0 };
+  var lostHandler = null;
+  var restoredHandler = null;
+  var w = {
+    losses: 0,
+    dispose: function () {
+      if (canvas && typeof canvas.removeEventListener === 'function') {
+        if (lostHandler) canvas.removeEventListener('webglcontextlost', lostHandler, false);
+        if (restoredHandler) canvas.removeEventListener('webglcontextrestored', restoredHandler, false);
+      }
+      lostHandler = null;
+      restoredHandler = null;
+    },
+  };
   if (canvas && typeof canvas.addEventListener === 'function') {
-    canvas.addEventListener(
-      'webglcontextlost',
-      function (e) {
-        if (e && typeof e.preventDefault === 'function') e.preventDefault();
-        w.losses += 1;
-        if (typeof cfg.onLost === 'function') cfg.onLost(w.losses);
-      },
-      false
-    );
-    canvas.addEventListener(
-      'webglcontextrestored',
-      function () {
-        if (typeof cfg.onRestored === 'function') cfg.onRestored(w.losses);
-      },
-      false
-    );
+    lostHandler = function (e) {
+      if (e && typeof e.preventDefault === 'function') e.preventDefault();
+      w.losses += 1;
+      if (typeof cfg.onLost === 'function') cfg.onLost(w.losses);
+    };
+    restoredHandler = function () {
+      if (typeof cfg.onRestored === 'function') cfg.onRestored(w.losses);
+    };
+    canvas.addEventListener('webglcontextlost', lostHandler, false);
+    canvas.addEventListener('webglcontextrestored', restoredHandler, false);
   }
   return w;
 }

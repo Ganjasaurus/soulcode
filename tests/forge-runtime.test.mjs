@@ -10,8 +10,11 @@ import {
   drawCreature2d,
   normalizeBoneList,
   computeCreatureGeoKey,
+  computeCreatureTexKey,
+  parseImageHeaderDimensions,
+  shortestAngleDelta,
 } from '../src/creature-runtime.js';
-import { buildRigPreset, evaluateRigPose } from '../src/forge/rig-engine.js';
+import { buildRigPreset, evaluateRigPose, encodeClip, decodeClip } from '../src/forge/rig-engine.js';
 import { createMemoryManager } from '../src/memory-manager.js';
 import { makeToyMesh } from '../src/models3d.js';
 import { Renderer } from '../src/renderer.js';
@@ -203,11 +206,14 @@ test('controller.update steps Flipnote uFlipRect and blends bone rotations clean
   assert.ok(ctrl, 'makeToyMesh attaches creatureCtrl for kind=creature');
 
   ctrl.update(0.05, 0.2, { id: 'obj-anim', animState: 'jump' });
-  assert.equal(ctrl.uFlipRect.value.x, 0.25);
-  assert.equal(ctrl.uFlipRect.value.y, 0.25);
+  // Frame 1 of 4 at fw=64 maps strictly between first & last texel centers: (1 + 0.5/64)/4 .. (2 - 0.5/64)/4
+  assert.ok(Math.abs(ctrl.uFlipRect.value.x - (1 + 0.5 / 64) / 4) < 1e-7);
+  assert.ok(Math.abs(ctrl.uFlipRect.value.y - (1 - 1 / 64) / 4) < 1e-7);
+  assert.ok(ctrl.uFlipRect.value.x + ctrl.uFlipRect.value.y < 0.5, 'u=1 never bleeds into frame 2');
 
   ctrl.update(0.05, 0.4, { id: 'obj-anim', animState: 'hurt' });
-  assert.equal(ctrl.uFlipRect.value.x, 0.75);
+  assert.ok(Math.abs(ctrl.uFlipRect.value.x - (3 + 0.5 / 64) / 4) < 1e-7);
+  assert.ok(ctrl.uFlipRect.value.x + ctrl.uFlipRect.value.y < 1.0, 'u=1 never samples past last texel center');
 
   for (let i = 0; i < ctrl.bones.length; i++) {
     assert.ok(Number.isFinite(ctrl.bones[i].rotation.x));
@@ -514,4 +520,189 @@ test('creature-runtime.js obeys Chrome 61 / WebGL1 / RedNote & standalone isolat
   assert.equal(/getUserMedia|mocap-engine|creature-forge/.test(src), false, 'Must stay slim without forge/mocap imports');
   assert.equal(/\.replaceAll\s*\(|\bqueueMicrotask\b|\bObject\.fromEntries\b|\bglobalThis\b|\bstructuredClone\b/.test(src), false, 'No ES2019+ APIs');
   assert.equal(/\?\.|\?\?/.test(src), false, 'No optional chaining or nullish coalescing');
+});
+
+function makePngHeaderDataUri(width, height) {
+  const bytes = new Uint8Array(24);
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  bytes.set([0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52], 8);
+  const dv = new DataView(bytes.buffer);
+  dv.setUint32(16, width, false);
+  dv.setUint32(20, height, false);
+  return 'data:image/png;base64,' + Buffer.from(bytes).toString('base64');
+}
+
+function makeWebpVp8xDataUri(width, height) {
+  const bytes = new Uint8Array(30);
+  bytes.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+  bytes.set([0x57, 0x45, 0x42, 0x50], 8); // WEBP
+  bytes.set([0x56, 0x50, 0x38, 0x58], 12); // VP8X
+  const w1 = width - 1;
+  const h1 = height - 1;
+  bytes[24] = w1 & 0xff; bytes[25] = (w1 >> 8) & 0xff; bytes[26] = (w1 >> 16) & 0xff;
+  bytes[27] = h1 & 0xff; bytes[28] = (h1 >> 8) & 0xff; bytes[29] = (h1 >> 16) & 0xff;
+  return 'data:image/webp;base64,' + Buffer.from(bytes).toString('base64');
+}
+
+test('Step 4d: emits Uint16Array index buffer when vc <= 65535 and uses shortest-path bone rotation smoothing across +/-PI', () => {
+  registerCreatureEngine({
+    buildClayMeshData() {
+      return {
+        positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+        normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+        colors: new Float32Array([1, 1, 1, 1, 1, 1, 1, 1, 1]),
+        uvs: new Float32Array([0, 0, 1, 0, 0, 1]),
+        uvMask: new Float32Array([1, 1, 1]),
+        indices: new Uint32Array([0, 1, 2]), // intentionally pass Uint32Array for small mesh
+      };
+    },
+    evaluateRigPose(bones) {
+      return bones.map((b) => ({ id: b.id, rot: [0, -Math.PI + 0.02, 0], posOffset: [0, 0, 0] }));
+    },
+  });
+
+  const g = new THREE.Group();
+  const ctrl = attachCreatureToGroup(
+    g,
+    { id: 'u16-test', kind: 'creature', color: '#ff94b8' },
+    { id: 'a-u16', kind: 'creature', creature: { clay: { preset: 'blob' }, rig: { preset: 'blob' } } }
+  );
+  assert.ok(ctrl.mesh.geometry.index.array instanceof Uint16Array, 'Must emit Uint16Array index buffer when vc <= 65535');
+
+  // Shortest-path smoothing: +178.85 deg -> -178.85 deg must step +2.3 deg across +PI, NOT flip through 0!
+  const delta = shortestAngleDelta(Math.PI - 0.02, -Math.PI + 0.02);
+  assert.ok(delta > 0 && delta < 0.06, 'Shortest delta across +/-PI is tiny positive angle');
+  ctrl.bones[0].rotation.y = Math.PI - 0.02;
+  ctrl.update(0.05, 0.2, { id: 'u16-test', animState: 'idle' });
+  assert.ok(ctrl.bones[0].rotation.y > Math.PI - 0.02, 'Bone rotation steps forward across +PI instead of whipping through 0');
+
+  ctrl.dispose();
+  resetEngine();
+});
+
+test('Step 4d: full-content hashes catch mid-blob clay, earlier stroke mirrorX, and full flipnote.src edits', () => {
+  const longA = 'A'.repeat(1000) + 'X' + 'A'.repeat(1000);
+  const longB = 'A'.repeat(1000) + 'Y' + 'A'.repeat(1000);
+  const makeA = (clayOverrides, flipSrc) => ({
+    id: 'full-hash-id',
+    kind: 'creature',
+    creature: {
+      clay: Object.assign(
+        {
+          preset: 'chibi',
+          color: '#ff94b8',
+          data: longA,
+          strokes: [
+            { tool: 'add', pos: [0.1, 0.4, 0.2], radius: 0.2, mirrorX: false, color: '#ff94b8' },
+            { tool: 'carve', pos: [-0.1, 0.6, 0.1], radius: 0.15, mirrorX: false, color: '#ff94b8' },
+            { tool: 'paint', pos: [0, 0.9, 0.3], radius: 0.12, mirrorX: false, color: '#ffffff' },
+          ],
+        },
+        clayOverrides || {}
+      ),
+      rig: { preset: 'biped', bones: buildRigPreset('biped') },
+      flipnote: { projection: 'face', frames: 4, size: 64, src: flipSrc || ('data:image/png;base64,' + longA) },
+    },
+  });
+
+  const base = makeA();
+  const kBase = computeCreatureGeoKey(base, { color: '#ff94b8' });
+
+  // Mid-blob edit on >2000 char clay.data
+  const kMid = computeCreatureGeoKey(makeA({ data: longB }), { color: '#ff94b8' });
+  assert.notEqual(kMid, kBase, 'Full clay.data hash catches single-char mid-blob mutation');
+
+  // Earlier stroke (index 0 of 3!) mirrorX flag flip
+  const mirrorStrokes = base.creature.clay.strokes.map((s, idx) => (idx === 0 ? Object.assign({}, s, { mirrorX: true }) : s));
+  const kMirror = computeCreatureGeoKey(makeA({ strokes: mirrorStrokes }), { color: '#ff94b8' });
+  assert.notEqual(kMirror, kBase, 'Full stroke hash catches mirrorX flip on earlier stroke');
+
+  // Full flipnote.src edit in middle of >2000 char data URI
+  const tkA = computeCreatureTexKey(base, { frames: 4, size: 64, src: 'data:image/png;base64,' + longA });
+  const tkB = computeCreatureTexKey(base, { frames: 4, size: 64, src: 'data:image/png;base64,' + longB });
+  assert.notEqual(tkA, tkB, 'Full flipnote.src hash catches mid-string pixel mutation');
+});
+
+test('Step 4d: charges actual decoded pixel bytes (width*height*4), rejects oversized Flipnote (> 128*16 x 128), and caches decoded clips', () => {
+  // 1) Header dimension parser + actual byte accounting
+  const validPng256x64 = makePngHeaderDataUri(256, 64);
+  assert.deepEqual(parseImageHeaderDimensions(validPng256x64), { width: 256, height: 64, format: 'png' });
+
+  const overWidthPng = makePngHeaderDataUri(128 * 16 + 1, 64);
+  const overHeightPng = makePngHeaderDataUri(256, 129);
+  const overWebp = makeWebpVp8xDataUri(128 * 16 + 1, 64);
+  assert.deepEqual(parseImageHeaderDimensions(overWebp), { width: 2049, height: 64, format: 'webp' });
+
+  const mm = createMemoryManager({ tier: 'low' });
+  let decodeCalls = 0;
+  const bipedBones = buildRigPreset('biped');
+  const sampleFrames = [
+    bipedBones.map(() => [0.1, 0.2, 0]),
+    bipedBones.map(() => [0.3, -0.2, 0.1]),
+  ];
+  const encodedWalk = encodeClip({ fps: 12, frames: sampleFrames });
+
+  registerCreatureEngine({
+    memoryManager: mm,
+    decodeClip(raw) {
+      decodeCalls += 1;
+      return decodeClip(raw);
+    },
+    evaluateRigPose: evaluateRigPose,
+  });
+
+  // Deliberately pass misleading flipnote.size: 128 while actual PNG header is 256x64 (= 65536 bytes!)
+  const assetOk = {
+    id: 'actual-bytes-cr',
+    kind: 'creature',
+    creature: {
+      clay: { preset: 'chibi', color: '#ff94b8' },
+      rig: { preset: 'biped', bones: bipedBones },
+      flipnote: { src: validPng256x64, frames: 4, fps: 8, size: 128 },
+      clips: { walk: encodedWalk },
+    },
+  };
+  const cOk = attachCreatureToGroup(new THREE.Group(), { id: 'o-ok', kind: 'creature', color: '#ff94b8' }, assetOk);
+  const geo = cOk.mesh.geometry;
+  let geoBytes = 0;
+  for (const attr of Object.values(geo.attributes)) geoBytes += attr.array.byteLength;
+  if (geo.index) geoBytes += geo.index.array.byteLength;
+  const expectedTexBytes = 256 * 64 * 4;
+  assert.equal(mm.getStats().usedBytes, geoBytes + expectedTexBytes, 'Charges actual width*height*4 pixel bytes to memoryManager');
+  assert.equal(cOk.uFlipRect.value.z, 1);
+
+  // Verify decoded clip is cached on ctrl and NEVER re-decoded across 20 updates!
+  assert.equal(decodeCalls, 1, 'Encoded clip decoded once at attachment time');
+  assert.ok(cOk.decodedClips && cOk.decodedClips.walk && cOk.decodedClips.walk.frameCount === 2);
+  for (let i = 0; i < 20; i++) {
+    cOk.update(0.016, i * 0.05, { id: 'o-ok', animState: 'run' });
+  }
+  assert.equal(decodeCalls, 1, 'Zero per-frame clip re-decoding across 20 updates');
+
+  // Verify oversized strips (PNG width > 2048, PNG height > 128, WebP width > 2048) are rejected with 0 texture bytes
+  for (const [tag, src] of [['overW-png', overWidthPng], ['overH-png', overHeightPng], ['overW-webp', overWebp]]) {
+    const mm2 = createMemoryManager({ tier: 'low' });
+    registerCreatureEngine({ memoryManager: mm2 });
+    const cBad = attachCreatureToGroup(
+      new THREE.Group(),
+      { id: tag, kind: 'creature', color: '#ff94b8' },
+      {
+        id: 'id-' + tag,
+        kind: 'creature',
+        creature: {
+          clay: { preset: 'blob', color: '#ff94b8' },
+          rig: { preset: 'blob' },
+          flipnote: { src, frames: 16, fps: 8, size: 128 },
+        },
+      }
+    );
+    assert.equal(cBad.uFlipRect.value.z, 0, tag + ' oversized Flipnote disabled cleanly');
+    assert.equal(mm2.getStats().entries, 1, tag + ' must only lease geometry, 0 oversized texture leases');
+    cBad.dispose();
+    mm2.destroy();
+  }
+
+  cOk.dispose();
+  mm.destroy();
+  resetEngine();
 });

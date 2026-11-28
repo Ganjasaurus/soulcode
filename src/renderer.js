@@ -69,7 +69,7 @@ export function buildTerrainGeometry(shape) {
     return new THREE.CylinderGeometry(0.42, 0.44, h, 10);
   }
   if (shape === 'ramp') {
-    // Slopes upward toward -Z (rot=0 faces North/+Z entry ascending to -Z high edge)
+    // Slopes upward toward -Z (rot=0 faces North: +Z low entry ascending to -Z high edge, matching terrain.js)
     const s = new THREE.Shape();
     s.moveTo(-0.5, -h * 0.5);
     s.lineTo(0.5, -h * 0.5);
@@ -77,12 +77,12 @@ export function buildTerrainGeometry(shape) {
     s.closePath();
     const g = new THREE.ExtrudeGeometry(s, { depth: 1, bevelEnabled: false, steps: 1 });
     g.translate(0, 0, -0.5);
-    g.rotateY(Math.PI / 2);
+    g.rotateY(-Math.PI / 2);
     g.computeVertexNormals();
     return g;
   }
   if (shape === 'stairs') {
-    // 4-step staircase ascending toward -Z inside 1x1x1 unit cell
+    // 4-step staircase ascending toward -Z inside 1x1x1 unit cell (matching terrain.js surfaceTop)
     const s = new THREE.Shape();
     s.moveTo(-0.5, -0.5);
     s.lineTo(0.5, -0.5);
@@ -97,7 +97,7 @@ export function buildTerrainGeometry(shape) {
     s.closePath();
     const g = new THREE.ExtrudeGeometry(s, { depth: 1, bevelEnabled: false, steps: 1 });
     g.translate(0, 0, -0.5);
-    g.rotateY(Math.PI / 2);
+    g.rotateY(-Math.PI / 2);
     g.computeVertexNormals();
     return g;
   }
@@ -235,9 +235,9 @@ function patchCutawayMaterial(material, cutUniforms) {
         '#include <common>',
         [
           '#include <common>',
-          'uniform highp vec4 uCutA;',
-          'uniform highp vec4 uCutAB;',
-          'varying highp vec4 vCut;',
+          'uniform vec4 uCutA;',
+          'uniform vec4 uCutAB;',
+          'varying vec4 vCut;',
         ].join('\n')
       )
       .replace(
@@ -260,23 +260,23 @@ function patchCutawayMaterial(material, cutUniforms) {
         '#include <common>',
         [
           '#include <common>',
-          'uniform highp vec4 uCutAB;',
-          'uniform highp vec4 uCutP;',
-          'varying highp vec4 vCut;',
+          'uniform vec4 uCutAB;',
+          'uniform vec4 uCutP;',
+          'varying vec4 vCut;',
         ].join('\n')
       )
       .replace(
         '#include <dithering_fragment>',
         [
           'if ( uCutP.z > 0.01 ) {',
-          '  highp float cutT = clamp( vCut.w, 0.0, 1.0 );',
-          '  highp vec3 cutV = vCut.xyz + uCutAB.xyz * ( vCut.w - cutT );',
+          '  float cutT = clamp( vCut.w, 0.0, 1.0 );',
+          '  vec3 cutV = vCut.xyz + uCutAB.xyz * ( vCut.w - cutT );',
           '  float hole = 1.0 - clamp( ( dot( cutV, cutV ) - uCutP.x ) * uCutP.y, 0.0, 1.0 );',
           '  hole *= clamp( ( 1.0 - vCut.w ) * uCutAB.w * 2.0, 0.0, 1.0 );',
           '  float gone = hole * uCutP.z;',
           '  if ( gone > 0.01 ) {',
-          '    highp vec2 cutP = mod( floor( gl_FragCoord.xy / uCutP.w ), 4.0 );',
-          '    highp vec2 cutQ = floor( cutP * 0.5 );',
+          '    vec2 cutP = mod( floor( gl_FragCoord.xy / uCutP.w ), 4.0 );',
+          '    vec2 cutQ = floor( cutP * 0.5 );',
           '    float bayer = fract( cutP.x * 0.5 + cutP.y * cutP.y * 0.75 ) + fract( cutQ.x * 0.5 + cutQ.y * cutQ.y * 0.75 ) * 0.25 + 0.03125;',
           '    if ( gone > bayer ) discard;',
           '  }',
@@ -441,6 +441,7 @@ export class Renderer {
     this._ctxWatch = watchContext(this.canvas, {
       onLost: (losses) => {
         this.contextLost = true;
+        this._lastTerrainVersion = -1;
         clearTimeout(this._contextTimer);
         if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof Event === 'function') {
           try { window.dispatchEvent(new Event('soulcode:memory-trim')); } catch (err) { /* noop */ }
@@ -457,15 +458,27 @@ export class Renderer {
       onRestored: (losses) => {
         clearTimeout(this._contextTimer);
         this.contextLost = false;
+        this._lastTerrainVersion = -1;
         if (this.sky) this.sky.reupload();
         if (this.vfx) this.vfx.reupload();
-        if (this.scene) this.setScene(this.scene, this.assets, this.worldConfig);
+        if (this.scene) {
+          this.setScene(this.scene, this.assets, this.worldConfig);
+          const liveMap = this._lastSim && this._lastSim.terrain && this._lastSim.terrain.map;
+          if (liveMap && liveMap !== this.scene.map) {
+            this.setTerrain(this.scene, liveMap);
+          }
+          // Keep invalidated so next draw() re-syncs against simulation.terrainVersion
+          this._lastTerrainVersion = -1;
+        }
         if (this.onContextChange) this.onContextChange('restored', losses);
       },
     });
   }
 
   _disposeWebGLResources() {
+    if (this._ctxWatch && typeof this._ctxWatch.dispose === 'function') {
+      try { this._ctxWatch.dispose(); } catch (e) { /* noop */ }
+    }
     if (this.sun && this.sun.shadow && this.sun.shadow.map) {
       try { this.sun.shadow.map.dispose(); } catch (e) { /* noop */ }
       this.sun.shadow.map = null;
@@ -496,11 +509,22 @@ export class Renderer {
     if (this.mode === '2d' || this._destroyed) return;
     clearTimeout(this._contextTimer);
     this.contextLost = false;
+    const lossCount = this._ctxWatch ? this._ctxWatch.losses : 1;
     if (this.sky) { this.sky.dispose(); this.sky = null; }
     if (this.vfx) { this.vfx.dispose(); this.vfx = null; }
     if (this.backdropTex) { this.backdropTex.dispose(); this.backdropTex = null; }
     if (this.world) this.disposeTree(this.world);
     this._disposeWebGLResources();
+    this._ctxWatch = null;
+    if (this.content) { this.content.clear(); this.content = null; }
+    if (this.terrainGroup) { this.terrainGroup.clear(); this.terrainGroup = null; }
+    if (this.pathGroup) { this.pathGroup.clear(); this.pathGroup = null; }
+    if (this.meshes) this.meshes.clear();
+    this.grid = null;
+    this.selection = null;
+    this.brushPreview = null;
+    this.lastPath = '';
+    this._lastTerrainVersion = -1;
     this.sun = null;
     this.hemi = null;
     this.rimLight = null;
@@ -524,7 +548,7 @@ export class Renderer {
       this.setBackdrop(this.worldConfig.backdropAssetId || '', this.assets);
       this.cacheTerrain2d();
     }
-    if (this.onContextChange) this.onContextChange('fallback2d', this._ctxWatch ? this._ctxWatch.losses : 1);
+    if (this.onContextChange) this.onContextChange('fallback2d', lossCount);
   }
 
   get side() { return this.camConfig.preset === 'side'; }
@@ -742,24 +766,37 @@ export class Renderer {
   }
 
   disposeTree(root) {
+    if (!root || typeof root.traverse !== 'function') return;
     const geometries = new Set();
     const materials = new Set();
     const textures = new Set();
+    const instancedMeshes = new Set();
+    const skeletons = new Set();
+    const disposedSkeletons = new Set();
+    const texKeys = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap', 'alphaMap', 'bumpMap'];
     root.traverse((o) => {
       o.userData.disposed = true;
       if (o.userData.creatureCtrl && o.userData.creatureCtrl.dispose) {
+        if (o.userData.creatureCtrl.skeleton) disposedSkeletons.add(o.userData.creatureCtrl.skeleton);
         o.userData.creatureCtrl.dispose();
         o.userData.creatureCtrl = null;
       }
       if (o.userData.mixer && o.userData.mixer.stopAllAction) o.userData.mixer.stopAllAction();
+      if (o.isInstancedMesh && typeof o.dispose === 'function') instancedMeshes.add(o);
+      if (o.isSkinnedMesh && o.skeleton && typeof o.skeleton.dispose === 'function') skeletons.add(o.skeleton);
       if (o.geometry && !o.geometry.userData.sharedToyGeo) geometries.add(o.geometry);
       const mats = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : [];
       for (let i = 0; i < mats.length; i++) {
         const m = mats[i];
         materials.add(m);
-        if (m.map && (!m.map.userData || !m.map.userData.cachedModelTexture)) textures.add(m.map);
+        for (let k = 0; k < texKeys.length; k++) {
+          const tex = m[texKeys[k]];
+          if (tex && (!tex.userData || !tex.userData.cachedModelTexture)) textures.add(tex);
+        }
       }
     });
+    skeletons.forEach((sk) => { if (!disposedSkeletons.has(sk)) sk.dispose(); });
+    instancedMeshes.forEach((im) => im.dispose());
     geometries.forEach((g) => g.dispose());
     materials.forEach((m) => m.dispose());
     textures.forEach((t) => t.dispose());
@@ -899,6 +936,7 @@ export class Renderer {
     }
 
     const textures = new Map();
+    const baseOptsMap = new Map();
     const floorMaterials = new Map();
     const wallMaterials = new Map();
     const matrix = new THREE.Matrix4();
@@ -926,16 +964,27 @@ export class Renderer {
           baseOpts.emissive = tile === 'lava' ? '#ff6a22' : '#d4429e';
           baseOpts.emissiveIntensity = 0.28;
         }
-        floorMaterials.set(tile, new THREE.MeshStandardMaterial(baseOpts));
-        const wallMat = new THREE.MeshStandardMaterial(baseOpts);
-        patchCutawayMaterial(wallMat, this._cutUniforms);
-        wallMaterials.set(tile, wallMat);
+        baseOptsMap.set(tile, baseOpts);
       }
 
       const spec = ALL_SHAPES[shape] || ALL_SHAPES.cube;
       const height = shape === 'floor' ? 0.3 : (spec.height || spec.h || 1);
       const geo = buildTerrainGeometry(shape);
-      const material = shape === 'floor' ? floorMaterials.get(tile) : wallMaterials.get(tile);
+      let material;
+      if (shape === 'floor') {
+        material = floorMaterials.get(tile);
+        if (!material) {
+          material = new THREE.MeshStandardMaterial(baseOptsMap.get(tile));
+          floorMaterials.set(tile, material);
+        }
+      } else {
+        material = wallMaterials.get(tile);
+        if (!material) {
+          material = new THREE.MeshStandardMaterial(baseOptsMap.get(tile));
+          patchCutawayMaterial(material, this._cutUniforms);
+          wallMaterials.set(tile, material);
+        }
+      }
       const batch = new THREE.InstancedMesh(geo, material, cells.length);
 
       for (let i = 0; i < cells.length; i++) {
@@ -1587,9 +1636,18 @@ export class Renderer {
     if (this.backdropTex) { this.backdropTex.dispose(); this.backdropTex = null; }
     if (this.world) this.disposeTree(this.world);
     this._disposeWebGLResources();
+    this._ctxWatch = null;
+    if (this.content) { this.content.clear(); this.content = null; }
+    if (this.terrainGroup) { this.terrainGroup.clear(); this.terrainGroup = null; }
+    if (this.pathGroup) { this.pathGroup.clear(); this.pathGroup = null; }
+    if (this.meshes) this.meshes.clear();
+    this.grid = null;
+    this.selection = null;
+    this.brushPreview = null;
     this.sun = null;
     this.hemi = null;
     this.rimLight = null;
+    this.world = null;
     if (this.canvas) this.canvas.remove();
     if (this.selectionLabel) this.selectionLabel.remove();
   }

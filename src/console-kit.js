@@ -89,9 +89,32 @@ function recount() {
   if ((before > 0) !== (S.pads > 0) && S.opts.onPadChange) S.opts.onPadChange(S.pads > 0);
 }
 
+export function readGamepads() {
+  try {
+    if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return [];
+    const raw = navigator.getGamepads();
+    return raw ? Array.from(raw) : [];
+  } catch (e) {
+    return [];
+  }
+}
+
 function list() {
-  const all = typeof navigator !== 'undefined' && navigator.getGamepads ? Array.from(navigator.getGamepads()) : [];
-  return all.filter((p) => p && p.connected !== false);
+  return readGamepads().filter((p) => p && p.connected !== false);
+}
+
+/** Sync internal button-edge history to currently held physical buttons (prevents menu re-trigger on screen transitions). */
+export function syncPadState() {
+  const pads = list();
+  const p = pads.find((g) => g.mapping === 'standard') || pads[0];
+  if (!p) {
+    S.prev.length = 0;
+    return;
+  }
+  for (let i = 0; i < BUTTONS.length; i++) {
+    const b = p.buttons && p.buttons[i];
+    S.prev[i] = b ? (typeof b === 'object' ? Boolean(b.pressed || b.value > 0.5) : b > 0.5) : false;
+  }
 }
 
 /** Resume this AudioContext on the first pad press (the press counts as a user gesture). Returns the context. */
@@ -115,14 +138,15 @@ function read() {
   if (!p) return null;
   const st = { id: p.id, mapping: p.mapping, held: {}, pressed: {}, released: {} };
   BUTTONS.forEach((name, i) => {
-    const b = p.buttons[i];
-    const v = b ? (typeof b === 'object' ? b.pressed || b.value > 0.5 : b > 0.5) : false;
+    const b = p.buttons && p.buttons[i];
+    const v = b ? (typeof b === 'object' ? Boolean(b.pressed || b.value > 0.5) : b > 0.5) : false;
     const was = !!S.prev[i];
     st.held[name] = v; st.pressed[name] = v && !was; st.released[name] = !v && was;
     S.prev[i] = v;
   });
   const dz = (v) => (Math.abs(v || 0) < 0.2 ? 0 : v);
-  st.lx = dz(p.axes[0]); st.ly = dz(p.axes[1]); st.rx = dz(p.axes[2]); st.ry = dz(p.axes[3]);
+  const axes = p.axes || [];
+  st.lx = dz(axes[0]); st.ly = dz(axes[1]); st.rx = dz(axes[2]); st.ry = dz(axes[3]);
   st.any = Object.keys(st.pressed).some((k) => st.pressed[k]);
   return st;
 }
@@ -176,16 +200,29 @@ export function exit(home = '') {
  * Never ask a WebGL canvas for a 2D context after a loss (it returns null), and never reload in a loop.
  */
 export function watchContext(canvas, hooks = {}) {
-  const w = { losses: 0 };
+  const w = { losses: 0, dispose: () => {} };
   if (!canvas || typeof canvas.addEventListener !== 'function') return w;
-  canvas.addEventListener('webglcontextlost', (e) => {
+  let detached = false;
+  const onLost = (e) => {
+    if (detached) return;
     if (e && typeof e.preventDefault === 'function') e.preventDefault();
     w.losses += 1;
     if (hooks.onLost) hooks.onLost(w.losses);
-  }, false);
-  canvas.addEventListener('webglcontextrestored', () => {
+  };
+  const onRestored = () => {
+    if (detached) return;
     if (hooks.onRestored) hooks.onRestored(w.losses);
-  }, false);
+  };
+  canvas.addEventListener('webglcontextlost', onLost, false);
+  canvas.addEventListener('webglcontextrestored', onRestored, false);
+  w.dispose = () => {
+    if (detached) return;
+    detached = true;
+    if (typeof canvas.removeEventListener === 'function') {
+      canvas.removeEventListener('webglcontextlost', onLost, false);
+      canvas.removeEventListener('webglcontextrestored', onRestored, false);
+    }
+  };
   return w;
 }
 

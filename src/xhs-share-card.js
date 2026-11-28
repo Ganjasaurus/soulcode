@@ -1,6 +1,8 @@
 // RedNote 1080x1440 (3:4) Share Card Poster Generator & Viral Loop Modal for SoulCode v2.0.
 // - Synchronously captures WebGL/2D frame via renderer.captureFrame() so preserveDrawingBuffer:false never blanks
 // - Composites a 1080x1440 (3:4) bilingual poster (game screenshot + title + metrics + optional <=600-char SOUL1: code)
+// - Only draws SOUL1: code onto poster when the FULL code fits (never draws truncated unimportable code)
+// - Emits complete byte-bounded JSON for snapshot/comment metadata
 // - Connects writeTempFile -> postNote, saveImageToPhotosAlbum, share, interactionOpenApi (post_comment), and rewardAuthor.
 // Zero external URLs, zero navigator.clipboard, zero <form>, Chrome 61 compatible.
 
@@ -8,6 +10,8 @@ import { CODEC_LIMITS, LIMITS } from './contracts.js';
 import { tRednote } from './i18n/rednote.js';
 import {
   xhsSdk,
+  utf8ByteLength,
+  buildBoundedSnapshotInfo,
   postNoteWithImage,
   saveImageDataUriToAlbum,
   shareMiniTool,
@@ -17,6 +21,70 @@ import {
   registerShareCardModalHandler,
 } from './xhs-sdk.js';
 import { encodeShareCodeFallback, decodeShareCodeFallback } from './worker.js';
+
+export var POSTER_CODE_LINE_LEN = 75;
+export var POSTER_CODE_MAX_LINES = 8;
+export var POSTER_CODE_MAX_CHARS = Math.min(
+  CODEC_LIMITS.posterMaxShareChars,
+  POSTER_CODE_LINE_LEN * POSTER_CODE_MAX_LINES
+);
+
+export function canFitFullShareCodeOnPoster(shareCode) {
+  return typeof shareCode === 'string' && shareCode.length > 0 && shareCode.length <= POSTER_CODE_MAX_CHARS;
+}
+
+export function splitPosterShareCodeLines(shareCode) {
+  if (!canFitFullShareCodeOnPoster(shareCode)) return [];
+  var lines = [];
+  for (var idx = 0; idx < shareCode.length; idx += POSTER_CODE_LINE_LEN) {
+    lines.push(shareCode.slice(idx, idx + POSTER_CODE_LINE_LEN));
+  }
+  return lines;
+}
+
+export function buildCommentAndSnapshotPayload(options) {
+  var opts = options || {};
+  var project = opts.project || { id: 'p1', name: 'SoulCode', genre: 'quest', mode: '3d', scenes: [] };
+  var shareCode = typeof opts.shareCode === 'string' ? opts.shareCode : '';
+  var baseComment = String(opts.baseContent || '').trim();
+  var maxCommentChars = Number(opts.maxCommentChars) > 0 ? Number(opts.maxCommentChars) : LIMITS.xhsPostContentChars;
+  var defaultSnapMax = (LIMITS && LIMITS.xhsSnapshotInfoBytes) || 2048;
+  var maxSnapshotBytes = Number(opts.maxSnapshotBytes) > 0 ? Number(opts.maxSnapshotBytes) : defaultSnapMax;
+
+  if (baseComment.length > maxCommentChars) {
+    baseComment = baseComment.slice(0, maxCommentChars);
+  }
+
+  // Only append shareCode to comment text if the FULL shareCode fits within maxCommentChars (never truncate SOUL1:!)
+  var commentContent = baseComment;
+  var codeIncludedInComment = false;
+  if (shareCode) {
+    var candidateComment = baseComment ? (baseComment + '\n' + shareCode) : shareCode;
+    if (candidateComment.length <= maxCommentChars) {
+      commentContent = candidateComment;
+      codeIncludedInComment = true;
+    }
+  }
+
+  var snapshotJson = buildBoundedSnapshotInfo(
+    {
+      id: project.id || 'p1',
+      name: project.name || 'SoulCode',
+      genre: project.genre || 'quest',
+      mode: project.mode || '3d',
+      scenes: Array.isArray(project.scenes) ? project.scenes.length : 1,
+      shareCode: shareCode,
+    },
+    maxSnapshotBytes
+  );
+
+  return {
+    content: commentContent,
+    codeIncludedInComment: codeIncludedInComment,
+    snapshotInfo: snapshotJson,
+    snapshotBytes: utf8ByteLength(snapshotJson),
+  };
+}
 
 function drawRoundedRect(ctx, x, y, w, h, r) {
   var rad = Math.min(r, w / 2, h / 2);
@@ -52,7 +120,7 @@ export function renderShareCardDataUrl(options) {
   var project = opts.project || { name: 'SoulCode World', mode: '3d', genre: 'quest', scenes: [{ objects: [] }], rules: { targetScore: 5 } };
   var lang = opts.lang || (typeof document !== 'undefined' && document.documentElement && document.documentElement.lang === 'en' ? 'en' : 'zh-CN');
   var shareCode = typeof opts.shareCode === 'string' ? opts.shareCode : '';
-  if (!shareCode) {
+  if (!shareCode && opts.shareCode === undefined) {
     try {
       shareCode = encodeShareCodeFallback(project, { stripAssets: true });
     } catch (e) {
@@ -189,7 +257,7 @@ export function renderShareCardDataUrl(options) {
     bx += bw + 18;
   }
 
-  // 6. Compact SOUL1: Code Box (only printed on poster if <= 600 chars per @engine-opus #19)
+  // 6. Compact SOUL1: Code Box — ONLY rendered when the FULL code fits without truncation
   drawRoundedRect(ctx, 78, 1076, 924, 210, 22);
   ctx.fillStyle = 'rgba(15, 28, 38, 0.92)';
   ctx.fill();
@@ -197,17 +265,15 @@ export function renderShareCardDataUrl(options) {
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  if (shareCode && shareCode.length <= CODEC_LIMITS.posterMaxShareChars) {
+  var codeLines = splitPosterShareCodeLines(shareCode);
+  if (codeLines.length > 0) {
     ctx.fillStyle = '#7adceb';
-    ctx.font = '700 22px system-ui, sans-serif';
-    ctx.fillText('SOUL1 GAME CODE', 108, 1118);
+    ctx.font = '700 20px system-ui, sans-serif';
+    ctx.fillText('SOUL1 GAME CODE', 108, 1110);
     ctx.fillStyle = '#d8eff6';
-    ctx.font = '500 20px monospace';
-    var lineLen = 58;
-    for (var lineIdx = 0; lineIdx < 4; lineIdx++) {
-      var slice = shareCode.slice(lineIdx * lineLen, (lineIdx + 1) * lineLen);
-      if (!slice) break;
-      ctx.fillText(slice, 108, 1156 + lineIdx * 30);
+    ctx.font = '500 16px monospace';
+    for (var lineIdx = 0; lineIdx < codeLines.length; lineIdx++) {
+      ctx.fillText(codeLines[lineIdx], 108, 1136 + lineIdx * 19);
     }
   } else {
     ctx.fillStyle = '#7adceb';
@@ -251,7 +317,7 @@ export function openShareCardModal(ctx) {
       '.xhs-card-preview-wrap::before{content:"";display:block;padding-top:133.3333%}' +
       '.xhs-card-preview{position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;display:block;object-fit:cover}' +
       '.xhs-share-fields{display:flex;flex-direction:column}.xhs-share-fields > * + *{margin-top:10px}' +
-      '.xhs-field-group{display:flex;flex-direction:column}.xhs-field-label{display:flex;align-items:center;justify-content:space-between;margin-bottom:5px;font-size:11px;font-weight:600;color:#9ab5c5}' +
+      '.xhs-field-group{display:flex;align-items:stretch;flex-direction:column}.xhs-field-label{display:flex;align-items:center;justify-content:space-between;margin-bottom:5px;font-size:11px;font-weight:600;color:#9ab5c5}' +
       '.xhs-input,.xhs-textarea{width:100%;padding:10px 12px;border:1px solid #355063;border-radius:10px;background:#0f1a24;color:#e4f4fc;font-size:12.5px;line-height:1.45}' +
       '.xhs-code-textarea{font-family:monospace;font-size:11px;background:#0c141c;color:#7ee4f7;word-break:break-all}' +
       '.xhs-modal-actions{display:flex;flex-wrap:wrap;align-items:center;margin:-4px}.xhs-modal-actions > button{margin:4px;flex:1 1 130px;min-height:44px}' +
@@ -389,11 +455,15 @@ export function openShareCardModal(ctx) {
   var commentBtn = dlg.querySelector('#xhs-comment-btn');
   if (commentBtn) {
     commentBtn.onclick = async function () {
-      var msg = (contentInput ? contentInput.value : defaultContent) + (shareCode ? '\n' + shareCode.slice(0, 1200) : '');
+      var meta = buildCommentAndSnapshotPayload({
+        project: project,
+        shareCode: shareCode,
+        baseContent: contentInput ? contentInput.value : defaultContent,
+      });
       var res = await openCommentComposer({
-        content: msg,
+        content: meta.content,
         imageDataUri: posterDataUrl,
-        snapshotInfo: shareCode.slice(0, 1800),
+        snapshotInfo: meta.snapshotInfo,
       });
       toast(res && res.ok ? tRednote('share.commentOpened', lang) : tRednote('share.unsupported', lang));
     };
@@ -441,6 +511,12 @@ export function openShareCardModal(ctx) {
 registerShareCardModalHandler(openShareCardModal);
 
 export default {
+  POSTER_CODE_LINE_LEN: POSTER_CODE_LINE_LEN,
+  POSTER_CODE_MAX_LINES: POSTER_CODE_MAX_LINES,
+  POSTER_CODE_MAX_CHARS: POSTER_CODE_MAX_CHARS,
+  canFitFullShareCodeOnPoster: canFitFullShareCodeOnPoster,
+  splitPosterShareCodeLines: splitPosterShareCodeLines,
+  buildCommentAndSnapshotPayload: buildCommentAndSnapshotPayload,
   renderShareCardDataUrl: renderShareCardDataUrl,
   openShareCardModal: openShareCardModal,
 };

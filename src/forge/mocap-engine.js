@@ -507,6 +507,22 @@ export function createMocapEngine(opts) {
   let lastTs = 0;
   let unbindGyroFn = null;
   let forcedExpression = null;
+  let camGen = 0;
+
+  function stopTracks(s) {
+    if (s && typeof s.getTracks === 'function') {
+      const tracks = s.getTracks();
+      for (let i = 0; i < tracks.length; i++) {
+        try {
+          if (tracks[i] && typeof tracks[i].stop === 'function') {
+            tracks[i].stop();
+          }
+        } catch (e) {
+          // Ignore track cleanup errors.
+        }
+      }
+    }
+  }
 
   let currentTracking = {
     headYaw: 0, headPitch: 0, headRoll: 0,
@@ -531,24 +547,14 @@ export function createMocapEngine(opts) {
   }
 
   function stopCamera() {
+    camGen++;
     if (rafId && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(rafId);
     }
     rafId = 0;
     lastTs = 0;
 
-    if (stream && typeof stream.getTracks === 'function') {
-      const tracks = stream.getTracks();
-      for (let i = 0; i < tracks.length; i++) {
-        try {
-          if (tracks[i] && typeof tracks[i].stop === 'function') {
-            tracks[i].stop();
-          }
-        } catch (e) {
-          // Ignore track cleanup errors.
-        }
-      }
-    }
+    stopTracks(stream);
     stream = null;
 
     if (videoEl) {
@@ -608,6 +614,7 @@ export function createMocapEngine(opts) {
     }
 
     stopCamera();
+    const gen = ++camGen;
     onStatus('requesting');
 
     const constraints = {
@@ -616,31 +623,47 @@ export function createMocapEngine(opts) {
     };
 
     return media.getUserMedia(constraints).then(function onStream(s) {
-      stream = s;
-      mode = 'camera';
-      lumaBuf = new Uint8Array(MOCAP_WIDTH * MOCAP_HEIGHT);
-
-      if (typeof document !== 'undefined' && document && typeof document.createElement === 'function') {
-        videoEl = cameraOpts && cameraOpts.video ? cameraOpts.video : document.createElement('video');
-        videoEl.muted = true;
-        videoEl.playsInline = true;
-        videoEl.srcObject = s;
-        if (typeof videoEl.play === 'function') {
-          const playRes = videoEl.play();
-          if (playRes && typeof playRes.catch === 'function') playRes.catch(function ignore() {});
-        }
-        canvasEl = document.createElement('canvas');
-        canvasEl.width = MOCAP_WIDTH;
-        canvasEl.height = MOCAP_HEIGHT;
-        ctx2d = canvasEl.getContext('2d');
-        if (typeof requestAnimationFrame === 'function') {
-          rafId = requestAnimationFrame(cameraLoop);
-        }
+      if (gen !== camGen) {
+        stopTracks(s);
+        return { ok: false, error: 'aborted' };
       }
+      try {
+        stream = s;
+        mode = 'camera';
+        lumaBuf = new Uint8Array(MOCAP_WIDTH * MOCAP_HEIGHT);
 
-      onStatus('camera');
-      return { ok: true, stream: s, video: videoEl };
+        if (typeof document !== 'undefined' && document && typeof document.createElement === 'function') {
+          videoEl = cameraOpts && cameraOpts.video ? cameraOpts.video : document.createElement('video');
+          videoEl.muted = true;
+          videoEl.playsInline = true;
+          videoEl.srcObject = s;
+          if (typeof videoEl.play === 'function') {
+            const playRes = videoEl.play();
+            if (playRes && typeof playRes.catch === 'function') playRes.catch(function ignore() {});
+          }
+          canvasEl = document.createElement('canvas');
+          canvasEl.width = MOCAP_WIDTH;
+          canvasEl.height = MOCAP_HEIGHT;
+          ctx2d = canvasEl.getContext('2d');
+          if (typeof requestAnimationFrame === 'function') {
+            rafId = requestAnimationFrame(cameraLoop);
+          }
+        }
+
+        onStatus('camera');
+        return { ok: true, stream: s, video: videoEl };
+      } catch (setupErr) {
+        if (stream !== s) stopTracks(s);
+        stopCamera();
+        mode = 'puppet';
+        onStatus('error');
+        onError(setupErr);
+        return { ok: false, reason: 'setup', error: setupErr };
+      }
     }, function onDenied(err) {
+      if (gen !== camGen) {
+        return { ok: false, error: 'aborted' };
+      }
       stopCamera();
       mode = 'puppet';
       onStatus('denied');
@@ -721,6 +744,7 @@ export function createMocapEngine(opts) {
 
   function onVisibilityChange() {
     if (typeof document !== 'undefined' && document && document.visibilityState === 'hidden') {
+      camGen++;
       stopCamera();
     }
   }
@@ -732,6 +756,7 @@ export function createMocapEngine(opts) {
   }
 
   function destroy() {
+    camGen++;
     stopCamera();
     stopGyro();
     if (boundVis && typeof document !== 'undefined' && document && typeof document.removeEventListener === 'function') {

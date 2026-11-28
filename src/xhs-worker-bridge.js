@@ -3,7 +3,9 @@
 //   spawns classic Dedicated Worker ('./worker.js') enforcing max-1 quota, mandatory
 //   w.offTerminate() + w.terminate() on errors, hidden postMessage protection, and automatic
 //   respawn + RPC replay after 30s background reclamation (w.onTerminate('system')).
-// - On XHS < 9.53, hidden/SecurityError, QuotaExceededError, or --no-worker singlethread build:
+// - Keeps a replayable Uint8Array copy before passing fresh cloned ArrayBuffer(s) to postMessage
+//   transfer lists so 30s background reclaim replay and 8s timeout retries never hit a detached buffer.
+// - On XHS < 9.53, unknown/0 version, hidden/SecurityError, QuotaExceededError, or --no-worker build:
 //   seamlessly executes tasks via InProcessWorkerShim on the main thread.
 
 import { WORKER_RPC_TYPES, registerPlatform } from './contracts.js';
@@ -11,6 +13,74 @@ import { getRawXhs, getSyncClientVersion, getBuildVersion, isClientVersionAtLeas
 import { executeWorkerTask } from './worker.js';
 
 var ALLOW_WORKER = typeof __XHS_ALLOW_WORKER__ !== 'undefined' ? Boolean(__XHS_ALLOW_WORKER__) : true;
+
+export function cloneReplayablePayload(val) {
+  if (val === null || val === undefined || typeof val !== 'object') {
+    return val;
+  }
+  if (val instanceof Uint8Array) {
+    return new Uint8Array(val);
+  }
+  if (typeof ArrayBuffer !== 'undefined' && val instanceof ArrayBuffer) {
+    return val.slice(0);
+  }
+  if (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView && ArrayBuffer.isView(val)) {
+    var sliceBuf = val.buffer.slice(val.byteOffset, val.byteOffset + val.byteLength);
+    return new val.constructor(sliceBuf);
+  }
+  if (Array.isArray(val)) {
+    var arr = new Array(val.length);
+    for (var i = 0; i < val.length; i++) {
+      arr[i] = cloneReplayablePayload(val[i]);
+    }
+    return arr;
+  }
+  var out = {};
+  var keys = Object.keys(val);
+  for (var k = 0; k < keys.length; k++) {
+    var key = keys[k];
+    out[key] = cloneReplayablePayload(val[key]);
+  }
+  return out;
+}
+
+function collectTransferBuffers(val, list) {
+  if (!val || typeof val !== 'object') return;
+  if (typeof ArrayBuffer !== 'undefined') {
+    if (val instanceof ArrayBuffer) {
+      if (list.indexOf(val) === -1) list.push(val);
+      return;
+    }
+    if (ArrayBuffer.isView && ArrayBuffer.isView(val) && val.buffer) {
+      if (list.indexOf(val.buffer) === -1) list.push(val.buffer);
+      return;
+    }
+  }
+  if (Array.isArray(val)) {
+    for (var i = 0; i < val.length; i++) {
+      collectTransferBuffers(val[i], list);
+    }
+    return;
+  }
+  var keys = Object.keys(val);
+  for (var k = 0; k < keys.length; k++) {
+    collectTransferBuffers(val[keys[k]], list);
+  }
+}
+
+function buildFreshTransferEnvelope(entry) {
+  var clonedPayload = cloneReplayablePayload(entry.payloadSnap);
+  var msg = {
+    id: entry.id,
+    type: entry.type,
+    payload: clonedPayload,
+  };
+  var transfer = [];
+  if (entry.useTransfer) {
+    collectTransferBuffers(clonedPayload, transfer);
+  }
+  return { msg: msg, transfer: transfer };
+}
 
 function createInProcessShim() {
   var shim = {
@@ -115,7 +185,7 @@ export function createWorkerHost(opts) {
     for (var i = 0; i < ids.length; i++) {
       var entry = inflight[ids[i]];
       if (!entry || entry.sent) continue;
-      dispatchRaw(entry.msg, entry.transfer, entry);
+      dispatchEntry(entry);
     }
   }
 
@@ -125,7 +195,7 @@ export function createWorkerHost(opts) {
       var entry = inflight[ids[i]];
       if (!entry) continue;
       entry.sent = false;
-      dispatchRaw(entry.msg, entry.transfer, entry);
+      dispatchEntry(entry);
     }
   }
 
@@ -168,7 +238,8 @@ export function createWorkerHost(opts) {
     var xhs = getRawXhs();
     if (xhs) {
       var cv = getSyncClientVersion();
-      if (cv !== null && cv < 9530) return false;
+      // Fail closed on unknown/0 version or < 9530 inside XHS
+      if (cv === null || cv < 9530) return false;
     }
     cleanupNativeWorker();
     try {
@@ -189,40 +260,55 @@ export function createWorkerHost(opts) {
     }
   }
 
-  function dispatchRaw(msg, transfer, entry) {
-    if (destroyed) return;
+  function dispatchEntry(entry) {
+    if (destroyed || !entry) return;
     var isHidden = typeof document !== 'undefined' && (document.visibilityState === 'hidden' || Boolean(document.hidden));
-    if (isHidden && nativeWorker) {
-      // Never call worker.postMessage while hidden in XHS container; queue until visible or use shim
+    if (isHidden && (nativeWorker || pendingRecoverOnVisible)) {
+      // Never call worker.postMessage while hidden in XHS container; queue until visible
       pendingRecoverOnVisible = true;
+      entry.sent = false;
       return;
     }
     if (nativeWorker) {
       try {
-        if (entry) entry.sent = true;
-        if (transfer && transfer.length) nativeWorker.postMessage(msg, transfer);
-        else nativeWorker.postMessage(msg);
+        // Create a fresh cloned ArrayBuffer envelope from entry.payloadSnap so entry.payloadSnap is never detached
+        var env = buildFreshTransferEnvelope(entry);
+        entry.sent = true;
+        if (env.transfer.length) nativeWorker.postMessage(env.msg, env.transfer);
+        else nativeWorker.postMessage(env.msg);
         return;
       } catch (e) {
-        if (entry) entry.sent = false;
+        entry.sent = false;
         activateShim('main-thread-fallback');
       }
     }
     if (shim) {
-      if (entry) entry.sent = true;
-      shim.postMessage(msg);
+      entry.sent = true;
+      shim.postMessage({
+        id: entry.id,
+        type: entry.type,
+        payload: cloneReplayablePayload(entry.payloadSnap),
+      });
       return;
     }
 
     var chooseAndSend = function (canTryWorker) {
+      if (destroyed) return;
       if (ALLOW_WORKER && canTryWorker && trySpawnNativeWorker()) {
-        dispatchRaw(msg, transfer, entry);
+        dispatchEntry(entry);
+        return;
+      }
+      if (pendingRecoverOnVisible) {
         return;
       }
       activateShim(ALLOW_WORKER ? 'main-thread-fallback' : 'single-thread');
-      if (shim) {
-        if (entry) entry.sent = true;
-        shim.postMessage(msg);
+      if (shim && !entry.sent) {
+        entry.sent = true;
+        shim.postMessage({
+          id: entry.id,
+          type: entry.type,
+          payload: cloneReplayablePayload(entry.payloadSnap),
+        });
       }
     };
 
@@ -232,11 +318,13 @@ export function createWorkerHost(opts) {
     }
     var xhs = getRawXhs();
     var syncCv = getSyncClientVersion();
-    if (!xhs || syncCv !== null) {
-      chooseAndSend(!xhs || syncCv >= 9530);
+    if (!xhs) {
+      chooseAndSend(true);
+    } else if (syncCv !== null) {
+      chooseAndSend(syncCv >= 9530);
     } else {
       getBuildVersion().then(function (bv) {
-        chooseAndSend(bv === null || isClientVersionAtLeast(bv, 9530));
+        chooseAndSend(isClientVersionAtLeast(bv, 9530));
       });
     }
   }
@@ -269,24 +357,38 @@ export function createWorkerHost(opts) {
     onmessage: null,
     onerror: null,
     postMessage: function (payload, transfer) {
-      dispatchRaw(payload, transfer, null);
+      if (destroyed) return;
+      var cloned = cloneReplayablePayload(payload);
+      var entry = {
+        id: (payload && payload.id) || 0,
+        type: (payload && payload.type) || '',
+        payloadSnap: (payload && payload.payload !== undefined) ? cloneReplayablePayload(payload.payload) : cloned,
+        useTransfer: Boolean(transfer && transfer.length),
+        sent: false,
+      };
+      if (nativeWorker) {
+        var env = buildFreshTransferEnvelope(entry);
+        var rawMsg = (payload && payload.type !== undefined && payload.id !== undefined) ? env.msg : cloned;
+        if (env.transfer.length) nativeWorker.postMessage(rawMsg, env.transfer);
+        else nativeWorker.postMessage(rawMsg);
+      } else if (shim) {
+        shim.postMessage(cloned);
+      }
     },
     call: function (type, payload, transferList) {
       return new Promise(function (resolve, reject) {
+        // Take a replayable Uint8Array snapshot BEFORE any postMessage transfer can detach caller buffers
+        var payloadSnap = cloneReplayablePayload(payload);
         if (destroyed) {
-          try {
-            resolve(executeWorkerTask(type, payload));
-          } catch (e) {
-            reject(e);
-          }
+          reject(new Error('Worker terminated'));
           return;
         }
         var id = ++reqSeq;
-        var msg = { id: id, type: type, payload: payload };
         var entry = {
           id: id,
-          msg: msg,
-          transfer: transferList || null,
+          type: type,
+          payloadSnap: payloadSnap,
+          useTransfer: Boolean(transferList && transferList.length),
           sent: false,
           resolve: resolve,
           reject: reject,
@@ -294,7 +396,8 @@ export function createWorkerHost(opts) {
             if (Object.prototype.hasOwnProperty.call(inflight, id)) {
               delete inflight[id];
               try {
-                resolve(executeWorkerTask(type, payload));
+                // Retry on main thread using intact replayable payloadSnap (never detached!)
+                resolve(executeWorkerTask(type, cloneReplayablePayload(payloadSnap)));
               } catch (err) {
                 reject(err);
               }
@@ -302,27 +405,47 @@ export function createWorkerHost(opts) {
           }, config.timeoutMs || 8000),
         };
         inflight[id] = entry;
-        dispatchRaw(msg, transferList, entry);
+        dispatchEntry(entry);
       });
     },
     reclaimForTest: function () {
       if (nativeWorker) {
         cleanupNativeWorker();
-        pendingRecoverOnVisible = true;
-        mode = 'worker-reclaimed';
-        notifyModeChange();
+      }
+      pendingRecoverOnVisible = true;
+      mode = 'worker-reclaimed';
+      notifyModeChange();
+    },
+    recoverFromReclaimForTest: function () {
+      if (destroyed) return;
+      if (pendingRecoverOnVisible && !nativeWorker) {
+        if (trySpawnNativeWorker()) {
+          replayAllInflight();
+        } else {
+          activateShim('main-thread-fallback');
+          replayAllInflight();
+        }
+      } else {
+        replayAllInflight();
       }
     },
     terminate: function () {
       destroyed = true;
       cleanupNativeWorker();
       if (shim) shim.terminate();
-      var ids = Object.keys(inflight);
-      for (var i = 0; i < ids.length; i++) {
-        var entry = inflight[ids[i]];
-        if (entry && entry.timer) clearTimeout(entry.timer);
-      }
+      var currentInflight = inflight;
       inflight = Object.create(null);
+      var ids = Object.keys(currentInflight);
+      for (var i = 0; i < ids.length; i++) {
+        var entry = currentInflight[ids[i]];
+        if (!entry) continue;
+        if (entry.timer) clearTimeout(entry.timer);
+        if (typeof entry.reject === 'function') {
+          try {
+            entry.reject(new Error('Worker terminated'));
+          } catch (e) {}
+        }
+      }
     },
   };
 

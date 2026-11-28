@@ -70,16 +70,16 @@ test('MemoryManager detects valid tier, tracks LRU + refcounts, and invokes disp
   assert.ok(pressureHits.length >= 1, 'pressure callback fires above 85%');
 
   // Temp entries & pooled buffers cleared by purgeTemp()
-  mm.acquire('temp:scratch', 100, () => ({ id: 't' }), (v) => disposed.push(v.id));
+  mm.acquire('temp:scratch', 30, () => ({ id: 't' }), (v) => disposed.push(v.id));
   mm.release('temp:scratch');
-  const buf = mm.poolBuffer('f32', 64);
+  const buf = mm.poolBuffer('f32', 16);
   buf[0] = 42;
   assert.equal(mm.releaseBuffer(buf), true);
-  assert.equal(mm.getStats().pooledBytes, 256);
-  const reused = mm.poolBuffer('f32', 64);
+  assert.equal(mm.getStats().pooledBytes, 64);
+  const reused = mm.poolBuffer('f32', 16);
   assert.equal(reused, buf);
   assert.equal(reused[0], 0, 'pooled buffer zero-filled on reuse');
-  mm.releaseBuffer(reused);
+  assert.equal(mm.releaseBuffer(reused), true);
 
   const purged = mm.purgeTemp();
   assert.equal(purged.evictedCount, 1);
@@ -453,11 +453,24 @@ test('createMocapEngine requests camera ONLY on startCamera(), stops all tracks 
 
 // ---------- 5. model.js Creature Validation ----------
 
+function makePngDataUri(width, height) {
+  const b = Buffer.alloc(33);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b, 0);
+  b.writeUInt32BE(13, 8);
+  b.write('IHDR', 12, 'ascii');
+  b.writeUInt32BE(width, 16);
+  b.writeUInt32BE(height, 20);
+  b[24] = 8;
+  b[25] = 6;
+  return 'data:image/png;base64,' + b.toString('base64');
+}
+
 test('validateProject accepts valid encoded & lazy-preset creature assets and rejects over-budget or untrusted ones', () => {
   const field = createClayVolume('chibi', 28, '#ff9ec4');
   const encodedClay = encodeClayVolume(field);
   const clipStr = encodeClip([buildRigPreset('biped').map(() => [0.2, -0.1, 0.05])], { fps: 15 });
-  const tinyPng = 'data:image/png;base64,' + Buffer.from('PNGDATA1234567890').toString('base64');
+  const thumbPng = makePngDataUri(64, 64);
+  const stripPng = makePngDataUri(256, 64);
 
   const p = makeProject('blank');
   p.assets = [
@@ -465,11 +478,11 @@ test('validateProject accepts valid encoded & lazy-preset creature assets and re
       id: 'cr_encoded',
       name: 'Sculpted Mochi',
       kind: 'creature',
-      thumb: tinyPng,
+      thumb: thumbPng,
       creature: {
         clay: encodedClay,
         flipnote: {
-          src: tinyPng,
+          src: stripPng,
           frames: 4,
           fps: 6,
           size: 64,
@@ -533,38 +546,41 @@ test('validateProject accepts valid encoded & lazy-preset creature assets and re
 
 // ---------- 5b. Step 4b QA Regression Tests ----------
 
-test('MemoryManager acquire updates existing entry bytes delta and purgeTemp evicts temp:, -temp:, and {temp:true}', () => {
+test('MemoryManager acquire updates existing entry bytes delta and purgeTemp evicts temp: and {temp:true} while preserving durable keys', () => {
   const disposed = [];
   const mm = createMemoryManager({ budgetBytes: 4 * 1024 * 1024, autoBind: false });
 
   // Re-acquire same key with updated byte size (512 KiB -> 1024 KiB -> 256 KiB)
-  mm.acquire('forge-temp:preview', 512000, () => ({ id: 'p' }), (v) => disposed.push(v.id));
+  mm.acquire('temp:forge-preview', 512000, () => ({ id: 'p' }), (v) => disposed.push(v.id));
   assert.equal(mm.getStats().usedBytes, 512000);
-  mm.acquire('forge-temp:preview', 1024000, () => ({ id: 'p2' }), () => {});
+  mm.acquire('temp:forge-preview', 1024000, () => ({ id: 'p2' }), () => {});
   assert.equal(mm.getStats().usedBytes, 1024000);
-  mm.acquire('forge-temp:preview', 256000, () => ({ id: 'p3' }), () => {});
+  mm.acquire('temp:forge-preview', 256000, () => ({ id: 'p3' }), () => {});
   assert.equal(mm.getStats().usedBytes, 256000);
 
-  // Add temp: prefix and explicit { temp: true } entries, plus a persistent non-temp entry
+  // Add temp: prefix and explicit { temp: true } entries, plus persistent durable entries (including '-temp:' substring)
   mm.acquire('temp:scratch-a', 100000, () => ({ id: 'a' }), (v) => disposed.push(v.id));
   mm.acquire('custom-preview', 200000, () => ({ id: 'b' }), (v) => disposed.push(v.id), { temp: true });
   mm.acquire('clay:keep', 300000, () => ({ id: 'keep' }), (v) => disposed.push(v.id));
-  assert.equal(mm.getStats().usedBytes, 856000);
+  mm.acquire('creature-temp:1', 150000, () => ({ id: 'durable' }), (v) => disposed.push(v.id));
+  assert.equal(mm.getStats().usedBytes, 1006000);
 
-  // purgeTemp() must evict all 3 temp entries (even with active refcounts) and preserve non-temp entry
+  // purgeTemp() must evict ONLY the 3 temp entries and preserve both clay:keep and creature-temp:1
   const res = mm.purgeTemp();
   assert.equal(res.evictedCount, 3);
   assert.equal(res.evictedBytes, 556000);
-  assert.equal(mm.has('forge-temp:preview'), false);
+  assert.equal(mm.has('temp:forge-preview'), false);
   assert.equal(mm.has('temp:scratch-a'), false);
   assert.equal(mm.has('custom-preview'), false);
   assert.equal(mm.has('clay:keep'), true);
-  assert.equal(mm.getStats().usedBytes, 300000);
+  assert.equal(mm.has('creature-temp:1'), true);
+  assert.equal(mm.getStats().usedBytes, 450000);
   assert.ok(disposed.indexOf('p') >= 0 && disposed.indexOf('a') >= 0 && disposed.indexOf('b') >= 0);
+  assert.equal(disposed.indexOf('durable'), -1);
 
   // Separate temp-only manager drops cleanly back to 0 bytes
   const mm2 = createMemoryManager({ budgetBytes: 2 * 1024 * 1024, autoBind: false });
-  mm2.acquire('forge-temp:preview', 306128, () => ({}), () => {});
+  mm2.acquire('temp:preview', 306128, () => ({}), () => {});
   mm2.acquire('temp:scratch', 12000, () => ({}), () => {});
   mm2.acquire('ephemeral', 8000, () => ({}), () => {}, { temp: true });
   mm2.purgeTemp();
@@ -639,15 +655,282 @@ test('buildClayMeshData(field, "face") masks lower body & back to 0 and maps uvM
   }
 });
 
+// ---------- 5c. Step 4d Astra Max 6.2 P0/P1 Regression Tests ----------
+
+test('MemoryManager destroy() disposes all entries (refs>0 & 0-byte) and releaseBuffer enforces budget + WeakSet aliasing', () => {
+  const disposed = [];
+  const mm = createMemoryManager({ budgetBytes: 512, autoBind: false });
+
+  mm.acquire('keep:ref', 256, () => ({ id: 'ref' }), (v) => disposed.push(v.id));
+  mm.retain('keep:ref'); // refs = 2
+  mm.acquire('keep:zero', 0, () => ({ id: 'zero' }), (v) => disposed.push(v.id));
+
+  // Pool a 128-byte buffer (256 + 128 = 384 <= 512 -> accepted)
+  const f32 = mm.poolBuffer('f32', 32); // 128 bytes
+  assert.equal(mm.releaseBuffer(f32), true);
+  assert.equal(mm.getStats().pooledBytes, 128);
+  assert.ok(Math.abs(mm.getStats().ratio - 384 / 512) < 1e-6, 'ratio includes usedBytes + pooledBytes');
+
+  // Double-return of the same buffer must be rejected
+  assert.equal(mm.releaseBuffer(f32), false);
+  // Aliased view over the exact same underlying ArrayBuffer must also be rejected
+  const alias = new Uint8Array(f32.buffer);
+  assert.equal(mm.releaseBuffer(alias), false);
+  assert.equal(mm.getStats().pooledBytes, 128);
+
+  // A 256-byte buffer would exceed budgetBytes (256 + 128 + 256 = 640 > 512) -> rejected
+  const tooBig = new Float32Array(64); // 256 bytes
+  assert.equal(mm.releaseBuffer(tooBig), false);
+
+  // Popping f32 removes it from WeakSet so it can be cleanly returned again
+  const popped = mm.poolBuffer('f32', 32);
+  assert.equal(popped, f32);
+  assert.equal(mm.releaseBuffer(popped), true);
+
+  // destroy() must dispose EVERY entry including positive-ref and 0-byte entries
+  mm.destroy();
+  assert.ok(disposed.indexOf('ref') >= 0, 'destroy disposes positive-ref entry');
+  assert.ok(disposed.indexOf('zero') >= 0, 'destroy disposes 0-byte entry');
+  assert.equal(mm.getStats().entries, 0);
+  assert.equal(mm.getStats().usedBytes, 0);
+  assert.equal(mm.getStats().pooledBytes, 0);
+});
+
+test('createMocapEngine camGen aborts late getUserMedia streams on stopCamera(), destroy(), visibilitychange, stale rejections, and setup errors', async () => {
+  const bones = buildRigPreset('biped');
+  const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const origDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+
+  const listeners = Object.create(null);
+  let visState = 'visible';
+  let throwOnCreateEl = false;
+  const mockDoc = {
+    get visibilityState() { return visState; },
+    addEventListener: (ev, fn) => {
+      if (!listeners[ev]) listeners[ev] = [];
+      listeners[ev].push(fn);
+    },
+    removeEventListener: (ev, fn) => {
+      if (!listeners[ev]) return;
+      const idx = listeners[ev].indexOf(fn);
+      if (idx >= 0) listeners[ev].splice(idx, 1);
+    },
+    createElement: (tag) => {
+      if (throwOnCreateEl) throw new Error('DOM setup boom');
+      if (tag === 'video') {
+        return { muted: false, playsInline: false, srcObject: null, pause: () => {}, play: () => Promise.resolve() };
+      }
+      return { width: 0, height: 0, getContext: () => ({ drawImage: () => {}, getImageData: () => ({ data: new Uint8ClampedArray(MOCAP_WIDTH * MOCAP_HEIGHT * 4) }) }) };
+    },
+  };
+
+  let pendingResolve = null;
+  let pendingReject = null;
+  const mockMedia = {
+    getUserMedia: () => new Promise((resolve, reject) => {
+      pendingResolve = resolve;
+      pendingReject = reject;
+    }),
+  };
+
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: mockMedia } });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: mockDoc });
+
+  try {
+    const errors = [];
+    const statuses = [];
+    const engine = createMocapEngine({
+      bones: bones,
+      onError: (e) => errors.push(e),
+      onStatus: (s) => statuses.push(s),
+    });
+
+    // Case 1: stopCamera() called while getUserMedia() is pending -> late stream tracks stopped
+    let stopped1 = 0;
+    const p1 = engine.startCamera();
+    engine.stopCamera();
+    pendingResolve({ getTracks: () => [{ stop: () => { stopped1++; } }, { stop: () => { stopped1++; } }] });
+    const r1 = await p1;
+    assert.equal(r1.ok, false);
+    assert.equal(r1.error, 'aborted');
+    assert.equal(stopped1, 2, 'late stream tracks stopped on stopCamera race');
+    assert.equal(engine.getStatus(), 'idle');
+
+    // Case 2: visibilitychange(hidden) while getUserMedia() is pending -> late stream tracks stopped
+    let stopped2 = 0;
+    const p2 = engine.startCamera();
+    visState = 'hidden';
+    (listeners.visibilitychange || []).slice().forEach((fn) => fn());
+    pendingResolve({ getTracks: () => [{ stop: () => { stopped2++; } }] });
+    const r2 = await p2;
+    assert.equal(r2.ok, false);
+    assert.equal(r2.error, 'aborted');
+    assert.equal(stopped2, 1, 'late stream stopped when tab hidden before resolve');
+    visState = 'visible';
+
+    // Case 3: stale rejection after stopCamera() does not trigger onError or denied status
+    const errCountBefore = errors.length;
+    const p3 = engine.startCamera();
+    engine.stopCamera();
+    pendingReject(new Error('NotAllowedError'));
+    const r3 = await p3;
+    assert.equal(r3.ok, false);
+    assert.equal(r3.error, 'aborted');
+    assert.equal(errors.length, errCountBefore, 'stale rejection must not call onError');
+
+    // Case 4: setup error inside onStream stops all tracks and cleans up
+    let stopped4 = 0;
+    throwOnCreateEl = true;
+    const p4 = engine.startCamera();
+    pendingResolve({ getTracks: () => [{ stop: () => { stopped4++; } }, { stop: () => { stopped4++; } }] });
+    const r4 = await p4;
+    assert.equal(r4.ok, false);
+    assert.equal(r4.reason, 'setup');
+    assert.equal(stopped4, 2, 'tracks stopped on DOM/canvas setup failure');
+    throwOnCreateEl = false;
+
+    // Case 5: destroy() while getUserMedia() is pending -> late stream stopped & listener removed
+    let stopped5 = 0;
+    const p5 = engine.startCamera();
+    engine.destroy();
+    pendingResolve({ getTracks: () => [{ stop: () => { stopped5++; } }] });
+    const r5 = await p5;
+    assert.equal(r5.ok, false);
+    assert.equal(r5.error, 'aborted');
+    assert.equal(stopped5, 1, 'late stream stopped on destroy()');
+    assert.equal((listeners.visibilitychange || []).length, 0, 'visibilitychange listener cleaned up on destroy');
+  } finally {
+    if (origNav) Object.defineProperty(globalThis, 'navigator', origNav);
+    else delete globalThis.navigator;
+    if (origDoc) Object.defineProperty(globalThis, 'document', origDoc);
+    else delete globalThis.document;
+  }
+});
+
+test('clay-engine preserves negative SDF sign, symmetric mirrored holes, pigment-only changed flag, and manifold 48^3 remesh', () => {
+  // 1. Sub-quantum negative SDF (-0.001) survives encodeClayVolume -> decodeClayVolume as strictly < 0
+  const field = createClayVolume('orb', 24, '#ff9ec4');
+  const mid = 12 + 12 * 24 + 12 * 24 * 24;
+  field.values[mid] = -0.001;
+  field.values[mid + 1] = 0;
+  const dec = decodeClayVolume(encodeClayVolume(field));
+  assert.ok(dec.values[mid] < 0, 'tiny negative SDF must stay strictly < 0 after Int8 roundtrip, got ' + dec.values[mid]);
+  assert.ok(dec.values[mid + 1] > 0, 'zero SDF must decode strictly > 0, got ' + dec.values[mid + 1]);
+
+  // 2. Mirrored hole tool produces exact X-symmetric SDF across the volume
+  const holeField = createClayVolume('orb', 24, '#ff9ec4');
+  const hDelta = applyClayStroke(holeField, {
+    tool: 'hole',
+    pos: [0.22, 0.05, 0],
+    radius: 0.25,
+    strength: 0.9,
+    mirrorX: true,
+    dir: [0, 0, 1],
+  });
+  assert.equal(hDelta.changed, true);
+  const n = holeField.size[0];
+  let maxAsym = 0;
+  for (let z = 0; z < n; z++) {
+    for (let y = 0; y < n; y++) {
+      for (let x = 0; x < n; x++) {
+        const a = holeField.values[x + y * n + z * n * n];
+        const b = holeField.values[(n - 1 - x) + y * n + z * n * n];
+        const diff = Math.abs(a - b);
+        if (diff > maxAsym) maxAsym = diff;
+      }
+    }
+  }
+  assert.ok(maxAsym < 1e-5, 'mirrored hole must be X-symmetric, max asymmetry=' + maxAsym);
+
+  // 3. Pigment-only change on add inside existing interior marks changed = true and undoes cleanly
+  const pigField = createClayVolume('orb', 24, '#ff9ec4');
+  const hist = createClayHistory(8);
+  const beforePigs = new Uint8Array(pigField.pigment);
+  // First push an interior add with same color so SDF reaches steady state inside orb
+  applyClayStroke(pigField, { tool: 'add', pos: [0, 0, 0], radius: 0.2, strength: 1.0, color: '#ff9ec4' });
+  const snapPigs = new Uint8Array(pigField.pigment);
+  // Second add at exact same interior location with a different color (SDF change is tiny/zero, pigment changes)
+  const pigDelta = applyClayStroke(pigField, { tool: 'add', pos: [0, 0, 0], radius: 0.2, strength: 0.5, color: '#11cc88' });
+  assert.equal(pigDelta.changed, true, 'pigment-only change on add must set changed=true');
+  hist.push(pigDelta);
+  assert.equal(hist.undo(pigField), true);
+  assert.deepEqual(pigField.pigment, snapPigs, 'undo restores pigment-only add change');
+  assert.equal(beforePigs.length, snapPigs.length);
+
+  // 4. Watertight boundary enclosure preserved after extreme add stroke near border
+  const edgeField = createClayVolume('orb', 24, '#ff9ec4');
+  applyClayStroke(edgeField, { tool: 'add', pos: [1.15, 0, 0], radius: 0.6, strength: 1.0, color: '#ff9ec4' });
+  for (let z = 0; z < 24; z++) {
+    for (let y = 0; y < 24; y++) {
+      for (let x = 0; x < 24; x++) {
+        if (x === 0 || y === 0 || z === 0 || x === 23 || y === 23 || z === 23) {
+          assert.ok(edgeField.values[x + y * 24 + z * 24 * 24] > 0, 'outer shell stays positive');
+        }
+      }
+    }
+  }
+
+  // 5. 48^3 high-res volume remeshes within caps AND produces a closed 2-manifold indexed mesh (every directed edge has its opposite twin)
+  const hiRes = createClayVolume('chibi', FORGE_LIMITS.maxClayGrid, '#ff9ec4');
+  const hiMesh = buildClayMeshData(hiRes, 'face');
+  assert.ok(hiMesh.vertexCount > 100 && hiMesh.vertexCount <= FORGE_LIMITS.maxClayVertices);
+  assert.ok(hiMesh.triangleCount > 100 && hiMesh.triangleCount <= FORGE_LIMITS.maxClayTriangles);
+  const edgeCounts = new Map();
+  for (let t = 0; t < hiMesh.triangleCount; t++) {
+    const a = hiMesh.indices[t * 3];
+    const b = hiMesh.indices[t * 3 + 1];
+    const c = hiMesh.indices[t * 3 + 2];
+    assert.ok(a !== b && b !== c && c !== a, 'no degenerate triangles after SDF resampling remesh');
+    const edges = [[a, b], [b, c], [c, a]];
+    for (let e = 0; e < 3; e++) {
+      const ek = edges[e][0] + '>' + edges[e][1];
+      edgeCounts.set(ek, (edgeCounts.get(ek) || 0) + 1);
+    }
+  }
+  let boundaryEdges = 0;
+  edgeCounts.forEach((cnt, ek) => {
+    const parts = ek.split('>');
+    const twin = parts[1] + '>' + parts[0];
+    if (cnt !== 1 || edgeCounts.get(twin) !== 1) boundaryEdges++;
+  });
+  assert.equal(boundaryEdges, 0, '48^3 remeshed SDF surface must be watertight closed manifold');
+});
+
+test('evaluateRigPose uses shortest-path angle lerp across +/-PI and accepts pre-decoded clips directly', () => {
+  const bones = buildRigPreset('blob');
+  const frame0 = bones.map(() => [3.0, -3.0, 0]);
+  const frame1 = bones.map(() => [-3.0, 3.0, 0]);
+  const preDecodedObj = { fps: 10, frames: [frame0, frame1] };
+
+  // Halfway between frame 0 (t=0) and frame 1 (t=0.1) is t=0.05 -> shortest arc wraps through +/-PI
+  const midObj = evaluateRigPose(bones, preDecodedObj, 0.05, 'idle');
+  assert.ok(Math.abs(midObj[0].rot[0]) > 3.05, 'X angle +3 -> -3 interpolates near +/-PI, got ' + midObj[0].rot[0]);
+  assert.ok(Math.abs(midObj[0].rot[1]) > 3.05, 'Y angle -3 -> +3 interpolates near +/-PI, got ' + midObj[0].rot[1]);
+
+  // Raw frame array works directly too (defaults to 15 fps -> halfway at t = 0.5 / 15)
+  const midArr = evaluateRigPose(bones, [frame0, frame1], 0.5 / 15, 'idle');
+  assert.ok(Math.abs(midArr[0].rot[0]) > 3.05, 'raw frames array interpolates via shortest arc');
+
+  // Matches encoded string clip result
+  const encoded = encodeClip([frame0, frame1], { fps: 10 });
+  const midStr = evaluateRigPose(bones, encoded, 0.05, 'idle');
+  assert.ok(Math.abs(Math.abs(midStr[0].rot[0]) - Math.abs(midObj[0].rot[0])) < 0.05);
+});
+
 // ---------- 6. Chrome 61 / RedNote Hygiene Scan ----------
 
-test('forge-core sources have zero Chrome 61, RedNote, or privacy hazards', () => {
+test('engine & forge-core sources have zero Chrome 61, RedNote, or privacy hazards', () => {
   const files = [
     '../src/memory-manager.js',
     '../src/forge/clay-engine.js',
     '../src/forge/rig-engine.js',
     '../src/forge/mocap-engine.js',
     '../src/model.js',
+    '../src/codec.js',
+    '../src/terrain.js',
+    '../src/simulation.js',
+    '../src/logic.js',
+    '../src/soulscript.js',
   ];
   const forbidden = [
     'eval(',

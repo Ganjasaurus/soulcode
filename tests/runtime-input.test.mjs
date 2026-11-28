@@ -7,9 +7,15 @@ import {
   clearChannel,
   mergeInputChannels,
   pollGamepadState,
+  createPadSuppressState,
+  readGamepads,
   syncMuteButtonState,
   playerStyles,
 } from '../src/runtime.js';
+import {
+  readGamepads as ckReadGamepads,
+  syncPadState as ckSyncPadState,
+} from '../src/console-kit.js';
 import { DICT, renderTranslate } from '../src/i18n/render.js';
 import { BANNED_MODERATION_TERMS, PLATFORM_CSS_VARS } from '../src/contracts.js';
 
@@ -258,7 +264,18 @@ test('Chrome 61 & RedNote static safety across all render-owned files and player
     'src/console-kit.js',
     'src/clai-loader.js',
     'src/i18n/render.js',
+    'src/creature-runtime.js',
   ];
+  const strictChrome61 = new Set([
+    'src/models3d.js',
+    'src/sky.js',
+    'src/vfx.js',
+    'src/renderer.js',
+    'src/runtime.js',
+    'src/standalone.js',
+    'src/console-kit.js',
+    'src/creature-runtime.js',
+  ]);
   for (const rel of files) {
     const src = readFileSync(new URL('../' + rel, import.meta.url), 'utf8');
     assert.equal(/https?:\/\//i.test(src), false, rel + ' must not contain http(s):// literals');
@@ -266,5 +283,182 @@ test('Chrome 61 & RedNote static safety across all render-owned files and player
     assert.equal(/\bqueueMicrotask\s*\(/.test(src), false, rel + ' must not use queueMicrotask');
     assert.equal(/Object\.fromEntries\s*\(/.test(src), false, rel + ' must not use Object.fromEntries');
     assert.equal(/<form\b/i.test(src), false, rel + ' must not contain <form>');
+    if (strictChrome61.has(rel)) {
+      assert.equal(/\?\.|\?\?/.test(src), false, rel + ' must not use ?. or ??');
+      assert.equal(/\.at\s*\(/.test(src), false, rel + ' must not use .at(');
+      assert.equal(/\bfetch\s*\(/.test(src), false, rel + ' must not call fetch(');
+      assert.equal(/\beval\s*\(/.test(src), false, rel + ' must not call eval(');
+    }
+  }
+});
+
+test('Step 4d: readGamepads guards SecurityError in runtime.js and console-kit.js without crashing loop', () => {
+  const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const origRaf = globalThis.requestAnimationFrame;
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      getGamepads() {
+        const err = new Error('Access to Gamepad API denied by Permissions-Policy');
+        err.name = 'SecurityError';
+        throw err;
+      },
+    },
+  });
+  globalThis.requestAnimationFrame = () => 1;
+
+  try {
+    assert.deepEqual(readGamepads(), []);
+    assert.deepEqual(ckReadGamepads(), []);
+    assert.doesNotThrow(() => ckSyncPadState());
+
+    const session = Object.create(GameSession.prototype);
+    session.destroyed = false;
+    session.paused = false;
+    session.project = { camera: { preset: 'iso' }, rules: { targetScore: 5, timeLimit: 0 } };
+    session.channels = createInputChannels();
+    session.input = mergeInputChannels(session.channels);
+    session._padPrev = { a: false, b: false, menu: false, up: false, down: false, left: false, right: false };
+    session._padSuppress = createPadSuppressState();
+    session.overlay = { hidden: true };
+    session._cardButtons = [];
+    session._cardActions = [];
+    session._creatureAnims = new Map();
+    session._prevCreaturePos = new Map();
+    session.last = 0;
+    session._unlockAudio = () => {};
+    session._updateOverlays = () => {};
+    session.updateHud = () => {};
+    session.renderer = { vfx: { consumeHitstop: () => false }, draw: () => {} };
+    let updated = 0;
+    session.sim = { objects: [], update() { updated += 1; } };
+
+    assert.doesNotThrow(() => session.loop(16));
+    assert.equal(updated, 1);
+  } finally {
+    if (origNav) Object.defineProperty(globalThis, 'navigator', origNav);
+    globalThis.requestAnimationFrame = origRaf;
+  }
+});
+
+test('Step 4d: analog stick preserves graded moveX/moveZ without setting digital D-pad directional flags', () => {
+  const ch = createInputChannels();
+  const prev = { a: false, b: false, menu: false, up: false, down: false, left: false, right: false };
+  const sup = createPadSuppressState();
+
+  // Slight analog stick tilt (no D-pad pressed)
+  const slightPad = makePad({ axes: [0.45, -0.35, 0, 0] });
+  pollGamepadState(slightPad, ch.gamepad, prev, 0.25, sup);
+  assert.equal(ch.gamepad.right, false, 'Analog stick X must NOT set digital right flag');
+  assert.equal(ch.gamepad.left, false);
+  assert.equal(ch.gamepad.up, false, 'Analog stick Y must NOT set digital up flag');
+  assert.equal(ch.gamepad.down, false);
+
+  const mergedAnalog = mergeInputChannels(ch);
+  assert.equal(mergedAnalog.right, false);
+  assert.equal(mergedAnalog.up, false);
+  const expectedX = (0.45 - 0.25) / 0.75;
+  const expectedZ = -((0.35 - 0.25) / 0.75);
+  assert.ok(Math.abs(mergedAnalog.moveX - expectedX) < 1e-6, 'Preserves graded analog moveX');
+  assert.ok(Math.abs(mergedAnalog.moveZ - expectedZ) < 1e-6, 'Preserves graded analog moveZ');
+
+  // Digital D-pad sets directional flags and full-speed axis
+  const dpadPad = makePad({ buttons: { 15: true, 12: true } });
+  pollGamepadState(dpadPad, ch.gamepad, prev, 0.25, sup);
+  assert.equal(ch.gamepad.right, true);
+  assert.equal(ch.gamepad.up, true);
+  const mergedDpad = mergeInputChannels(ch);
+  assert.equal(mergedDpad.right, true);
+  assert.equal(mergedDpad.up, true);
+});
+
+test('Step 4d: per-button suppression blocks Start/Card(A)/Pause(B,Menu) bleed while preserving independent RT/RB bindings', () => {
+  const simLog = [];
+  const session = Object.create(GameSession.prototype);
+  session.destroyed = false;
+  session.paused = false;
+  session.onPauseChange = () => {};
+  session.project = { camera: { preset: 'iso' }, rules: { targetScore: 5, timeLimit: 0 } };
+  session.channels = createInputChannels();
+  session.input = mergeInputChannels(session.channels);
+  session._padPrev = { a: false, b: false, menu: false, up: false, down: false, left: false, right: false };
+  session._padSuppress = createPadSuppressState();
+  session._padRaw = createPadSuppressState();
+  session._padLastRx = 0;
+  session._isPauseCard = false;
+  session.overlay = { hidden: true };
+  session._cardButtons = [];
+  session._cardActions = [];
+  session._cardIndex = 0;
+  session._creatureAnims = new Map();
+  session._prevCreaturePos = new Map();
+  session.last = 0;
+  session.t = (k) => k;
+  session.note = () => {};
+  session._unlockAudio = () => {};
+  session._updateOverlays = () => {};
+  session.updateHud = () => {};
+  session.renderer = { vfx: { consumeHitstop: () => false }, draw: () => {} };
+  session.sim = {
+    objects: [],
+    update(_dt, inp) {
+      simLog.push({ action: inp.action, jump: inp.jump, dash: inp.dash });
+    },
+  };
+
+  let activePad = makePad({ buttons: { 0: true, 1: true, 9: true } }); // A, B, Menu held at Start!
+  const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const origRaf = globalThis.requestAnimationFrame;
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { getGamepads: () => [activePad] },
+  });
+  globalThis.requestAnimationFrame = () => 1;
+
+  try {
+    // Seed initial held physical buttons as GameSession constructor / standalone Start does
+    session._seedHeldGamepadButtons(null);
+    assert.equal(session._padSuppress.a, true);
+    assert.equal(session._padSuppress.b, true);
+    assert.equal(session._padSuppress.menu, true);
+
+    // Frame 1: A, B, Menu still held -> zero jump/action/dash/pause bleed!
+    session.loop(16);
+    assert.equal(session.paused, false, 'Held Menu at start must NOT immediately open pause');
+    assert.deepEqual(simLog[0], { action: false, jump: false, dash: false });
+
+    // Frame 2: A and B STILL suppressed, but player presses independent RT (7) and RB (5)!
+    activePad = makePad({ buttons: { 0: true, 1: true, 5: true, 7: true } });
+    session.loop(32);
+    assert.equal(simLog[1].action, true, 'Independent RT still triggers action while A is suppressed');
+    assert.equal(simLog[1].jump, false, 'Suppressed A still blocks jump');
+    assert.equal(simLog[1].dash, true, 'Independent RB still triggers dash while B is suppressed');
+
+    // Frame 3: Release everything -> clears suppression
+    activePad = makePad({});
+    session.loop(48);
+    assert.equal(session._padSuppress.a, false);
+    assert.equal(session._padSuppress.b, false);
+    assert.equal(session._padSuppress.menu, false);
+
+    // Simulate Pause Card open, then close with B (button 1) -> B must NOT bleed dash into gameplay!
+    session.paused = true;
+    session._isPauseCard = true;
+    session.overlay.hidden = false;
+    session._cardButtons = [{ id: 'resume' }];
+    session._cardActions = [{ label: 'Resume', action: () => {} }];
+    activePad = makePad({ buttons: { 1: true } });
+    session.loop(64);
+    assert.equal(session.paused, false, 'B closed pause card');
+    assert.equal(session._padSuppress.b, true, 'B is suppressed until released');
+    assert.equal(simLog[simLog.length - 1].dash, false, 'Pause close B must NOT bleed dash on same frame');
+
+    // Next frame: B still held + RB pressed -> RB still dashes!
+    activePad = makePad({ buttons: { 1: true, 5: true } });
+    session.loop(80);
+    assert.equal(simLog[simLog.length - 1].dash, true, 'RB still dashes while B is suppressed');
+  } finally {
+    if (origNav) Object.defineProperty(globalThis, 'navigator', origNav);
+    globalThis.requestAnimationFrame = origRaf;
   }
 });

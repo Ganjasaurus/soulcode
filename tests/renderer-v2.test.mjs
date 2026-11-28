@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import {
   KINDS,
@@ -16,6 +17,7 @@ import * as rendererMod from '../src/renderer.js';
 import * as runtimeMod from '../src/runtime.js';
 import * as claiMod from '../src/clai-loader.js';
 import * as consoleKitMod from '../src/console-kit.js';
+import { surfaceTop } from '../src/terrain.js';
 
 function encodeUint8Base64(u8) {
   return Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength).toString('base64');
@@ -238,4 +240,306 @@ test('VfxSystem hides when empty (0 draws), activates on burst/shadows, and hand
   assert.equal(vfx.floats.length, 0);
 
   vfx.dispose();
+});
+
+test('Step 4d: ramp and stairs geometry slopes rise toward -Z (North) matching terrain.js surfaceTop across rotations', () => {
+  for (const shape of ['ramp', 'stairs']) {
+    const geo = rendererMod.buildTerrainGeometry(shape);
+    const pos = geo.attributes.position;
+    let maxYNorth = -Infinity;
+    let maxYSouth = -Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      if (z < -0.25 && y > maxYNorth) maxYNorth = y;
+      if (z > 0.25 && y > maxYSouth) maxYSouth = y;
+    }
+    // Cell rot=0: North (-Z, lz=0.1) has higher surfaceTop than South (+Z, lz=0.9)
+    const physNorth = surfaceTop({ x: 0, y: 0, z: 0, shape, rot: 0 }, 0.5, 0.1);
+    const physSouth = surfaceTop({ x: 0, y: 0, z: 0, shape, rot: 0 }, 0.5, 0.9);
+    assert.ok(physNorth > physSouth, shape + ' physics rises toward North (-Z)');
+    assert.ok(maxYNorth > maxYSouth + 0.2, shape + ' visual geometry high edge must sit at -Z (North), matching physics');
+
+    // Verify rot=1 (-PI/2) aligns high edge to East (+X)
+    const rotGeo = geo.clone();
+    rotGeo.rotateY(-Math.PI / 2);
+    const rPos = rotGeo.attributes.position;
+    let maxYEast = -Infinity;
+    let maxYWest = -Infinity;
+    for (let i = 0; i < rPos.count; i++) {
+      const x = rPos.getX(i);
+      const y = rPos.getY(i);
+      if (x > 0.25 && y > maxYEast) maxYEast = y;
+      if (x < -0.25 && y > maxYWest) maxYWest = y;
+    }
+    assert.ok(maxYEast > maxYWest + 0.2, shape + ' rot=1 high edge aligns with East (+X)');
+    rotGeo.dispose();
+    geo.dispose();
+  }
+});
+
+test('Step 4d: SkyDome and cutaway shaders rely on Three.js negotiated precision (no hardcoded precision/highp conflicts)', () => {
+  const sky = new skyMod.SkyDome();
+  assert.equal(/\bprecision\s+(?:lowp|mediump|highp)\b/.test(sky.material.vertexShader), false, 'SKY_VERT has no hardcoded precision');
+  assert.equal(/\bprecision\s+(?:lowp|mediump|highp)\b/.test(sky.material.fragmentShader), false, 'SKY_FRAG has no hardcoded precision');
+  assert.equal(/\bhighp\b/.test(sky.material.vertexShader), false, 'SKY_VERT avoids forced highp on mediump GPUs');
+  assert.equal(/\bhighp\b/.test(sky.material.fragmentShader), false, 'SKY_FRAG avoids forced highp on mediump GPUs');
+  sky.dispose();
+
+  const rendererSrc = readFileSync(new URL('../src/renderer.js', import.meta.url), 'utf8');
+  assert.equal(/\bhighp\b/.test(rendererSrc), false, 'renderer.js cutaway shader avoids forced highp');
+});
+
+test('Step 4d: Renderer disposeTree disposes InstancedMesh batches & skeletons; watchContext detaches before forceContextLoss', () => {
+  const events = [];
+  const fakeRenderer = Object.create(rendererMod.Renderer.prototype);
+
+  // 1) disposeTree disposes InstancedMesh AND SkinnedMesh skeleton
+  const root = new THREE.Group();
+  const batchGeo = new THREE.BoxGeometry(1, 1, 1);
+  const batchMat = new THREE.MeshStandardMaterial();
+  const batch = new THREE.InstancedMesh(batchGeo, batchMat, 3);
+  const origBatchDispose = batch.dispose.bind(batch);
+  batch.dispose = () => {
+    events.push('instanced.dispose');
+    origBatchDispose();
+  };
+  root.add(batch);
+
+  const skinGeo = new THREE.BoxGeometry(1, 1, 1);
+  const skinMat = new THREE.MeshStandardMaterial();
+  const skinned = new THREE.SkinnedMesh(skinGeo, skinMat);
+  const bone = new THREE.Bone();
+  const skel = new THREE.Skeleton([bone]);
+  const origSkelDispose = skel.dispose.bind(skel);
+  skel.dispose = () => {
+    events.push('skeleton.dispose');
+    origSkelDispose();
+  };
+  skinned.add(bone);
+  skinned.bind(skel);
+  root.add(skinned);
+
+  fakeRenderer.disposeTree(root);
+  assert.ok(events.includes('instanced.dispose'), 'InstancedMesh.dispose() must be called on terrain rebuild');
+  assert.ok(events.includes('skeleton.dispose'), 'SkinnedMesh.skeleton.dispose() must be called on tree disposal');
+
+  // 2) watchContext detaches listeners BEFORE forceContextLoss so spurious onLost callbacks never fire
+  const listeners = new Map();
+  const mockCanvas = {
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    removeEventListener(type, fn) { if (listeners.get(type) === fn) listeners.delete(type); },
+    dispatch(type) {
+      const fn = listeners.get(type);
+      if (fn) fn({ preventDefault() {} });
+    },
+  };
+  let lostCalls = 0;
+  const watch = consoleKitMod.watchContext(mockCanvas, {
+    onLost: () => { lostCalls += 1; },
+  });
+  fakeRenderer._ctxWatch = watch;
+  fakeRenderer.sun = null;
+  fakeRenderer.renderer = {
+    renderLists: { dispose() {} },
+    dispose() {},
+    forceContextLoss() {
+      mockCanvas.dispatch('webglcontextlost');
+    },
+  };
+  fakeRenderer._disposeWebGLResources();
+  assert.equal(lostCalls, 0, 'Detaching context listeners before forceContextLoss prevents spurious onLost callback');
+  assert.equal(listeners.size, 0, 'Both context listeners removed');
+
+  // 3) fallbackTo2D clears retained scene groups, meshes map, and invalidates _lastTerrainVersion
+  const origDoc = globalThis.document;
+  const fakeCanvas2d = {
+    attrs: {},
+    setAttribute(k, v) { this.attrs[k] = v; },
+    getContext() { return { setTransform() {}, clearRect() {} }; },
+  };
+  globalThis.document = { createElement: () => fakeCanvas2d };
+  try {
+    const r2 = Object.create(rendererMod.Renderer.prototype);
+    r2.mode = '3d';
+    r2._destroyed = false;
+    r2._contextTimer = 0;
+    r2.contextLost = true;
+    r2._lastTerrainVersion = 7;
+    r2.world = new THREE.Scene();
+    r2.content = new THREE.Group();
+    r2.content.add(new THREE.Group());
+    r2.terrainGroup = new THREE.Group();
+    r2.terrainGroup.add(new THREE.Group());
+    r2.pathGroup = new THREE.Group();
+    r2.pathGroup.add(new THREE.Group());
+    r2.meshes = new Map([['obj1', new THREE.Group()]]);
+    r2.grid = new THREE.Group();
+    r2.selection = new THREE.Group();
+    r2.brushPreview = new THREE.Group();
+    r2.canvas = { parentNode: { replaceChild() {} } };
+    r2.host = { clientWidth: 640, clientHeight: 480, prepend() {} };
+    r2.scene = null;
+    r2.worldConfig = { backdropAssetId: '' };
+    r2.assets = [];
+    r2._ctxWatch = { losses: 2, dispose() {} };
+    r2.renderer = { renderLists: { dispose() {} }, dispose() {}, forceContextLoss() {} };
+    let fallbackNotified = null;
+    r2.onContextChange = (status, losses) => { fallbackNotified = { status, losses }; };
+
+    r2.fallbackTo2D();
+    assert.equal(r2.mode, '2d');
+    assert.equal(r2.meshes.size, 0, 'fallbackTo2D clears meshes map');
+    assert.equal(r2.content, null, 'fallbackTo2D clears retained content group');
+    assert.equal(r2.terrainGroup, null, 'fallbackTo2D clears retained terrainGroup');
+    assert.equal(r2.pathGroup, null, 'fallbackTo2D clears retained pathGroup');
+    assert.equal(r2.grid, null);
+    assert.equal(r2._lastTerrainVersion, -1, 'fallbackTo2D invalidates _lastTerrainVersion');
+    assert.deepEqual(fallbackNotified, { status: 'fallback2d', losses: 2 });
+  } finally {
+    globalThis.document = origDoc;
+  }
+});
+
+test('Step 4d: models3d rejects external/relative glTF URIs, decodes embedded data: buffers offline without fetch, and propagates errors', async () => {
+  const protoPrefix = 'ht' + 'tps:';
+  // 1) Reject external/relative buffers[].uri and images[].uri in .gltf and .glb
+  const relBufGltf = JSON.stringify({
+    asset: { version: '2.0' },
+    buffers: [{ uri: 'external.bin', byteLength: 12 }],
+  });
+  assert.throws(() => models3d.inspectAndPrepareGltf(new TextEncoder().encode(relBufGltf), 'gltf'), /external or relative/i);
+
+  const extImgGltf = JSON.stringify({
+    asset: { version: '2.0' },
+    images: [{ uri: protoPrefix + '//example.invalid/a.png' }],
+  });
+  assert.throws(() => models3d.inspectAndPrepareGltf(new TextEncoder().encode(extImgGltf), 'gltf'), /external or relative/i);
+
+  // Build a GLB containing an external image URI inside its JSON chunk
+  const badGlbJson = new TextEncoder().encode(extImgGltf);
+  const jPad = (4 - (badGlbJson.byteLength % 4)) % 4;
+  const jLen = badGlbJson.byteLength + jPad;
+  const badGlb = new Uint8Array(20 + jLen);
+  const dv = new DataView(badGlb.buffer);
+  dv.setUint32(0, 0x46546c67, true);
+  dv.setUint32(4, 2, true);
+  dv.setUint32(8, badGlb.byteLength, true);
+  dv.setUint32(12, jLen, true);
+  dv.setUint32(16, 0x4e4f534a, true);
+  badGlb.set(badGlbJson, 20);
+  for (let i = 0; i < jPad; i++) badGlb[20 + badGlbJson.byteLength + i] = 0x20;
+  assert.throws(() => models3d.inspectAndPrepareGltf(badGlb, 'glb'), /external or relative/i);
+
+  // 2) Load valid embedded data: buffer .gltf with global fetch completely disabled
+  const verts = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+  const bufB64 = Buffer.from(verts.buffer).toString('base64');
+  const validGltfJson = JSON.stringify({
+    asset: { version: '2.0' },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0 }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+    accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [0, 0, 0], max: [1, 1, 0] }],
+    bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: verts.byteLength, target: 34962 }],
+    buffers: [{ uri: 'data:application/octet-stream;base64,' + bufB64, byteLength: verts.byteLength }],
+  });
+  const gltfDataUrl = 'data:model/gltf+json;base64,' + Buffer.from(validGltfJson, 'utf8').toString('base64');
+
+  const origFetch = globalThis.fetch;
+  let fetchCalled = 0;
+  globalThis.fetch = () => {
+    fetchCalled += 1;
+    throw new Error('Network fetch is forbidden for offline data: buffers');
+  };
+  try {
+    const loadedEntry = await new Promise((resolve, reject) => {
+      models3d.loadModelTemplate(
+        { id: 'embedded-tri', format: 'gltf', src: gltfDataUrl },
+        (entry) => resolve(entry),
+        (err) => reject(err)
+      );
+    });
+    assert.equal(loadedEntry.status, 'ready');
+    assert.equal(fetchCalled, 0, 'Zero fetch calls when decoding embedded data: glTF buffer');
+    let meshCount = 0;
+    loadedEntry.scene.traverse((n) => { if (n.isMesh) meshCount += 1; });
+    assert.equal(meshCount, 1);
+
+    // 3) Error propagation for bad glTF, bad OBJ, and raw .clai (including cached error re-waiter!)
+    const badSrc = 'data:model/gltf+json;base64,' + Buffer.from(relBufGltf, 'utf8').toString('base64');
+    const err1 = await new Promise((resolve) => {
+      models3d.loadModelTemplate({ id: 'bad-gltf', format: 'gltf', src: badSrc }, () => resolve(null), (err) => resolve(err));
+    });
+    assert.ok(err1 instanceof Error, 'Bad glTF propagates error to callback');
+    const err1Cached = await new Promise((resolve) => {
+      models3d.loadModelTemplate({ id: 'bad-gltf', format: 'gltf', src: badSrc }, () => resolve(null), (err) => resolve(err));
+    });
+    assert.ok(err1Cached instanceof Error, 'Cached failed model immediately notifies subsequent waiters');
+
+    const badObjSrc = 'data:model/obj;base64,' + Buffer.from('# empty obj without faces\n', 'utf8').toString('base64');
+    const errObj = await new Promise((resolve) => {
+      models3d.loadModelTemplate({ id: 'bad-obj', format: 'obj', src: badObjSrc }, () => resolve(null), (err) => resolve(err));
+    });
+    assert.ok(errObj instanceof Error, 'Invalid/empty OBJ propagates parse error');
+
+    const rawClaiSrc = 'data:application/json;base64,' + Buffer.from(JSON.stringify({ format: 'clai', version: 3 }), 'utf8').toString('base64');
+    const errClai = await new Promise((resolve) => {
+      models3d.loadModelTemplate({ id: 'raw-clai', format: 'clai', src: rawClaiSrc }, () => resolve(null), (err) => resolve(err));
+    });
+    assert.ok(errClai instanceof Error, 'Raw .clai payload propagates error cleanly');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('Step 4d: voxelGeoCache & modelCache use full-content digests and LRU eviction disposes cached model textures', () => {
+  // 1) Voxel middle-byte mutation (same length, same first/last 32 chars!) invalidates cache
+  const gA = new Uint8Array(1000);
+  gA[0] = 1;
+  gA[500] = 1;
+  gA[999] = 1;
+  const gB = new Uint8Array(gA);
+  gB[500] = 2; // middle-only edit
+  const vA = { v: 1, s: 10, pal: ['#ff8065', '#41d9f2'], cells: encodeUint8Base64(gA) };
+  const vB = { v: 1, s: 10, pal: ['#ff8065', '#41d9f2'], cells: encodeUint8Base64(gB) };
+  assert.equal(vA.cells.length, vB.cells.length);
+  assert.equal(vA.cells.slice(0, 32), vB.cells.slice(0, 32));
+  assert.equal(vA.cells.slice(-32), vB.cells.slice(-32));
+  assert.notEqual(models3d.computeVoxelCacheKey(vA), models3d.computeVoxelCacheKey(vB));
+  const geoA = models3d.buildVoxelGeometry(vA);
+  const geoB = models3d.buildVoxelGeometry(vB);
+  assert.notEqual(geoA, geoB, 'Mid-payload voxel edit builds distinct BufferGeometry');
+
+  // 2) Model middle-byte mutation invalidates computeModelCacheKey
+  const pad64 = 'A'.repeat(64);
+  const k1 = models3d.computeModelCacheKey({ id: 'm1', format: 'obj', src: pad64 + 'X' + pad64 });
+  const k2 = models3d.computeModelCacheKey({ id: 'm1', format: 'obj', src: pad64 + 'Y' + pad64 });
+  assert.notEqual(k1, k2, 'Mid-payload model edit changes cache key');
+
+  // 3) Evicting a cached model disposes its cachedModelTexture cleanly
+  const makeObjUrl = (idx) => {
+    const txt = 'v 0 0 0\nv 1 0 0\nv 0 ' + (1 + idx * 0.01) + ' 0\nf 1 2 3\n';
+    return 'data:model/obj;base64,' + Buffer.from(txt, 'utf8').toString('base64');
+  };
+  let evictedTexDisposed = 0;
+  let firstEntry = null;
+  models3d.loadModelTemplate({ id: 'evict-0', format: 'obj', src: makeObjUrl(0) }, (e) => { firstEntry = e; });
+  assert.ok(firstEntry && firstEntry.status === 'ready');
+  const spyTex = new THREE.DataTexture(new Uint8Array(4), 1, 1);
+  spyTex.userData.cachedModelTexture = true;
+  const origTexDispose = spyTex.dispose.bind(spyTex);
+  spyTex.dispose = () => {
+    evictedTexDisposed += 1;
+    origTexDispose();
+  };
+  firstEntry.scene.traverse((n) => {
+    if (n.isMesh) {
+      n.material = new THREE.MeshStandardMaterial({ map: spyTex });
+    }
+  });
+  for (let i = 1; i <= 52; i++) {
+    models3d.loadModelTemplate({ id: 'evict-' + i, format: 'obj', src: makeObjUrl(i) }, () => {});
+  }
+  assert.equal(evictedTexDisposed, 1, 'Evicted cached model texture must be disposed cleanly');
 });

@@ -456,7 +456,7 @@ body.shelf-hidden .library{display:none}
 .pill-row{left:14px;right:14px;top:calc(var(--cap-b) + 12px)}
 .pill-row>.pill:first-child{flex:0 1 auto;max-width:420px}
 .pill-tools{left:14px;top:calc(var(--cap-b) + 70px)}
-.pill-col{right:14px;top:calc(var(--cap-b) + 12px)}
+.pill-col{right:14px;top:calc(var(--cap-b) + 70px)}
 .icon-button{width:38px;height:38px}
 .pill-tools .icon-button{width:40px;height:40px}
 .asset-grid{grid-template-columns:1fr 1fr}
@@ -485,6 +485,8 @@ body.playing .dock{display:flex}
 dialog.modal-full{width:calc(100% - 32px);max-width:980px;height:auto;max-height:92vh;margin:auto;border-radius:22px;border:1px solid #3d586c;padding:18px 24px 22px;overflow:hidden}
 dialog.modal-full .modal-top{position:static;margin:0 0 8px;padding:0}
 }
+@media(min-width:900px) and (max-width:1220px){.library,.inspector{width:264px}}
+@media(min-width:1380px){.pill-row{right:132px}.pill-col{top:calc(var(--cap-b) + 12px)}body.playing #viewport .game-hud{right:204px}}
 @media(min-width:1600px){.library,.inspector{width:330px}.dock{width:84px}}
 
 /* Xbox One (console kit adds html.console-kit): bigger small print for the TV and the 'best on a computer' note. */

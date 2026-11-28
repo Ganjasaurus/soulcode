@@ -1,12 +1,23 @@
 // Standalone self-contained HTML Game Player entry point (bundled into dist/player.js & dist/assets/player-pack.js).
 // - P3 Fix: persists mute state across game restarts and keeps #mute-game label & aria-pressed synced.
 // - Xbox One ready: wires console-kit start() + menu() on #start-screen so A launches the game with a controller.
-// - Chrome 61 / ES2017 & RedNote safe: zero fetch(), zero globalThis, zero external URLs.
+// - Chrome 61 / ES2017 & RedNote safe: zero network requests, zero globalThis, zero external URLs.
 
 import './audio-synth.js';
-import { GameSession, playerStyles, syncMuteButtonState } from './runtime.js';
+import {
+  GameSession,
+  playerStyles,
+  syncMuteButtonState,
+  readGamepads,
+  captureHeldPadButtons,
+} from './runtime.js';
 import { validateProject } from './model.js';
-import { start as startConsoleKit, menu as registerConsoleMenu } from './console-kit.js';
+import {
+  start as startConsoleKit,
+  menu as registerConsoleMenu,
+  pad as getConsolePad,
+  syncPadState,
+} from './console-kit.js';
 import { renderTranslate } from './i18n/render.js';
 
 const projectNode = document.getElementById('soulcode-project');
@@ -43,20 +54,40 @@ function syncMuteUi() {
   syncMuteButtonState(muteBtn, muted, t);
 }
 
+function collectHeldPadButtonsForStart() {
+  const pads = readGamepads();
+  const gp = pads.find((p) => p && p.connected !== false) || null;
+  const held = captureHeldPadButtons(gp);
+  const ckPad = getConsolePad();
+  if (ckPad && (ckPad.held || ckPad.pressed)) {
+    const keys = Object.keys(held);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if ((ckPad.held && ckPad.held[k]) || (ckPad.pressed && ckPad.pressed[k])) {
+        held[k] = true;
+      }
+    }
+  }
+  return held;
+}
+
 function start() {
   if (session) session.destroy();
   if (startScreen) startScreen.hidden = true;
+  const heldButtons = collectHeldPadButtonsForStart();
   session = new GameSession({
     host,
     project,
     muted,
     lang,
     t,
+    suppressPadButtons: heldButtons,
     onStop: () => {
       if (session) {
         session.destroy();
         session = null;
       }
+      syncPadState();
       if (startScreen) startScreen.hidden = false;
       if (startPlayBtn && typeof startPlayBtn.focus === 'function') {
         try { startPlayBtn.focus({ preventScroll: true }); } catch (e) { startPlayBtn.focus(); }

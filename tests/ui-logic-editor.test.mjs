@@ -558,3 +558,45 @@ test('mount: falls back to built-in dictionary when ctx.t returns the key', () =
   assert.ok(ed.root.children[0].innerHTML.indexOf('Chips') > 0);
   ed.destroy();
 });
+
+test('Step 4d regression: setRules binds {projectId, sceneId, objectId} and flushPending() commits before target switch/duplicate', () => {
+  const savedCalls = [];
+  const state = {
+    target: { projectId: 'projA', sceneId: 'sc1', objectId: 'obj1', kind: 'object', id: 'obj1', name: 'Hero', rules: [] },
+  };
+  const { ctx } = makeCtx({
+    getTarget: () => state.target,
+    setRules: (rules, bound) => {
+      savedCalls.push({ rules: rules, bound: bound });
+    },
+  });
+
+  const ed = LE.mountLogicEditor(mkContainer(), ctx);
+  const scriptP = ed.root.children[4];
+  ed.root.fire('click', { target: node({ 'data-act': 'tier', 'data-tier': 'script' }, ed.root) });
+
+  const ta = (value) => node({ 'data-act': 'script' }, scriptP, { value: value });
+  ed.root.fire('input', { target: ta('when start\ndo say "hello"') });
+  assert.equal(savedCalls.length, 0, 'still debounced before flushPending');
+
+  // Even if host selection already moved to obj2, flushPending() commits against obj1's bound target!
+  state.target = { projectId: 'projA', sceneId: 'sc1', objectId: 'obj2', kind: 'object', id: 'obj2', name: 'Slime', rules: [] };
+  assert.equal(ed.flushPending(), true);
+  assert.equal(savedCalls.length, 1);
+  assert.deepEqual(savedCalls[0].bound, {
+    projectId: 'projA',
+    sceneId: 'sc1',
+    objectId: 'obj1',
+    kind: 'object',
+    id: 'obj1',
+  });
+  assert.equal(ed.flushPending(), false, 'no second commit when clean');
+
+  // Refreshing onto obj2 updates boundTarget to obj2 for subsequent edits
+  ed.refresh();
+  ed.root.fire('input', { target: ta('when win\ndo say "yay"') });
+  assert.equal(ed.flushPending(), true);
+  assert.equal(savedCalls.length, 2);
+  assert.equal(savedCalls[1].bound.objectId, 'obj2');
+  ed.destroy();
+});

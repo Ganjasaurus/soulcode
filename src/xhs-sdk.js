@@ -3,12 +3,23 @@
 
 import { LIMITS, registerPlatform } from './contracts.js';
 
+export var FILE_CHUNK_BYTES = 256 * 1024; // 256 KiB chunk size (multiple of 4 for Base64)
+export var XHS_SNAPSHOT_MAX_BYTES = (LIMITS && LIMITS.xhsSnapshotInfoBytes) || 2048;
+
 export function getRawXhs() {
   return typeof window !== 'undefined' && window.xhs ? window.xhs : null;
 }
 
 export function isXhsEnv() {
   return Boolean(getRawXhs());
+}
+
+export function utf8ByteLength(str) {
+  var s = String(str === undefined || str === null ? '' : str);
+  if (typeof TextEncoder === 'function') {
+    return new TextEncoder().encode(s).length;
+  }
+  return unescape(encodeURIComponent(s)).length;
 }
 
 export function readBuildVersion(launchOptions) {
@@ -41,21 +52,29 @@ export function getSyncClientVersion() {
 }
 
 var cachedBuildVersion = null;
-var buildVersionResolved = false;
+var cachedForXhsRef = null;
 
 export async function getBuildVersion() {
+  var xhs = getRawXhs();
+  if (!xhs) {
+    cachedBuildVersion = null;
+    cachedForXhsRef = null;
+    return null;
+  }
+  var hasSyncEnv = Boolean(xhs.launchOptions && xhs.launchOptions.miniToolEnv);
   var sync = getSyncBuildVersion();
-  if (sync !== null) {
+  if (sync !== null || hasSyncEnv) {
     cachedBuildVersion = sync;
-    buildVersionResolved = true;
+    cachedForXhsRef = xhs;
     return sync;
   }
-  if (buildVersionResolved) return cachedBuildVersion;
-  var xhs = getRawXhs();
-  var mt = xhs && xhs.miniTool;
+  if (cachedForXhsRef === xhs && cachedBuildVersion !== null) {
+    return cachedBuildVersion;
+  }
+  var mt = xhs.miniTool;
   if (!mt || typeof mt.getLaunchOptions !== 'function') {
-    buildVersionResolved = true;
     cachedBuildVersion = null;
+    cachedForXhsRef = xhs;
     return null;
   }
   try {
@@ -64,26 +83,38 @@ export async function getBuildVersion() {
   } catch (e) {
     cachedBuildVersion = null;
   }
-  buildVersionResolved = true;
+  cachedForXhsRef = xhs;
   return cachedBuildVersion;
 }
 
 export function getClientVersion(buildVersionArg) {
   if (buildVersionArg !== undefined) {
-    return computeClientVersion(buildVersionArg);
+    var explicitCv = computeClientVersion(buildVersionArg);
+    return explicitCv !== null ? explicitCv : 0;
   }
-  var syncCv = getSyncClientVersion();
-  if (syncCv !== null) return syncCv;
-  if (cachedBuildVersion !== null) return computeClientVersion(cachedBuildVersion);
-  return isXhsEnv() ? 9550 : 0;
+  var xhs = getRawXhs();
+  if (xhs && xhs.launchOptions && xhs.launchOptions.miniToolEnv) {
+    var syncCv = getSyncClientVersion();
+    return syncCv !== null ? syncCv : 0;
+  }
+  if (xhs && cachedForXhsRef === xhs && cachedBuildVersion !== null) {
+    var cachedCv = computeClientVersion(cachedBuildVersion);
+    return cachedCv !== null ? cachedCv : 0;
+  }
+  // Fail closed to 0 when version is unknown/0
+  return 0;
 }
 
 export async function getMiniToolForClient(minimumClientVersion, methodNames) {
   var xhs = getRawXhs();
   if (!xhs || !xhs.miniTool) return null;
-  var buildVersion = await getBuildVersion();
-  if (buildVersion !== null && !isClientVersionAtLeast(buildVersion, minimumClientVersion)) {
-    return null;
+  var minCv = Number(minimumClientVersion) || 0;
+  if (minCv > 0) {
+    var buildVersion = await getBuildVersion();
+    // Fail closed when buildVersion is unknown/null/0 or below minimumClientVersion
+    if (!isClientVersionAtLeast(buildVersion, minCv)) {
+      return null;
+    }
   }
   var mt = xhs.miniTool;
   var list = Array.isArray(methodNames) ? methodNames : [];
@@ -97,7 +128,7 @@ export async function getLaunchEnvInfo() {
   var xhs = getRawXhs();
   if (!xhs) return { env: 'browser', buildVersion: null, clientVersion: 0, userDataPath: '' };
   var opts = xhs.launchOptions;
-  if (!opts && xhs.miniTool && typeof xhs.miniTool.getLaunchOptions !== 'undefined') {
+  if (!opts && xhs.miniTool && typeof xhs.miniTool.getLaunchOptions === 'function') {
     try { opts = await xhs.miniTool.getLaunchOptions(); } catch (e) { opts = null; }
   }
   var bv = readBuildVersion(opts);
@@ -105,7 +136,7 @@ export async function getLaunchEnvInfo() {
   return {
     env: mtEnv.env || 'develop',
     buildVersion: bv,
-    clientVersion: computeClientVersion(bv) || 9550,
+    clientVersion: computeClientVersion(bv) || 0,
     userDataPath: mtEnv.userDataPath || '/data/minitool/files',
     launchOptions: opts || null,
   };
@@ -207,6 +238,177 @@ export async function syncSafeAreaCssVars() {
 }
 
 // ---------------------------------------------------------------------------
+// Base64 Binary Codec & Chunked Native File Read/Write Adapters
+// ---------------------------------------------------------------------------
+
+export function uint8ToBase64(input) {
+  var bytes;
+  if (input instanceof Uint8Array) {
+    bytes = input;
+  } else if (typeof ArrayBuffer !== 'undefined' && input instanceof ArrayBuffer) {
+    bytes = new Uint8Array(input);
+  } else if (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView && ArrayBuffer.isView(input)) {
+    bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  } else if (Array.isArray(input)) {
+    bytes = new Uint8Array(input);
+  } else if (typeof input === 'string') {
+    var comma = input.indexOf(',');
+    if (comma !== -1 && input.slice(0, comma).indexOf('base64') !== -1) {
+      return input.slice(comma + 1).replace(/\s+/g, '');
+    }
+    return input.replace(/\s+/g, '');
+  } else {
+    bytes = new Uint8Array(0);
+  }
+  var step = 0x6000; // multiple of 3 bytes (24576)
+  var parts = [];
+  for (var i = 0; i < bytes.length; i += step) {
+    var sub = bytes.subarray(i, Math.min(i + step, bytes.length));
+    parts.push(String.fromCharCode.apply(null, sub));
+  }
+  return btoa(parts.join(''));
+}
+
+export function base64ToUint8(b64Str) {
+  if (b64Str instanceof Uint8Array) return new Uint8Array(b64Str);
+  if (typeof ArrayBuffer !== 'undefined' && b64Str instanceof ArrayBuffer) return new Uint8Array(b64Str);
+  var clean = String(b64Str || '');
+  var comma = clean.indexOf(',');
+  if (comma !== -1 && clean.slice(0, comma).indexOf('base64') !== -1) {
+    clean = clean.slice(comma + 1);
+  }
+  clean = clean.replace(/\s+/g, '');
+  if (!clean) return new Uint8Array(0);
+  var bin = atob(clean);
+  var out = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i) & 0xff;
+  }
+  return out;
+}
+
+export async function writeChunkedNativeFile(filePath, rawPayload, options) {
+  var opts = options || {};
+  var encoding = opts.encoding || 'utf8';
+  var rawChunkSize = Number(opts.chunkSize) > 0 ? Number(opts.chunkSize) : FILE_CHUNK_BYTES;
+  // Keep Base64 chunks aligned to 4-char boundaries
+  var chunkSize = encoding === 'base64' ? Math.max(4, rawChunkSize - (rawChunkSize % 4)) : Math.max(1, rawChunkSize);
+  var strData = encoding === 'base64' && typeof rawPayload !== 'string'
+    ? uint8ToBase64(rawPayload)
+    : String(rawPayload === undefined || rawPayload === null ? '' : rawPayload);
+
+  var xhs = getRawXhs();
+  var mt = (opts.miniTool) || (xhs && xhs.miniTool);
+  if (!mt || typeof mt.writeFile !== 'function') {
+    throw new Error('writeFile unavailable');
+  }
+
+  var totalLen = strData.length;
+  if (totalLen === 0) {
+    await mt.writeFile({
+      filePath: filePath,
+      data: '',
+      encoding: encoding,
+      offset: 0,
+      append: false,
+      eof: true,
+    });
+    return { filePath: filePath, chunks: 1, totalLength: 0 };
+  }
+
+  var offset = 0;
+  var chunkCount = 0;
+  while (offset < totalLen) {
+    var nextOffset = Math.min(totalLen, offset + chunkSize);
+    var chunk = strData.slice(offset, nextOffset);
+    var isFirst = offset === 0;
+    var isLast = nextOffset >= totalLen;
+    var req = {
+      filePath: filePath,
+      data: chunk,
+      encoding: encoding,
+      offset: offset,
+      append: !isFirst,
+      eof: isLast,
+    };
+    if (!isFirst && typeof mt.appendFile === 'function') {
+      await mt.appendFile(req);
+    } else {
+      await mt.writeFile(req);
+    }
+    offset = nextOffset;
+    chunkCount++;
+  }
+  return { filePath: filePath, chunks: chunkCount, totalLength: totalLen };
+}
+
+export async function readChunkedNativeFile(filePath, options) {
+  var opts = options || {};
+  var encoding = opts.encoding || 'utf8';
+  var rawChunkSize = Number(opts.chunkSize) > 0 ? Number(opts.chunkSize) : FILE_CHUNK_BYTES;
+  var chunkSize = encoding === 'base64' ? Math.max(4, rawChunkSize - (rawChunkSize % 4)) : Math.max(1, rawChunkSize);
+
+  var xhs = getRawXhs();
+  var mt = (opts.miniTool) || (xhs && xhs.miniTool);
+  if (!mt || typeof mt.readFile !== 'function') {
+    throw new Error('readFile unavailable');
+  }
+
+  var parts = [];
+  var offset = 0;
+  var maxLoops = 2048;
+  for (var step = 0; step < maxLoops; step++) {
+    var res = await mt.readFile({
+      filePath: filePath,
+      encoding: encoding,
+      offset: offset,
+      length: chunkSize,
+    });
+    if (res === null || res === undefined) break;
+    var chunk = res && typeof res === 'object' && res.data !== undefined ? res.data : res;
+    if (chunk instanceof Uint8Array || (typeof ArrayBuffer !== 'undefined' && chunk instanceof ArrayBuffer)) {
+      chunk = uint8ToBase64(chunk);
+    }
+    var chunkStr = typeof chunk === 'string' ? chunk : String(chunk || '');
+    parts.push(chunkStr);
+    offset += chunkStr.length;
+
+    if (res && typeof res === 'object') {
+      if (res.eof === true) break;
+      if (res.eof === false || res.hasMore === true) {
+        if (typeof res.nextOffset === 'number' && res.nextOffset > offset) {
+          offset = res.nextOffset;
+        }
+        if (chunkStr.length === 0 && typeof res.nextOffset !== 'number') break;
+        continue;
+      }
+    }
+    // If the reader did not set eof: false, only continue if chunkStr.length === chunkSize
+    if (chunkStr.length !== chunkSize) {
+      break;
+    }
+  }
+  return parts.join('');
+}
+
+export async function writeBinaryFile(filePath, binaryData, options) {
+  var b64;
+  if (typeof Blob !== 'undefined' && binaryData instanceof Blob) {
+    b64 = await blobToBase64(binaryData);
+  } else {
+    b64 = uint8ToBase64(binaryData);
+  }
+  var opts = Object.assign({}, options || {}, { encoding: 'base64' });
+  return await writeChunkedNativeFile(filePath, b64, opts);
+}
+
+export async function readBinaryFile(filePath, options) {
+  var opts = Object.assign({}, options || {}, { encoding: 'base64' });
+  var b64 = await readChunkedNativeFile(filePath, opts);
+  return base64ToUint8(b64);
+}
+
+// ---------------------------------------------------------------------------
 // Media, Temp Files, Photo Album, Post Note, Share & Comment Composer
 // ---------------------------------------------------------------------------
 
@@ -260,11 +462,59 @@ export async function postNoteWithImage(options) {
     payload.content = opts.content.trim().slice(0, LIMITS.xhsPostContentChars);
   }
   var bv = await getBuildVersion();
-  if (bv === null || isClientVersionAtLeast(bv, 9430)) {
+  // Fail closed on unknown/null version for v9.43+ pageType field
+  if (isClientVersionAtLeast(bv, 9430)) {
     payload.pageType = 'photo_publish';
   }
   await mt.postNote(payload);
   return { ok: true, filePath: imgUrl };
+}
+
+export function buildBoundedSnapshotInfo(snapshotInput, maxBytes) {
+  var limit = Number(maxBytes) > 0 ? Math.min(Number(maxBytes), XHS_SNAPSHOT_MAX_BYTES) : XHS_SNAPSHOT_MAX_BYTES;
+  if (snapshotInput === null || snapshotInput === undefined || snapshotInput === '') return '';
+
+  if (typeof snapshotInput === 'string') {
+    if (utf8ByteLength(snapshotInput) <= limit) {
+      // If it looks like JSON, ensure it parses cleanly (never emit half-sliced JSON)
+      var trimmed = snapshotInput.trim();
+      if (trimmed.charAt(0) === '{' || trimmed.charAt(0) === '[') {
+        try {
+          JSON.parse(trimmed);
+          return trimmed;
+        } catch (e) {
+          return JSON.stringify({ format: 'soulcode-snapshot', version: 2 });
+        }
+      }
+      return snapshotInput;
+    }
+    // Never slice a SOUL1: share code or JSON string mid-payload!
+    return JSON.stringify({ format: 'soulcode-snapshot', version: 2, codeOmitted: true });
+  }
+
+  if (typeof snapshotInput === 'object') {
+    var base = {
+      format: 'soulcode-snapshot',
+      version: 2,
+      id: String(snapshotInput.id || 'p1').slice(0, 40),
+      name: String(snapshotInput.name || 'SoulCode').slice(0, 40),
+      genre: String(snapshotInput.genre || 'quest').slice(0, 24),
+      mode: String(snapshotInput.mode || '3d').slice(0, 8),
+      scenes: typeof snapshotInput.scenes === 'number'
+        ? snapshotInput.scenes
+        : (Array.isArray(snapshotInput.scenes) ? snapshotInput.scenes.length : 1),
+    };
+    if (typeof snapshotInput.shareCode === 'string' && snapshotInput.shareCode) {
+      var fullCandidate = JSON.stringify(Object.assign({}, base, { shareCode: snapshotInput.shareCode }));
+      if (utf8ByteLength(fullCandidate) <= limit) {
+        return fullCandidate;
+      }
+    }
+    var baseJson = JSON.stringify(base);
+    if (utf8ByteLength(baseJson) <= limit) return baseJson;
+    return JSON.stringify({ format: 'soulcode-snapshot', version: 2 });
+  }
+  return '';
 }
 
 export async function openCommentComposer(options) {
@@ -281,11 +531,14 @@ export async function openCommentComposer(options) {
       payload.media_bean = [{ media_type: 'image', cover_image_url: tmp.filePath }];
     }
   }
-  if (typeof opts.snapshotInfo === 'string' && opts.snapshotInfo) {
-    payload.miniToolSnapshotInfo = opts.snapshotInfo.slice(0, 1800);
+  if (opts.snapshotInfo !== undefined && opts.snapshotInfo !== null && opts.snapshotInfo !== '') {
+    var boundedSnap = buildBoundedSnapshotInfo(opts.snapshotInfo, XHS_SNAPSHOT_MAX_BYTES);
+    if (boundedSnap) {
+      payload.miniToolSnapshotInfo = boundedSnap;
+    }
   }
   var res = await mt.interactionOpenApi({ payload: payload });
-  return { ok: true, result: res };
+  return { ok: true, result: res, payload: payload };
 }
 
 export async function canShare() {
@@ -345,9 +598,20 @@ export function vibrateShort(type) {
 }
 
 export function vibrateLong() {
+  var cv = getSyncClientVersion();
+  if (cv !== null && cv < 9500) return;
   var xhs = getRawXhs();
   var mt = xhs && xhs.miniTool;
   if (!mt || typeof mt.vibrateLong !== 'function') return;
+  if (cv === null) {
+    getMiniToolForClient(9500, ['vibrateLong']).then(function (okMt) {
+      if (okMt) {
+        var p = okMt.vibrateLong({});
+        if (p && typeof p.catch === 'function') p.catch(function () {});
+      }
+    });
+    return;
+  }
   try {
     var res = mt.vibrateLong({});
     if (res && typeof res.catch === 'function') res.catch(function () {});
@@ -355,15 +619,20 @@ export function vibrateLong() {
 }
 
 var lastKeepScreenOn = null;
+var lastKeepScreenOnMt = null;
 
 export async function setKeepScreenOn(keepOn) {
-  var flag = Boolean(keepOn);
-  if (flag === lastKeepScreenOn) return true;
+  var rawFlag = keepOn && typeof keepOn === 'object'
+    ? (keepOn.keepScreenOn !== undefined ? keepOn.keepScreenOn : keepOn.enabled)
+    : keepOn;
+  var flag = Boolean(rawFlag);
   var mt = await getMiniToolForClient(9550, ['setKeepScreenOn']);
   if (!mt) return false;
-  lastKeepScreenOn = flag;
+  if (lastKeepScreenOnMt === mt && flag === lastKeepScreenOn) return true;
   try {
     await mt.setKeepScreenOn({ keepScreenOn: flag });
+    lastKeepScreenOn = flag;
+    lastKeepScreenOnMt = mt;
     return true;
   } catch (e) {
     return false;
@@ -387,10 +656,14 @@ export async function rewardAuthor() {
 }
 
 export async function setCloseRetentionEnabled(enabled) {
+  var rawFlag = enabled && typeof enabled === 'object'
+    ? (enabled.enabled !== undefined ? enabled.enabled : enabled.keepScreenOn)
+    : enabled;
+  var flag = Boolean(rawFlag);
   var mt = await getMiniToolForClient(9533, ['setCloseRetentionEnabled']);
   if (!mt) return false;
   try {
-    await mt.setCloseRetentionEnabled({ enabled: Boolean(enabled) });
+    await mt.setCloseRetentionEnabled({ enabled: flag });
     return true;
   } catch (e) {
     return false;
@@ -415,25 +688,55 @@ export function startGyro(callback, interval) {
   if (typeof callback === 'function' && gyroListeners.indexOf(callback) === -1) {
     gyroListeners.push(callback);
   }
+  // XHS startGyroscope interval must be 'ui' or 'normal' (never WeChat 'game')
+  var safeInterval = interval === 'normal' ? 'normal' : 'ui';
   var xhs = getRawXhs();
   var mt = xhs && xhs.miniTool;
   if (mt && typeof mt.startGyroscope === 'function' && !gyroActive) {
     gyroActive = true;
-    boundGyroHandler = function (res) {
+    var handler = function (res) {
       var gx = clampUnit(res && (res.x !== undefined ? res.x : res.gamma));
       var gy = clampUnit(res && (res.y !== undefined ? res.y : res.beta));
       var payload = { gyroX: gx, gyroY: gy, raw: res };
-      for (var i = 0; i < gyroListeners.length; i++) {
-        try { gyroListeners[i](payload); } catch (e) {}
+      var snap = gyroListeners.slice();
+      for (var i = 0; i < snap.length; i++) {
+        try { snap[i](payload); } catch (e) {}
       }
     };
+    boundGyroHandler = handler;
+
+    var rollbackGyro = function () {
+      var idx = gyroListeners.indexOf(callback);
+      if (idx !== -1) gyroListeners.splice(idx, 1);
+      if (mt && typeof mt.offGyroscopeChange === 'function' && handler) {
+        try { mt.offGyroscopeChange(handler); } catch (e) {}
+      }
+      if (boundGyroHandler === handler) {
+        boundGyroHandler = null;
+      }
+      gyroActive = false;
+    };
+
     try {
       if (typeof mt.onGyroscopeChange === 'function') {
-        mt.onGyroscopeChange(boundGyroHandler);
+        mt.onGyroscopeChange(handler);
       }
-      var p = mt.startGyroscope({ interval: interval || 'game' });
-      if (p && typeof p.catch === 'function') p.catch(function () {});
-    } catch (e) {}
+      var p = mt.startGyroscope({ interval: safeInterval });
+      if (p && typeof p.then === 'function') {
+        p.then(
+          function (res) {
+            if (res && typeof res.errMsg === 'string' && res.errMsg.indexOf(':fail') !== -1) {
+              rollbackGyro();
+            }
+          },
+          function () {
+            rollbackGyro();
+          }
+        );
+      }
+    } catch (e) {
+      rollbackGyro();
+    }
   }
   return function unsubscribeGyro() {
     var idx = gyroListeners.indexOf(callback);
@@ -444,17 +747,18 @@ export function startGyro(callback, interval) {
 
 export function stopGyro() {
   gyroListeners.length = 0;
-  if (!gyroActive) return;
+  if (!gyroActive && !boundGyroHandler) return;
   gyroActive = false;
   var xhs = getRawXhs();
   var mt = xhs && xhs.miniTool;
+  var handler = boundGyroHandler;
+  boundGyroHandler = null;
   if (!mt) return;
   try {
-    if (typeof mt.offGyroscopeChange === 'function' && boundGyroHandler) {
-      mt.offGyroscopeChange(boundGyroHandler);
+    if (typeof mt.offGyroscopeChange === 'function' && handler) {
+      mt.offGyroscopeChange(handler);
     }
   } catch (e) {}
-  boundGyroHandler = null;
   try {
     if (typeof mt.stopGyroscope === 'function') {
       var p = mt.stopGyroscope({});
@@ -469,57 +773,220 @@ export function stopGyro() {
 
 var localScores = {};
 
+function normalizeBoardAndPeriod(opts) {
+  var o = opts || {};
+  var board = o.board !== undefined && Number.isFinite(Number(o.board))
+    ? Math.max(0, Math.round(Number(o.board)))
+    : (o.rankType !== undefined && Number.isFinite(Number(o.rankType))
+      ? Math.max(0, Math.round(Number(o.rankType)))
+      : 1);
+  var period = o.period !== undefined && Number.isFinite(Number(o.period))
+    ? Math.max(0, Math.round(Number(o.period)))
+    : 0;
+  var rankType = String(o.rankType !== undefined ? o.rankType : 'default');
+  return { board: board, period: period, rankType: rankType };
+}
+
 export async function submitScore(options) {
   var opts = options || {};
-  var rankType = String(opts.rankType || 'default');
+  var bp = normalizeBoardAndPeriod(opts);
   var score = Math.max(0, Math.round(Number(opts.score) || 0));
-  if (!localScores[rankType] || score > localScores[rankType]) {
-    localScores[rankType] = score;
+  var scoreKey = bp.rankType + ':' + bp.board + ':' + bp.period;
+  if (!localScores[scoreKey] || score > localScores[scoreKey]) {
+    localScores[scoreKey] = score;
+  }
+  if (!localScores[bp.rankType] || score > localScores[bp.rankType]) {
+    localScores[bp.rankType] = score;
   }
   var xhs = getRawXhs();
   var mt = xhs && xhs.miniTool;
   if (mt && typeof mt.submitScore === 'function') {
     try {
-      await mt.submitScore({ rankType: rankType, score: score });
-      return { ok: true, rankType: rankType, score: score };
+      var res = await mt.submitScore({
+        board: bp.board,
+        period: bp.period,
+        score: score,
+        rankType: bp.rankType,
+      });
+      var data = res && res.data !== undefined ? res.data : res;
+      return { ok: true, board: bp.board, period: bp.period, rankType: bp.rankType, score: score, data: data };
     } catch (e) {
-      return { ok: false, rankType: rankType, score: score, simulated: true };
+      return { ok: false, board: bp.board, period: bp.period, rankType: bp.rankType, score: score, simulated: true };
     }
   }
-  return { ok: true, rankType: rankType, score: score, simulated: true };
+  return { ok: true, board: bp.board, period: bp.period, rankType: bp.rankType, score: score, simulated: true };
 }
 
 export async function getRankList(options) {
   var opts = options || {};
-  var rankType = String(opts.rankType || 'default');
+  var bp = normalizeBoardAndPeriod(opts);
+  var pageNum = Math.max(1, Math.round(Number(opts.pageNum) || 1));
+  var pageSize = Math.max(1, Math.round(Number(opts.pageSize || opts.limit) || 10));
   var xhs = getRawXhs();
   var mt = xhs && xhs.miniTool;
   if (mt && typeof mt.getRankList === 'function') {
     try {
       var res = await mt.getRankList({
-        rankType: rankType,
-        pageNum: Number(opts.pageNum) || 1,
-        pageSize: Number(opts.pageSize) || 10,
+        board: bp.board,
+        period: bp.period,
+        pageNum: pageNum,
+        pageSize: pageSize,
+        rankType: bp.rankType,
       });
-      return (res && res.rankList) || [];
+      var data = res && res.data !== undefined ? res.data : res;
+      if (Array.isArray(data)) return data;
+      if (data && typeof data === 'object') {
+        if (Array.isArray(data.rankList)) return data.rankList;
+        if (Array.isArray(data.list)) return data.list;
+        if (Array.isArray(data.items)) return data.items;
+      }
+      if (res && Array.isArray(res.rankList)) return res.rankList;
+      return [];
     } catch (e) {}
   }
-  var myBest = localScores[rankType];
-  return myBest !== undefined ? [{ rank: 1, nickname: 'You', score: myBest }] : [];
+  var scoreKey = bp.rankType + ':' + bp.board + ':' + bp.period;
+  var myBest = localScores[scoreKey] !== undefined ? localScores[scoreKey] : localScores[bp.rankType];
+  return myBest !== undefined ? [{ rank: 1, nickname: 'You', score: myBest, board: bp.board, period: bp.period }] : [];
 }
 
 export async function getMyRank(options) {
   var opts = options || {};
-  var rankType = String(opts.rankType || 'default');
+  var bp = normalizeBoardAndPeriod(opts);
   var xhs = getRawXhs();
   var mt = xhs && xhs.miniTool;
   if (mt && typeof mt.getMyRank === 'function') {
     try {
-      return await mt.getMyRank({ rankType: rankType });
+      var res = await mt.getMyRank({
+        board: bp.board,
+        period: bp.period,
+        rankType: bp.rankType,
+      });
+      return res && res.data !== undefined ? res.data : res;
     } catch (e) {}
   }
-  var myBest = localScores[rankType];
-  return myBest !== undefined ? { rank: 1, score: myBest } : null;
+  var scoreKey = bp.rankType + ':' + bp.board + ':' + bp.period;
+  var myBest = localScores[scoreKey] !== undefined ? localScores[scoreKey] : localScores[bp.rankType];
+  return myBest !== undefined ? { rank: 1, score: myBest, board: bp.board, period: bp.period } : null;
+}
+
+// ---------------------------------------------------------------------------
+// CloudStorage (v9.53+ addCloudStorage / updateCloudStorage / queryCloudStorage / removeCloudStorage)
+// ---------------------------------------------------------------------------
+
+export async function addCloudStorage(options) {
+  var mt = await getMiniToolForClient(9530, ['addCloudStorage']);
+  if (!mt) return { ok: false, reason: 'unsupported' };
+  var opts = options || {};
+  var collection = String(opts.collection || 'soulcode_projects');
+  var items = Array.isArray(opts.items)
+    ? opts.items
+    : (opts.item ? [opts.item] : (opts.data !== undefined ? [opts.data] : []));
+  var firstData = items.length === 1 && typeof items[0] === 'string'
+    ? items[0]
+    : JSON.stringify(items.length === 1 ? items[0] : items);
+  var res = await mt.addCloudStorage({
+    collection: collection,
+    items: items,
+    data: firstData,
+  });
+  var data = res && res.data !== undefined ? res.data : res;
+  var ids = (data && data.ids) || (res && res.ids) || ((data && data.id) ? [data.id] : ((res && res.id) ? [res.id] : []));
+  return {
+    ok: true,
+    collection: collection,
+    id: ids[0] || (data && data.id) || (res && res.id) || null,
+    ids: ids,
+    items: (data && data.items) || items,
+    result: res,
+  };
+}
+
+export async function updateCloudStorage(options) {
+  var mt = await getMiniToolForClient(9530, ['updateCloudStorage']);
+  if (!mt) return { ok: false, reason: 'unsupported' };
+  var opts = options || {};
+  var collection = String(opts.collection || 'soulcode_projects');
+  var items = Array.isArray(opts.items)
+    ? opts.items
+    : (opts.item ? [opts.item] : (opts.data !== undefined ? [{ id: opts.id, data: opts.data }] : []));
+  var id = opts.id || (items[0] && items[0].id) || '';
+  var serialized = typeof opts.data === 'string'
+    ? opts.data
+    : JSON.stringify(opts.data !== undefined ? opts.data : (items[0] || {}));
+  var res = await mt.updateCloudStorage({
+    collection: collection,
+    items: items,
+    id: id,
+    data: serialized,
+  });
+  var data = res && res.data !== undefined ? res.data : res;
+  return {
+    ok: true,
+    collection: collection,
+    id: id,
+    items: (data && data.items) || items,
+    result: res,
+  };
+}
+
+export async function queryCloudStorage(options) {
+  var mt = await getMiniToolForClient(9530, ['queryCloudStorage']);
+  if (!mt) return { ok: false, collection: String((options && options.collection) || 'soulcode_projects'), items: [], nextCursor: null };
+  var opts = options || {};
+  var collection = String(opts.collection || 'soulcode_projects');
+  var req = {
+    collection: collection,
+  };
+  if (opts.cursor !== undefined || opts.nextCursor !== undefined) {
+    req.cursor = String(opts.cursor !== undefined ? opts.cursor : opts.nextCursor);
+    req.nextCursor = req.cursor;
+  }
+  if (opts.limit !== undefined) {
+    req.limit = Math.max(1, Math.round(Number(opts.limit) || 20));
+  }
+  if (Array.isArray(opts.ids)) {
+    req.ids = opts.ids.map(String);
+  }
+  var res = await mt.queryCloudStorage(req);
+  var body = res && res.data !== undefined ? res.data : res;
+  var items = Array.isArray(body)
+    ? body
+    : ((body && (body.items || body.list || body.data)) || (res && (res.items || res.list)) || []);
+  if (!Array.isArray(items)) items = [];
+  var nextCursor = (body && (body.nextCursor !== undefined ? body.nextCursor : body.cursor))
+    || (res && (res.nextCursor !== undefined ? res.nextCursor : res.cursor))
+    || null;
+  return {
+    ok: true,
+    collection: collection,
+    items: items,
+    nextCursor: nextCursor,
+    result: res,
+  };
+}
+
+export async function removeCloudStorage(options) {
+  var mt = await getMiniToolForClient(9530, ['removeCloudStorage']);
+  if (!mt) return { ok: false, reason: 'unsupported' };
+  var opts = typeof options === 'string' || Array.isArray(options)
+    ? { ids: Array.isArray(options) ? options : [options] }
+    : (options || {});
+  var collection = String(opts.collection || 'soulcode_projects');
+  var ids = Array.isArray(opts.ids)
+    ? opts.ids.map(String).filter(Boolean)
+    : (opts.id ? [String(opts.id)] : []);
+  if (!ids.length) return { ok: false, reason: 'missing_ids' };
+  var res = await mt.removeCloudStorage({
+    collection: collection,
+    ids: ids,
+    id: ids[0],
+  });
+  return {
+    ok: true,
+    collection: collection,
+    ids: ids,
+    result: res,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -552,18 +1019,38 @@ function blobToDataUrl(blob) {
   });
 }
 
-function blobToText(blob) {
-  if (blob && typeof blob.text === 'function') return blob.text();
-  return new Promise(function (resolve, reject) {
-    if (typeof FileReader !== 'function') {
-      reject(new Error('FileReader unavailable'));
-      return;
-    }
-    var reader = new FileReader();
-    reader.onload = function () { resolve(String(reader.result || '')); };
-    reader.onerror = function () { reject(reader.error || new Error('FileReader failed')); };
-    reader.readAsText(blob);
-  });
+function blobToBase64(blob) {
+  if (!blob) return Promise.resolve('');
+  if (typeof blob === 'string') return Promise.resolve(uint8ToBase64(blob));
+  if (blob instanceof Uint8Array || (typeof ArrayBuffer !== 'undefined' && (blob instanceof ArrayBuffer || (ArrayBuffer.isView && ArrayBuffer.isView(blob))))) {
+    return Promise.resolve(uint8ToBase64(blob));
+  }
+  if (typeof blob.arrayBuffer === 'function') {
+    return blob.arrayBuffer().then(function (ab) { return uint8ToBase64(new Uint8Array(ab)); });
+  }
+  if (typeof FileReader === 'function') {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () {
+        var res = reader.result;
+        if (typeof res === 'string') {
+          var c = res.indexOf(',');
+          resolve(c !== -1 ? res.slice(c + 1).replace(/\s+/g, '') : res.replace(/\s+/g, ''));
+        } else if (res) {
+          resolve(uint8ToBase64(new Uint8Array(res)));
+        } else {
+          resolve('');
+        }
+      };
+      reader.onerror = function () { reject(reader.error || new Error('FileReader failed')); };
+      if (typeof reader.readAsArrayBuffer === 'function') {
+        reader.readAsArrayBuffer(blob);
+      } else {
+        reader.readAsDataURL(blob);
+      }
+    });
+  }
+  return Promise.reject(new Error('Binary reader unavailable'));
 }
 
 export async function exportFile(blob, name) {
@@ -573,7 +1060,14 @@ export async function exportFile(blob, name) {
 
   if (isImage && blob) {
     try {
-      var dataUri = typeof blob === 'string' ? blob : await blobToDataUrl(blob);
+      var dataUri;
+      if (typeof blob === 'string') {
+        dataUri = blob.indexOf('data:') === 0 ? blob : 'data:image/png;base64,' + blob;
+      } else if (blob instanceof Uint8Array || (typeof ArrayBuffer !== 'undefined' && blob instanceof ArrayBuffer)) {
+        dataUri = 'data:' + (mime || 'image/png') + ';base64,' + uint8ToBase64(blob);
+      } else {
+        dataUri = await blobToDataUrl(blob);
+      }
       var saved = await saveImageDataUriToAlbum(dataUri);
       if (saved && saved.ok) return { ok: true, method: 'album', filePath: saved.filePath };
     } catch (e) {}
@@ -581,21 +1075,31 @@ export async function exportFile(blob, name) {
 
   var xhs = getRawXhs();
   var mt = xhs && xhs.miniTool;
-  if (mt && typeof mt.writeFile === 'function' && blob) {
+  if (mt && typeof mt.writeFile === 'function' && blob !== undefined && blob !== null) {
     try {
       var envInfo = await getLaunchEnvInfo();
       var baseDir = envInfo.userDataPath || '/data/minitool/files';
       var safeName = filename.replace(/[^a-zA-Z0-9._-]/g, '_');
       var targetPath = baseDir + '/' + safeName;
-      var textData = typeof blob === 'string' ? blob : await blobToText(blob);
-      await mt.writeFile({ filePath: targetPath, data: textData, encoding: 'utf8' });
+      if (typeof blob === 'string') {
+        await writeChunkedNativeFile(targetPath, blob, { encoding: 'utf8', miniTool: mt });
+      } else {
+        var b64 = await blobToBase64(blob);
+        await writeChunkedNativeFile(targetPath, b64, { encoding: 'base64', miniTool: mt });
+      }
       return { ok: true, method: 'writeFile', filePath: targetPath };
     } catch (e) {}
   }
 
   if (mt && typeof mt.saveFile === 'function' && blob) {
     try {
-      var uri = typeof blob === 'string' ? blob : await blobToDataUrl(blob);
+      var uri;
+      if (typeof blob === 'string') {
+        uri = blob.indexOf('data:') === 0 ? blob : 'data:image/png;base64,' + btoa(unescape(encodeURIComponent(blob)));
+      } else {
+        var rawB64 = await blobToBase64(blob);
+        uri = 'data:image/png;base64,' + rawB64;
+      }
       var tmp = await writeTempDataUri(uri);
       if (tmp && tmp.filePath) {
         var res = await mt.saveFile({ tempFilePath: tmp.filePath });
@@ -613,8 +1117,10 @@ export async function exportFile(blob, name) {
 }
 
 export var xhsSdk = {
+  FILE_CHUNK_BYTES: FILE_CHUNK_BYTES,
   getRawXhs: getRawXhs,
   isXhsEnv: isXhsEnv,
+  utf8ByteLength: utf8ByteLength,
   readBuildVersion: readBuildVersion,
   getBuildVersion: getBuildVersion,
   getClientVersion: getClientVersion,
@@ -626,9 +1132,16 @@ export var xhsSdk = {
   applyWindowInfoToCssVars: applyWindowInfoToCssVars,
   fetchWindowInfo: fetchWindowInfo,
   syncSafeAreaCssVars: syncSafeAreaCssVars,
+  uint8ToBase64: uint8ToBase64,
+  base64ToUint8: base64ToUint8,
+  writeChunkedNativeFile: writeChunkedNativeFile,
+  readChunkedNativeFile: readChunkedNativeFile,
+  writeBinaryFile: writeBinaryFile,
+  readBinaryFile: readBinaryFile,
   writeTempDataUri: writeTempDataUri,
   saveImageDataUriToAlbum: saveImageDataUriToAlbum,
   postNoteWithImage: postNoteWithImage,
+  buildBoundedSnapshotInfo: buildBoundedSnapshotInfo,
   openCommentComposer: openCommentComposer,
   canShare: canShare,
   shareMiniTool: shareMiniTool,
@@ -643,6 +1156,10 @@ export var xhsSdk = {
   submitScore: submitScore,
   getRankList: getRankList,
   getMyRank: getMyRank,
+  addCloudStorage: addCloudStorage,
+  updateCloudStorage: updateCloudStorage,
+  queryCloudStorage: queryCloudStorage,
+  removeCloudStorage: removeCloudStorage,
   registerShareCardModalHandler: registerShareCardModalHandler,
   openShareCardModal: openShareCardModal,
   exportFile: exportFile,

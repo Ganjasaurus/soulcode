@@ -535,34 +535,70 @@ function proceduralBonePose(bone, slot, t) {
   };
 }
 
+function lerpAngle(a, b, frac) {
+  const d = b - a;
+  return a + Math.atan2(Math.sin(d), Math.cos(d)) * frac;
+}
+
+function readRotTriple(entry) {
+  if (Array.isArray(entry)) return entry;
+  if (entry && Array.isArray(entry.rot)) return entry.rot;
+  return [0, 0, 0];
+}
+
 export function evaluateRigPose(bones, clip, timeSec, fallbackSlot) {
   const list = Array.isArray(bones) ? bones : [];
   const t = Number.isFinite(Number(timeSec)) ? Number(timeSec) : 0;
   const slot = CLIP_SLOTS.indexOf(fallbackSlot) >= 0 ? fallbackSlot : 'idle';
 
-  const decoded = clip ? (typeof clip === 'string' ? decodeClip(clip) : decodeClip(clip)) : null;
-  if (decoded && decoded.frameCount > 0 && decoded.boneCount > 0) {
-    const fc = decoded.frameCount;
-    const fps = decoded.fps || FORGE_LIMITS.clipFps;
+  let frames = null;
+  let fps = FORGE_LIMITS.clipFps;
+  let fc = 0;
+  let bc = 0;
+
+  if (clip) {
+    if (typeof clip === 'string') {
+      const decoded = decodeClip(clip);
+      frames = decoded.frames;
+      fps = decoded.fps || FORGE_LIMITS.clipFps;
+      fc = decoded.frameCount;
+      bc = decoded.boneCount;
+    } else if (Array.isArray(clip)) {
+      frames = clip;
+      fc = Math.min(clip.length, FORGE_LIMITS.maxClipFrames);
+      bc = fc > 0 && Array.isArray(clip[0]) ? Math.min(clip[0].length, FORGE_LIMITS.maxBones) : 0;
+    } else if (typeof clip === 'object' && Array.isArray(clip.frames)) {
+      frames = clip.frames;
+      fps = Number.isFinite(Number(clip.fps)) && Number(clip.fps) > 0 ? Number(clip.fps) : FORGE_LIMITS.clipFps;
+      fc = Number.isFinite(Number(clip.frameCount))
+        ? Math.min(Number(clip.frameCount), frames.length, FORGE_LIMITS.maxClipFrames)
+        : Math.min(frames.length, FORGE_LIMITS.maxClipFrames);
+      bc = Number.isFinite(Number(clip.boneCount))
+        ? Math.min(Number(clip.boneCount), FORGE_LIMITS.maxBones)
+        : (fc > 0 && Array.isArray(frames[0]) ? Math.min(frames[0].length, FORGE_LIMITS.maxBones) : 0);
+    }
+  }
+
+  if (frames && fc > 0 && bc > 0) {
     const rawF = t * fps;
     const wrapped = ((rawF % fc) + fc) % fc;
     const i0 = Math.floor(wrapped);
     const i1 = (i0 + 1) % fc;
     const frac = wrapped - i0;
-    const f0 = decoded.frames[i0];
-    const f1 = decoded.frames[i1];
+    const f0 = frames[i0];
+    const f1 = frames[i1];
 
     const out = [];
     for (let b = 0; b < list.length; b++) {
-      if (b < decoded.boneCount) {
-        const a = f0[b];
-        const c = f1[b];
+      if (b < bc && f0 && f1) {
+        const a = readRotTriple(f0[b]);
+        const c = readRotTriple(f1[b]);
         out.push({
           id: list[b].id,
           rot: [
-            a[0] + (c[0] - a[0]) * frac,
-            a[1] + (c[1] - a[1]) * frac,
-            a[2] + (c[2] - a[2]) * frac,
+            lerpAngle(Number(a[0]) || 0, Number(c[0]) || 0, frac),
+            lerpAngle(Number(a[1]) || 0, Number(c[1]) || 0, frac),
+            lerpAngle(Number(a[2]) || 0, Number(c[2]) || 0, frac),
           ],
           posOffset: [0, 0, 0],
         });

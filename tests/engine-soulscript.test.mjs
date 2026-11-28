@@ -250,3 +250,12 @@ test('fuzz: 500 random strings and token soups never throw', () => {
     assert.equal(typeof r.ok, 'boolean');
   }
 });
+
+test('word scanner stops cleanly before // comments outside strings while preserving // inside strings', () => {
+  const r = parseSoulScript('when touch crystal//inline comment without space\ndo say "keep // inside"//trailing comment');
+  assert.equal(r.ok, true);
+  assert.equal(r.errors.length, 0);
+  assert.equal(r.rules.length, 1);
+  assert.equal(r.rules[0].when.args.kind, 'crystal');
+  assert.equal(r.rules[0].do[0].args.text, 'keep // inside');
+});

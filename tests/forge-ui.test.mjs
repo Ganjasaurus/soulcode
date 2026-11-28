@@ -33,6 +33,7 @@ import {
   packFlipnoteStrip,
   makeDefaultFlipnote,
   bakeFlipnoteStrip,
+  validateFlipnoteStripHeader,
   decodePngRgbaSync,
   hydrateFlipnoteDocFromStrip,
   mountFlipnoteCanvas,
@@ -47,11 +48,15 @@ import {
   computeFallbackSkinWeights,
   buildFallbackClayMesh,
   brushSizeToRadius,
+  computeFlipFrameUvRect,
   unwrapMocapPoseEvent,
   creatureForgeCss,
 } from '../src/forge/creature-forge.js';
 import * as clayEngine from '../src/forge/clay-engine.js';
 import { createMemoryManager } from '../src/memory-manager.js';
+import { encodeShareCode } from '../src/codec.js';
+import { createExporter, importShareCode, activateImportedShareProject } from '../src/ui/export.js';
+import { readBlobAsText, readBlobAsArrayBuffer } from '../src/ui/import.js';
 import { tokenizeJs } from './ui-lint.test.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -458,4 +463,268 @@ test('Step 4b regression: Sculpt brush size radius scaling, lockstep Undo/Redo, 
   assert.equal(flat.boost, false);
   assert.equal(flat.expression, 'blink');
   assert.equal(flat.pose, null);
+});
+
+function makeFakePngHeaderDataUrl(width, height) {
+  const buf = Buffer.alloc(33);
+  Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(buf, 0);
+  buf.writeUInt32BE(13, 8);
+  buf.write('IHDR', 12, 'ascii');
+  buf.writeUInt32BE(width >>> 0, 16);
+  buf.writeUInt32BE(height >>> 0, 20);
+  buf[24] = 8;
+  buf[25] = 6;
+  return 'data:image/png;base64,' + buf.toString('base64');
+}
+
+function makeFakeWebpDataUrl(chunkKind, width, height) {
+  const buf = Buffer.alloc(34);
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(26, 4);
+  buf.write('WEBP', 8, 'ascii');
+  if (chunkKind === 'VP8 ') {
+    buf.write('VP8 ', 12, 'ascii');
+    buf.writeUInt32LE(14, 16);
+    buf[23] = 0x9d;
+    buf[24] = 0x01;
+    buf[25] = 0x2a;
+    buf.writeUInt16LE(width & 0x3fff, 26);
+    buf.writeUInt16LE(height & 0x3fff, 28);
+  } else if (chunkKind === 'VP8L') {
+    buf.write('VP8L', 12, 'ascii');
+    buf.writeUInt32LE(8, 16);
+    buf[20] = 0x2f;
+    const w1 = width - 1;
+    const h1 = height - 1;
+    buf[21] = w1 & 0xff;
+    buf[22] = ((w1 >> 8) & 0x3f) | ((h1 & 0x03) << 6);
+    buf[23] = (h1 >> 2) & 0xff;
+    buf[24] = (h1 >> 10) & 0x0f;
+  } else {
+    buf.write('VP8X', 12, 'ascii');
+    buf.writeUInt32LE(10, 16);
+    const w1 = width - 1;
+    const h1 = height - 1;
+    buf[24] = w1 & 0xff;
+    buf[25] = (w1 >> 8) & 0xff;
+    buf[26] = (w1 >> 16) & 0xff;
+    buf[27] = h1 & 0xff;
+    buf[28] = (h1 >> 8) & 0xff;
+    buf[29] = (h1 >> 16) & 0xff;
+  }
+  return 'data:image/webp;base64,' + buf.toString('base64');
+}
+
+test('Step 4d P0/P1: Flipnote PNG/WebP intrinsic header bounds, 1px pen brush, 128px size & {start,end} expressions', () => {
+  // 1. Oversized PNG & WebP bombs must throw BEFORE any RGBA buffer allocation
+  const hugePngH = makeFakePngHeaderDataUrl(256, 256); // height 256 > 128
+  const hugePngW = makeFakePngHeaderDataUrl(4096, 64); // width 4096 > 2048
+  assert.throws(() => validateFlipnoteStripHeader(hugePngH), RangeError);
+  assert.throws(() => decodePngRgbaSync(hugePngH), RangeError);
+  assert.throws(() => hydrateFlipnoteDocFromStrip({ src: hugePngW, frames: 4 }), RangeError);
+  assert.throws(() => mountFlipnoteCanvas(null, { initialFlipnote: { src: hugePngH, frames: 1 } }), RangeError);
+
+  const badCreature = makeShowcaseCreature('en');
+  badCreature.creature.flipnote = { src: hugePngH, frames: 1, width: 256, height: 256 };
+  assert.throws(() => openCreatureForge({ container: null, asset: badCreature }), RangeError);
+
+  // Valid vs oversized WebP (VP8, VP8L, VP8X)
+  for (const kind of ['VP8 ', 'VP8L', 'VP8X']) {
+    const okWebp = makeFakeWebpDataUrl(kind, 256, 64);
+    const hdr = validateFlipnoteStripHeader(okWebp, { frames: 4, size: 64 });
+    assert.equal(hdr.format, 'webp');
+    assert.equal(hdr.width, 256);
+    assert.equal(hdr.height, 64);
+    assert.equal(hdr.frames, 4);
+    const webpDoc = hydrateFlipnoteDocFromStrip({ src: okWebp, frames: 4, size: 64 });
+    assert.equal(webpDoc.hydratedFromStrip, false, 'WebP defers pixel hydration to safe browser fallback');
+
+    const bigWebp = makeFakeWebpDataUrl(kind, 256, 192);
+    assert.throws(() => validateFlipnoteStripHeader(bigWebp), RangeError);
+  }
+
+  // Inconsistent metadata vs intrinsic header rejects cleanly
+  const stdDoc = makeDefaultFlipnote('mochi', 64);
+  const stdBake = bakeFlipnoteStrip(stdDoc);
+  assert.throws(() => validateFlipnoteStripHeader(stdBake.src, { frames: 4, frameWidth: 128 }), RangeError);
+
+  // 2. 1px pen brush paints EXACTLY 1 pixel (not 3x3)
+  const onePxDoc = createFlipnoteDoc({ size: 64, frames: 1 });
+  flipDrawBrush(onePxDoc, {
+    frame: 0,
+    layer: 1,
+    brush: 'pen',
+    color: '#ff5983',
+    brushSize: 1,
+    x0: 20,
+    y0: 25,
+    x1: 20,
+    y1: 25,
+    mirrorX: false,
+  });
+  const ink = onePxDoc.frames[0].layers[1];
+  let litCount = 0;
+  for (let i = 3; i < ink.length; i += 4) {
+    if (ink[i] > 0) litCount++;
+  }
+  assert.equal(litCount, 1, '1px pen brush must paint strictly 1 pixel');
+  assert.equal(ink[(25 * 64 + 20) * 4 + 3], 255);
+
+  // 3. stripMeta.size = 128, fps = 20, and { start, end } expression objects preserved
+  const hiDoc = createFlipnoteDoc({
+    size: 128,
+    frames: 4,
+    fps: 20,
+    expressions: {
+      neutral: { start: 0, end: 1 },
+      happy: { start: 2, end: 3 },
+    },
+  });
+  const hiBaked = bakeFlipnoteStrip(hiDoc);
+  const strippedMeta = {
+    src: hiBaked.src,
+    size: 128,
+    frames: 4,
+    fps: 20,
+    projection: 'face',
+    expressions: {
+      neutral: { start: 0, end: 1 },
+      happy: { start: 2, end: 3 },
+    },
+  };
+  const rehydrated = hydrateFlipnoteDocFromStrip(strippedMeta);
+  assert.equal(rehydrated.size, 128);
+  assert.equal(rehydrated.fps, 20);
+  assert.deepEqual(rehydrated.expressions.neutral, { start: 0, end: 1 });
+  assert.deepEqual(rehydrated.expressions.happy, { start: 2, end: 3 });
+
+  const cleanPad = mountFlipnoteCanvas(null, { initialFlipnote: strippedMeta });
+  const preservedOut = cleanPad.bake();
+  assert.equal(preservedOut.fps, 20);
+  assert.deepEqual(preservedOut.expressions.neutral, { start: 0, end: 1 });
+  cleanPad.destroy();
+});
+
+test('Step 4d P0/P1: Forge texel-center UVs, onSave===false retention, Share Code fresh uid, FileReader fallback & ES2017 check', async () => {
+  // 1. Texel-center Flipnote UV rect prevents inter-frame edge bleed
+  const rect = computeFlipFrameUvRect(1, 4, 64);
+  const u0 = rect[0];
+  const u1 = rect[0] + rect[1];
+  assert.ok(Math.abs(u0 - (1 + 0.5 / 64) / 4) < 1e-9);
+  assert.ok(Math.abs(u1 - (2 - 0.5 / 64) / 4) < 1e-9);
+  assert.ok(u0 > 0.25 && u1 < 0.5, 'UV span must stay strictly inside frame 1 texel centers');
+
+  // 2. onSave(entry) === false keeps Creature Forge alive, preserves clay.data & RAM lease until save succeeds
+  const mem = createMemoryManager({ tier: 'low' });
+  let allowSave = false;
+  let savedPayload = null;
+  const forge = openCreatureForge({
+    container: null,
+    clayEngine,
+    memoryManager: mem,
+    onSave(entry) {
+      if (!allowSave) return false;
+      savedPayload = entry;
+      return true;
+    },
+  });
+  forge.applySculptStroke({ tool: 'add', pos: [0, 0.35, 0.5], size: 0.26, strength: 0.85 });
+  assert.equal(forge.save(), false, 'rejected save must return false');
+  assert.ok(mem.getStats().usedBytes > 0, 'Forge preview lease must remain active when save is rejected');
+
+  // Still editable after rejected save + synchronized UV projection
+  forge.setProjection('triplanar');
+  assert.equal(forge.getProjection(), 'triplanar');
+  forge.applySculptStroke({ tool: 'add', pos: [0.2, 0.4, 0.48], size: 0.22, strength: 0.8 });
+
+  allowSave = true;
+  const okSaved = forge.save();
+  assert.ok(okSaved && savedPayload);
+  assert.equal(savedPayload.creature.flipnote.projection, 'triplanar');
+  assert.equal(savedPayload.creature.clay.strokes.length, 2);
+  assert.ok(typeof savedPayload.creature.clay.data === 'string' && savedPayload.creature.clay.data.length > 20);
+  assert.equal(mem.getStats().usedBytes, 0, 'successful save disposes Forge and purges temp preview RAM');
+
+  // 3. Short-landscape media query present in creatureForgeCss
+  assert.ok(creatureForgeCss.indexOf('@media (max-height:460px) and (orientation:landscape)') >= 0);
+
+  // 4. Share Code paste & poster import flows await saveNow() and assign a fresh uid()
+  const origProj = makeProject('quest', 'en');
+  const origId = origProj.id;
+  const shareStr = encodeShareCode(origProj, { stripAssets: true });
+
+  let saveOk = false;
+  let activated = null;
+  let nextUidCounter = 0;
+  const exportApi = {
+    $: () => null,
+    $$: () => [],
+    t: (k) => k,
+    esc: (s) => String(s),
+    icon: () => '',
+    uid: () => 'fresh_' + (++nextUidCounter),
+    getProject: () => origProj,
+    getScene: () => origProj.scenes[0],
+    getSelected: () => null,
+    getRenderer: () => null,
+    saveNow: async () => saveOk,
+    activateProject: (p) => { activated = p; },
+    closeModal: () => {},
+    toast: () => {},
+  };
+  assert.deepEqual(Object.keys(createExporter(exportApi)).sort(), ['exportAsset', 'exportGame', 'showExport', 'slug']);
+
+  // If saveNow() fails, share import aborts cleanly without overwriting active project
+  assert.equal(await importShareCode(exportApi, shareStr), false);
+  assert.equal(activated, null);
+
+  // When saveNow() succeeds, both paste & poster share imports assign fresh project IDs !== origId
+  saveOk = true;
+  assert.equal(await importShareCode(exportApi, shareStr), true);
+  assert.ok(activated && activated.id === 'fresh_1' && activated.id !== origId);
+
+  activated = null;
+  assert.equal(await activateImportedShareProject(exportApi, origProj), true);
+  assert.ok(activated && activated.id === 'fresh_2' && activated.id !== origId);
+
+  // 5. Chrome 61 FileReader fallback when Blob lacks .text() / .arrayBuffer()
+  const prevFR = global.FileReader;
+  class MockChrome61FileReader {
+    readAsText(b) {
+      this.result = Buffer.from(b._bytes).toString('utf8');
+      if (this.onload) this.onload();
+    }
+    readAsArrayBuffer(b) {
+      const u8 = new Uint8Array(b._bytes);
+      this.result = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+      if (this.onload) this.onload();
+    }
+  }
+  global.FileReader = MockChrome61FileReader;
+  try {
+    const legacyBlob = { _bytes: Buffer.from('{"hello":"world"}', 'utf8') };
+    assert.equal(await readBlobAsText(legacyBlob), '{"hello":"world"}');
+    const ab = await readBlobAsArrayBuffer(legacyBlob);
+    assert.equal(ab.byteLength, 17);
+  } finally {
+    global.FileReader = prevFR;
+  }
+
+  // 6. Verify zero ?. / ?? across all Step 4d UI & Studio JS files
+  const cleanEs2017Files = [
+    'src/app.js',
+    'src/audio-synth.js',
+    'src/sprite-studio.js',
+    'src/voxel-studio.js',
+    'src/ui/import.js',
+    'src/ui/export.js',
+    'src/ui/logic-editor.js',
+    'src/forge/creature-forge.js',
+    'src/forge/flipnote-canvas.js',
+  ];
+  for (let i = 0; i < cleanEs2017Files.length; i++) {
+    const rel = cleanEs2017Files[i];
+    const tok = tokenizeJs(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
+    assert.equal(/\?\.|\?\?/.test(tok.code), false, rel + ' must not contain optional chaining or nullish coalescing');
+  }
 });

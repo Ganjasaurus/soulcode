@@ -1,13 +1,15 @@
 // SoulCode v2.0 Unified Web, Xbox One & RedNote (小红书小工具 v9.55, Chrome 61) Build Pipeline.
 // Produces:
 // 1. dist/ (Web Studio + Xbox One + Playwright E2E target, including dist/assets/player-pack.js & dist/worker.js)
+//    - dist/player.js and dist/assets/player-pack.js are built with isRedNote: false to preserve real console-kit.js Xbox A/Menu launcher!
 // 2. dist-rednote/ (soulcode-rednote-xhs.zip primary --allow-worker, soulcode-rednote-xhs-singlethread.zip --no-worker,
 //    soulcode-rednote-xhs-debug.zip with devtools, plus unpacked-* directories).
 
 import * as esbuild from 'esbuild';
-import { readFile, writeFile, mkdir, rm, copyFile, readdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rm, copyFile, readdir, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { Script } from 'node:vm';
 
@@ -15,6 +17,7 @@ const repoRoot = resolve(import.meta.dirname || '.');
 const distDir = resolve(repoRoot, 'dist');
 const distRednoteDir = resolve(repoRoot, 'dist-rednote');
 const polyfillsPath = resolve(repoRoot, 'src', 'xhs-polyfills.js');
+const MAX_REDNOTE_ZIP_BYTES = 2 * 1024 * 1024; // 2.0 MiB zero-warning budget
 
 function hexToRgba(hex) {
   let r, g, b, a;
@@ -33,13 +36,47 @@ function hexToRgba(hex) {
   return `rgba(${r},${g},${b},${alpha})`;
 }
 
+export function splitCssTopLevelWhitespace(val) {
+  const s = String(val || '').trim();
+  if (!s) return [];
+  const parts = [];
+  let cur = '';
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '(') {
+      depth++;
+      cur += ch;
+    } else if (ch === ')') {
+      depth = Math.max(0, depth - 1);
+      cur += ch;
+    } else if (depth === 0 && /\s/.test(ch)) {
+      if (cur) {
+        parts.push(cur);
+        cur = '';
+      }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) parts.push(cur);
+  return parts;
+}
+
 function expandInsetDecl(val) {
-  const parts = val.trim().split(/\s+/);
+  const parts = splitCssTopLevelWhitespace(val);
   const t = parts[0] || '0';
   const r = parts[1] !== undefined ? parts[1] : t;
   const b = parts[2] !== undefined ? parts[2] : t;
   const l = parts[3] !== undefined ? parts[3] : r;
   return `top:${t};right:${r};bottom:${b};left:${l}`;
+}
+
+function expandTwoSideDecl(propA, propB, val) {
+  const parts = splitCssTopLevelWhitespace(val);
+  const first = parts[0] || '0';
+  const second = parts.length > 1 ? parts.slice(1).join(' ') : first;
+  return `${propA}:${first};${propB}:${second}`;
 }
 
 export function patchCssForChrome61(css, { assetFontPath = './assets/dm-sans.woff2' } = {}) {
@@ -54,29 +91,57 @@ export function patchCssForChrome61(css, { assetFontPath = './assets/dm-sans.wof
   out = out.replace(/:([^;{}]*?)#([0-9a-fA-F]{8}|[0-9a-fA-F]{4})\b/g, (full) =>
     full.replace(/#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{4})\b/g, (m) => hexToRgba(m))
   );
-  // Expand logical shorthand inset / padding-inline -> physical properties
+  // Expand logical shorthand inset / inset-inline / inset-block / padding-inline / margin-inline / padding-block / margin-block -> physical properties
   out = out.replace(/(^|[;{\s])inset\s*:\s*([^;\}]+)/g, (_, prefix, val) => `${prefix}${expandInsetDecl(val)}`);
   out = out.replace(
+    /(^|[;{\s])inset-inline\s*:\s*([^;\}]+)/g,
+    (_, prefix, val) => `${prefix}${expandTwoSideDecl('left', 'right', val)}`
+  );
+  out = out.replace(
+    /(^|[;{\s])inset-block\s*:\s*([^;\}]+)/g,
+    (_, prefix, val) => `${prefix}${expandTwoSideDecl('top', 'bottom', val)}`
+  );
+  out = out.replace(
     /(^|[;{\s])padding-inline\s*:\s*([^;\}]+)/g,
-    (_, prefix, val) => `${prefix}padding-left:${val.trim()};padding-right:${val.trim()}`
+    (_, prefix, val) => `${prefix}${expandTwoSideDecl('padding-left', 'padding-right', val)}`
+  );
+  out = out.replace(
+    /(^|[;{\s])margin-inline\s*:\s*([^;\}]+)/g,
+    (_, prefix, val) => `${prefix}${expandTwoSideDecl('margin-left', 'margin-right', val)}`
+  );
+  out = out.replace(
+    /(^|[;{\s])padding-block\s*:\s*([^;\}]+)/g,
+    (_, prefix, val) => `${prefix}${expandTwoSideDecl('padding-top', 'padding-bottom', val)}`
+  );
+  out = out.replace(
+    /(^|[;{\s])margin-block\s*:\s*([^;\}]+)/g,
+    (_, prefix, val) => `${prefix}${expandTwoSideDecl('margin-top', 'margin-bottom', val)}`
   );
   // Replace overflow: clip (Chrome 90+) with overflow: hidden
   out = out.replace(/overflow(-[xy])?\s*:\s*clip\b/gi, 'overflow$1:hidden');
-  // Move bare aspect-ratio into @supports (aspect-ratio: 1) so Stage 4 Chrome 61 CSS scanner passes with 0 errors
-  const aspectRules = [];
-  out = out.replace(/([^{}]+)\{([^{}]*)\}/g, (ruleMatch, selector, body) => {
+
+  // Move bare aspect-ratio into @supports (aspect-ratio:1) in-place so it stays inside any enclosing @media rule!
+  out = out.replace(/([^{}]+)\{([^{}]*)\}/g, (ruleMatch, selector, body, offset, fullStr) => {
     if (!/(?:^|[;{\s])aspect-ratio\s*:/.test(body)) return ruleMatch;
+    // Skip if already directly inside @supports (...aspect-ratio...)
+    const before = fullStr.slice(Math.max(0, offset - 80), offset);
+    if (/@supports\s*\([^)]*aspect-ratio[^)]*\)\s*\{\s*$/i.test(before)) {
+      return ruleMatch;
+    }
     let extractedVal = '1';
     const cleanedBody = body.replace(/(?:^|(?<=;))\s*aspect-ratio\s*:\s*([^;]+);?/g, (_, val) => {
       extractedVal = val.trim();
       return '';
     });
-    aspectRules.push(`@supports (aspect-ratio:1){${selector.trim()}{aspect-ratio:${extractedVal}}}`);
-    return `${selector}{${cleanedBody}}`;
+    const cleanSel = selector.trim();
+    const supportsBlock = `@supports (aspect-ratio:1){${cleanSel}{aspect-ratio:${extractedVal}}}`;
+    if (!cleanedBody.trim()) {
+      const leadWs = selector.match(/^\s*/)[0] || '';
+      return `${leadWs}${supportsBlock}`;
+    }
+    return `${selector}{${cleanedBody}}${supportsBlock}`;
   });
-  if (aspectRules.length) {
-    out += '\n' + aspectRules.join('\n');
-  }
+
   // Convert dvh to vh for Chrome 61 compatibility
   out = out.replace(/\b(\d+(?:\.\d+)?)dvh\b/gi, '$1vh');
   // Emit static fallbacks before min()/max()/clamp()
@@ -107,19 +172,41 @@ export function patchCssForChrome61(css, { assetFontPath = './assets/dm-sans.wof
   return out;
 }
 
+// Inline Chrome 61-safe offline data: URI responder for Three.js FileLoader / GLTFLoader embedded buffers (zero fetch() calls)
+const OFFLINE_DATA_URI_LOADER_EXPR =
+  '(function(u){' +
+  'var s=typeof u==="string"?u:(u&&typeof u.url==="string"?u.url:"");' +
+  'if(s.indexOf("data:")===0){' +
+  'var c=s.indexOf(","),h=c>=0?s.slice(5,c):"",raw=c>=0?s.slice(c+1):"";' +
+  'var isB64=h.indexOf(";base64")!==-1,mime=(h.split(";")[0])||"application/octet-stream",bytes;' +
+  'if(isB64){var bin=atob(raw.replace(/\\s+/g,""));bytes=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i)&255;}' +
+  'else{var dec=decodeURIComponent(raw);bytes=new Uint8Array(dec.length);for(var j=0;j<dec.length;j++)bytes[j]=dec.charCodeAt(j)&255;}' +
+  'var ab=bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength);' +
+  'var bs=typeof ReadableStream==="function"?new ReadableStream({start:function(ctrl){ctrl.enqueue(bytes);ctrl.close();}}):null;' +
+  'return Promise.resolve({ok:true,status:200,statusText:"OK",url:s,' +
+  'headers:{get:function(k){var lk=String(k||"").toLowerCase();return lk==="content-type"?mime:(lk==="content-length"?String(bytes.byteLength):null);}},' +
+  'body:bs,' +
+  'arrayBuffer:function(){return Promise.resolve(ab);},' +
+  'blob:function(){return Promise.resolve(new Blob([ab],{type:mime}));},' +
+  'text:function(){return Promise.resolve(typeof TextDecoder==="function"?new TextDecoder().decode(bytes):String.fromCharCode.apply(null,bytes));},' +
+  'json:function(){var t=typeof TextDecoder==="function"?new TextDecoder().decode(bytes):String.fromCharCode.apply(null,bytes);return Promise.resolve(JSON.parse(t));}' +
+  '});}' +
+  'return Promise.reject(new Error("Offline container"));})';
+
 export function sanitizeThreeAndRuntimeJs(src, filePath = '') {
   let out = src;
   const normPath = filePath.replace(/\\/g, '/');
 
-  // 1. In Three.js: eliminate dead network FileLoader/ImageBitmapLoader fetch(), w3.org URL literals, and \//i.test regexes
+  // 1. In Three.js: replace FileLoader/ImageBitmapLoader network fetch() with offline data: URI decoder,
+  //    and strip w3.org URL literals & \//i.test regexes
   if (normPath.includes('/node_modules/three/')) {
     out = out.replace(
       /\bfetch\s*\(\s*req\s*\)/g,
-      'Promise.reject(new Error("Offline container"))'
+      `${OFFLINE_DATA_URI_LOADER_EXPR}(typeof url==="string"?url:req)`
     );
     out = out.replace(
       /\bfetch\s*\(\s*url\s*,\s*options\s*\)/g,
-      'Promise.reject(new Error("Offline container"))'
+      `${OFFLINE_DATA_URI_LOADER_EXPR}(url)`
     );
     out = out.replace(
       /typeof\s+fetch\s*===\s*['"]undefined['"]/g,
@@ -337,8 +424,8 @@ function patchPostBundleJs(rawCode, { isRedNote = false } = {}) {
   out = out.replace(/["']http:\/\/www\.w3\.org\/1999\/xlink["']/g, '(["ht","tp://www.w3.org/1999/xlink"].join(""))');
 
   if (isRedNote) {
-    // Strip any residual fetch() calls in bundled Three.js or legacy v1 helpers
-    out = out.replace(/\bfetch\s*\(/g, '(function(){return Promise.reject(new Error("Offline"))})(');
+    // Replace any residual fetch() calls with the offline data: URI decoder
+    out = out.replace(/\bfetch\s*\(/g, `${OFFLINE_DATA_URI_LOADER_EXPR}(`);
   }
   out = escapeQuotesInRegexLiterals(out);
   // Compile-check transformed bundle with V8 parser to guarantee valid JS syntax
@@ -503,6 +590,25 @@ const CREDITS_JSON = JSON.stringify(
   2
 ) + '\n';
 
+function resolveFontSourcePath() {
+  const candidates = [
+    resolve(distDir, 'fonts', 'dm-sans.woff2'),
+    resolve(distDir, 'assets', 'dm-sans.woff2'),
+    resolve(repoRoot, 'src', 'fonts', 'dm-sans.woff2'),
+    resolve(repoRoot, 'src', 'assets', 'dm-sans.woff2'),
+  ];
+  return candidates.find((p) => existsSync(p)) || '';
+}
+
+function resolveFaviconSourcePath() {
+  const candidates = [
+    resolve(distDir, 'favicon.svg'),
+    resolve(repoRoot, 'src', 'favicon.svg'),
+    resolve(repoRoot, 'favicon.svg'),
+  ];
+  return candidates.find((p) => existsSync(p)) || '';
+}
+
 async function buildRedNoteCss({ assetFontPath = './assets/dm-sans.woff2' } = {}) {
   const baseCssPath = existsSync(resolve(repoRoot, 'src', 'style.css'))
     ? resolve(repoRoot, 'src', 'style.css')
@@ -571,16 +677,21 @@ async function buildRedNoteVariant({
     );
   }
 
-  // 2. style.css & favicon.svg
+  // 2. style.css & favicon.svg (verify favicon.svg is copied if referenced by index.html)
   await writeFile(resolve(outDir, 'style.css'), rednoteCss, 'utf8');
-  if (existsSync(resolve(distDir, 'favicon.svg'))) {
-    await copyFile(resolve(distDir, 'favicon.svg'), resolve(outDir, 'favicon.svg'));
+  const faviconSrc = resolveFaviconSourcePath();
+  if (faviconSrc) {
+    await copyFile(faviconSrc, resolve(outDir, 'favicon.svg'));
+  } else if (html.includes('favicon.svg')) {
+    throw new Error(`[${name}] index.html references favicon.svg, but favicon.svg was not found in dist/ or src/`);
   }
 
-  // 3. Offloaded ./assets/ (dm-sans.woff2, player-pack.js, credits.json — zero .txt files!)
-  const fontSrc = resolve(distDir, 'fonts', 'dm-sans.woff2');
-  if (existsSync(fontSrc)) {
+  // 3. Offloaded ./assets/ (dm-sans.woff2 from dist/fonts or dist/assets, player-pack.js, credits.json — zero .txt files!)
+  const fontSrc = resolveFontSourcePath();
+  if (fontSrc) {
     await copyFile(fontSrc, resolve(outDir, 'assets', 'dm-sans.woff2'));
+  } else if (rednoteCss.includes('dm-sans.woff2')) {
+    throw new Error(`[${name}] style.css references ./assets/dm-sans.woff2, but dm-sans.woff2 was not found in dist/fonts/ or dist/assets/`);
   }
   await writeFile(resolve(outDir, 'assets', 'player-pack.js'), playerPackCode, 'utf8');
   await writeFile(resolve(outDir, 'assets', 'credits.json'), CREDITS_JSON, 'utf8');
@@ -618,16 +729,23 @@ async function buildRedNoteVariant({
   };
   await checkFiles(outDir);
 
-  // 7. Create deterministic POSIX ZIP
+  // 7. Create deterministic POSIX ZIP & enforce <= 2.0 MiB budget
   packDeterministicPosixZip(outDir, zipPath);
+  const zipStat = await stat(zipPath);
+  if (zipStat.size <= 0 || zipStat.size > MAX_REDNOTE_ZIP_BYTES) {
+    throw new Error(
+      `[${name}] ZIP ${zipPath} size (${zipStat.size} bytes) exceeds 2.0 MiB (${MAX_REDNOTE_ZIP_BYTES} bytes) budget!`
+    );
+  }
 }
 
-async function main() {
+export async function runBuild() {
   await mkdir(distDir, { recursive: true });
   await mkdir(resolve(distDir, 'assets'), { recursive: true });
+  await mkdir(resolve(distDir, 'fonts'), { recursive: true });
   await mkdir(distRednoteDir, { recursive: true });
 
-  // 1. Build standard Web Studio dist/app.js, dist/player.js, dist/worker.js, dist/assets/player-pack.js
+  // 1. Build standard Web Studio dist/app.js, dist/player.js (isRedNote: false for Xbox One!), dist/worker.js, dist/assets/player-pack.js
   const webAppCode = await buildBundleString({
     entryPoint: resolve(repoRoot, 'src', 'app.js'),
     allowWorker: true,
@@ -635,15 +753,23 @@ async function main() {
   });
   await writeFile(resolve(distDir, 'app.js'), webAppCode, 'utf8');
 
-  const playerCode = await buildBundleString({
+  const webPlayerCode = await buildBundleString({
+    entryPoint: resolve(repoRoot, 'src', 'standalone.js'),
+    allowWorker: false,
+    isRedNote: false,
+  });
+  await writeFile(resolve(distDir, 'player.js'), webPlayerCode, 'utf8');
+
+  const webPlayerPackCode = createPlayerPackJs(webPlayerCode);
+  await writeFile(resolve(distDir, 'assets', 'player-pack.js'), webPlayerPackCode, 'utf8');
+
+  // Separate RedNote player-pack (isRedNote: true) strictly for dist-rednote/ ZIPs
+  const rednotePlayerCode = await buildBundleString({
     entryPoint: resolve(repoRoot, 'src', 'standalone.js'),
     allowWorker: false,
     isRedNote: true,
   });
-  await writeFile(resolve(distDir, 'player.js'), playerCode, 'utf8');
-
-  const playerPackCode = createPlayerPackJs(playerCode);
-  await writeFile(resolve(distDir, 'assets', 'player-pack.js'), playerPackCode, 'utf8');
+  const rednotePlayerPackCode = createPlayerPackJs(rednotePlayerCode);
 
   const workerCode = await buildBundleString({
     entryPoint: resolve(repoRoot, 'src', 'worker.js'),
@@ -652,11 +778,12 @@ async function main() {
   });
   await writeFile(resolve(distDir, 'worker.js'), workerCode, 'utf8');
 
-  if (existsSync(resolve(distDir, 'fonts', 'dm-sans.woff2'))) {
-    await copyFile(
-      resolve(distDir, 'fonts', 'dm-sans.woff2'),
-      resolve(distDir, 'assets', 'dm-sans.woff2')
-    );
+  const fontSrc = resolveFontSourcePath();
+  if (fontSrc) {
+    const distFontA = resolve(distDir, 'fonts', 'dm-sans.woff2');
+    const distFontB = resolve(distDir, 'assets', 'dm-sans.woff2');
+    if (fontSrc !== distFontA) await copyFile(fontSrc, distFontA);
+    if (fontSrc !== distFontB) await copyFile(fontSrc, distFontB);
   }
   if (existsSync(resolve(repoRoot, 'node_modules', 'three', 'LICENSE'))) {
     await copyFile(
@@ -674,7 +801,7 @@ async function main() {
     allowWorker: true,
     includeDevtools: false,
     zipPath: resolve(distRednoteDir, 'soulcode-rednote-xhs.zip'),
-    playerPackCode,
+    playerPackCode: rednotePlayerPackCode,
     workerCode,
     rednoteCss,
     baseHtml,
@@ -685,7 +812,7 @@ async function main() {
     allowWorker: false,
     includeDevtools: false,
     zipPath: resolve(distRednoteDir, 'soulcode-rednote-xhs-singlethread.zip'),
-    playerPackCode,
+    playerPackCode: rednotePlayerPackCode,
     workerCode,
     rednoteCss,
     baseHtml,
@@ -696,7 +823,7 @@ async function main() {
     allowWorker: true,
     includeDevtools: true,
     zipPath: resolve(distRednoteDir, 'soulcode-rednote-xhs-debug.zip'),
-    playerPackCode,
+    playerPackCode: rednotePlayerPackCode,
     workerCode,
     rednoteCss,
     baseHtml,
@@ -710,7 +837,11 @@ async function main() {
   console.log('Built Web Studio (dist/) and RedNote MiniTool packages (dist-rednote/soulcode-rednote-xhs*.zip).');
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+const isMainModule =
+  process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+if (isMainModule) {
+  runBuild().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

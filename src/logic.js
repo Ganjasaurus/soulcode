@@ -409,10 +409,9 @@ export class LogicVM {
   // --- event queue --------------------------------------------------------
   _push(entry) {
     if (entry.depth > this.L.cascadeDepth) {
-      if (this.deferred.length >= this.L.eventQueue) { this.dropped++; return false; }
-      entry.depth = 0;
-      this.deferred.push(entry);
-      return true;
+      // Exhausted cascade chain: drop cleanly instead of re-seeding an infinite loop on the next tick.
+      this.dropped++;
+      return false;
     }
     if (this.queue.length >= this.L.eventQueue) { this.dropped++; return false; }
     this.queue.push(entry);
@@ -513,7 +512,7 @@ export class LogicVM {
     try {
       for (; i < acts.length; i++) {
         if (this.budget <= 0) {
-          this.resumes.push({ rule: cont.rule, ctx: cont.ctx, index: i, depth: 0 });
+          this.resumes.push({ rule: cont.rule, ctx: cont.ctx, index: i, depth: cont.depth });
           return false;
         }
         this.budget--;
@@ -523,8 +522,11 @@ export class LogicVM {
         if (act.type === 'wait') {
           const s = this._num(act.args.s, DO_ARGS.wait[0]);
           if (i + 1 < acts.length) {
-            if (this.waits.length < this.L.pendingWaits) {
-              this.waits.push({ t: s, rule: cont.rule, ctx: cont.ctx, index: i + 1, depth: 0 });
+            const nextDepth = s > 0 ? 0 : cont.depth + 1;
+            if (nextDepth > this.L.cascadeDepth) {
+              this.dropped++;
+            } else if (this.waits.length < this.L.pendingWaits) {
+              this.waits.push({ t: s, rule: cont.rule, ctx: cont.ctx, index: i + 1, depth: nextDepth });
             } else {
               this.dropped++;
             }

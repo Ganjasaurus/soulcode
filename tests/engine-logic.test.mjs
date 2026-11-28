@@ -332,6 +332,31 @@ test('disabled rules never fire; host errors are contained', () => {
   vm3.update(NaN); vm3.update(-1); vm3.update(1e9); vm3.emit(undefined); vm3.emit('touch', 5);
 });
 
+test('cascade depth is preserved across budget continuations and infinite toggle chains drop cleanly', () => {
+  // Infinite toggle chain: when switch @g do toggle @g (host synchronously re-emits switch)
+  let vmRef;
+  const h = fakeHost({ act(type, args) { this.calls.push({ type, args }); if (type === 'toggle') vmRef.emit('switch', { group: args.group }); } });
+  vmRef = new LogicVM(h, [R(W('switch', { group: 'g' }), [W('toggle', { group: 'g' })])]);
+  vmRef.update(0);
+  vmRef.emit('switch', { group: 'g' });
+  vmRef.update(1 / 60);
+  const afterTick1 = h.calls.length;
+  assert.equal(afterTick1, LIMITS.cascadeDepth + 1, 'fires depths 0..cascadeDepth then drops');
+  assert.ok(vmRef.dropped >= 1);
+  vmRef.update(1 / 60);
+  assert.equal(h.calls.length, afterTick1, 'exhausted toggle chain does not resurrect on next tick');
+
+  // Budget continuation preserves cascade depth so resumed actions cannot bypass cascadeDepth
+  let vm2;
+  const h2 = fakeHost({ act(type) { this.calls.push({ type }); if (type === 'toggle') vm2.emit('switch', { group: 'g' }); } });
+  vm2 = new LogicVM(h2, [R(W('switch', { group: 'g' }), [W('shake'), W('toggle', { group: 'g' })])], { limits: { actionsPerTick: 1, cascadeDepth: 1 } });
+  vm2.update(0);
+  vm2.emit('switch', { group: 'g' });
+  for (let i = 0; i < 10; i++) vm2.update(1 / 60);
+  // Depth 0 runs (shake, toggle -> depth 1), depth 1 runs (shake, toggle -> depth 2 DROPPED) = 4 actions total
+  assert.equal(h2.calls.length, 4, 'budget-resumed continuation preserved depth and stopped at cascadeDepth');
+});
+
 test('i18n logic dictionary: parity, coverage, hygiene', () => {
   const en = dict.en, zh = dict['zh-CN'];
   assert.deepEqual(Object.keys(en).sort(), Object.keys(zh).sort());

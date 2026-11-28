@@ -83,13 +83,14 @@ export function openSpriteStudio(ctx = {}) {
   let filled = true;
   let mirrorX = false;
   let onionSkin = true;
-  let fps = Math.max(1, Math.min(LIMITS.spriteMaxFps, Number(asset?.fps) || 6));
+  let fps = Math.max(1, Math.min(LIMITS.spriteMaxFps, Number(asset && asset.fps) || 6));
   let animPlaying = false;
   let animTimer = null;
   let animTickFrame = 0;
   let undo = [];
   let redo = [];
   let stroke = null;
+  let destroyed = false;
 
   const surface = () => frames[frameIndex];
 
@@ -170,7 +171,7 @@ export function openSpriteStudio(ctx = {}) {
       </div>
     </div>
     <label class="field-label" for="pixel-name">${esc(tr('create.sprite.nameLabel', 'Give it a name', '精灵名称'))}</label>
-    <input id="pixel-name" class="text-input" value="${esc(asset?.name || tr('create.sprite.defaultName', 'My little sprite', '我的小精灵'))}" maxlength="60">
+    <input id="pixel-name" class="text-input" value="${esc((asset && asset.name) || tr('create.sprite.defaultName', 'My little sprite', '我的小精灵'))}" maxlength="60">
     <div class="modal-actions">
       <button type="button" id="pixel-download" class="button">${icon('download')}PNG</button>
       <button type="button" id="pixel-save" class="button primary">${icon('plus')}${esc(asset ? tr('create.sprite.save', 'Save sprite', '保存精灵') : tr('create.sprite.add', 'Add to my assets', '添加到素材库'))}</button>
@@ -559,13 +560,14 @@ export function openSpriteStudio(ctx = {}) {
   };
 
   q('#pixel-save').onclick = () => {
+    const wasPlaying = animPlaying;
     stopAnimTimer();
     const out = buildOutputCanvas();
     const fw = surface().width;
     const fh = surface().height;
     const nFrames = frames.length;
     const saved = {
-      id: asset?.id,
+      id: asset && asset.id,
       name: q('#pixel-name').value.trim() || tr('create.sprite.defaultName', 'My little sprite', '我的小精灵'),
       kind: 'image',
       src: out.toDataURL('image/png'),
@@ -580,8 +582,14 @@ export function openSpriteStudio(ctx = {}) {
       saved.frameHeight = fh;
     }
     if (typeof onSave === 'function') {
-      onSave(saved);
-    } else if (project && typeof change === 'function') {
+      const ok = onSave(saved);
+      if (ok === false) {
+        if (wasPlaying) syncAnimTimer();
+        return;
+      }
+      return;
+    }
+    if (project && typeof change === 'function') {
       change(() => {
         project.assets = Array.isArray(project.assets) ? project.assets : [];
         const idx = saved.id ? project.assets.findIndex((a) => a.id === saved.id) : -1;
@@ -592,7 +600,7 @@ export function openSpriteStudio(ctx = {}) {
         }
       });
     }
-    if (typeof toast === 'function' && !onSave) {
+    if (typeof toast === 'function') {
       toast(tr('create.sprite.savedToast', 'Sprite saved!', '精灵已保存！'));
     }
     if (typeof close === 'function' && !showModal) close();
@@ -612,7 +620,7 @@ export function openSpriteStudio(ctx = {}) {
     canvas.style.pointerEvents = 'none';
     const im = new Image();
     im.onload = () => {
-      if (!canvas.isConnected) return;
+      if (destroyed || !canvas.isConnected) return;
       root.removeAttribute('aria-busy');
       root.querySelectorAll('button,input,select').forEach((el) => { el.disabled = false; });
       canvas.style.pointerEvents = '';
@@ -649,7 +657,7 @@ export function openSpriteStudio(ctx = {}) {
       draw();
     };
     im.onerror = () => {
-      if (!canvas.isConnected) return;
+      if (destroyed || !canvas.isConnected) return;
       root.removeAttribute('aria-busy');
       q('.dialog-note').textContent = tr('create.sprite.loadErr', 'This image could not open. Close this window and choose another image.', '无法加载该图片，请关闭窗口并选择其他素材。');
     };
@@ -660,7 +668,16 @@ export function openSpriteStudio(ctx = {}) {
 
   return {
     destroy() {
+      destroyed = true;
+      animPlaying = false;
+      stroke = null;
       stopAnimTimer();
+      if (canvas) {
+        canvas.onpointerdown = null;
+        canvas.onpointermove = null;
+        canvas.onpointerup = null;
+        canvas.onpointercancel = null;
+      }
     },
   };
 }

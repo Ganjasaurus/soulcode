@@ -234,7 +234,7 @@ export function createExporter(api) {
             lang: t('export.html.lang'),
             toast: toast,
             onImportProject: function (raw) {
-              if (api.activateProject) api.activateProject(validateProject(raw));
+              return activateImportedShareProjectLocal(raw);
             },
           });
         }
@@ -250,14 +250,7 @@ export function createExporter(api) {
         const inp = $('#import-share-code-input');
         const raw = inp ? inp.value.trim() : '';
         if (!raw) return;
-        try {
-          const decoded = decodeShareCode(raw);
-          if (api.activateProject) api.activateProject(decoded);
-          if (api.closeModal) api.closeModal();
-          toast(t('import.project.ok'));
-        } catch (e) {
-          toast(t('export.code.invalid'));
-        }
+        void importShareCodeLocal(raw);
       };
     }
     $('#export-project').onclick = function () {
@@ -280,6 +273,14 @@ export function createExporter(api) {
     $$('[data-send-audio]').forEach(function (b) {
       b.onclick = function () { if (!activeAudio) return; void sendPack({from: 'soulcode', to: b.dataset.sendAudio, kind: 'audio', role: 'music', producePayload: function () { return audioPayload(activeAudio); }, onStatus: toast}); };
     });
+  }
+
+  async function activateImportedShareProjectLocal(rawProject) {
+    return activateImportedShareProject(api, rawProject);
+  }
+
+  async function importShareCodeLocal(rawCode) {
+    return importShareCode(api, rawCode);
   }
 
   async function exportGame() {
@@ -316,5 +317,43 @@ export function createExporter(api) {
     }
   }
 
-  return {showExport: showExport, exportGame: exportGame, exportAsset: exportAsset, slug: slug};
+  return {
+    showExport: showExport,
+    exportGame: exportGame,
+    exportAsset: exportAsset,
+    slug: slug,
+  };
+}
+
+export async function activateImportedShareProject(api, rawProject) {
+  const t = api && api.t ? api.t : function (k) { return k; };
+  const toast = api && api.toast ? api.toast : function () {};
+  try {
+    const p = validateProject(rawProject);
+    if (api && api.saveNow && !(await api.saveNow())) return false;
+    p.id = api && api.uid ? api.uid() : String(Date.now());
+    p.updated = Date.now();
+    if (api && api.activateProject) api.activateProject(p);
+    if (api && api.closeModal) api.closeModal();
+    toast(t('import.project.ok'));
+    return true;
+  } catch (e) {
+    toast(t('export.code.invalid'));
+    return false;
+  }
+}
+
+export async function importShareCode(api, rawCode) {
+  const t = api && api.t ? api.t : function (k) { return k; };
+  const toast = api && api.toast ? api.toast : function () {};
+  const trimmed = String(rawCode || '').trim();
+  if (!trimmed) return false;
+  let decoded;
+  try {
+    decoded = decodeShareCode(trimmed);
+  } catch (e) {
+    toast(t('export.code.invalid'));
+    return false;
+  }
+  return activateImportedShareProject(api, decoded);
 }

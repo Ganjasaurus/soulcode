@@ -160,12 +160,13 @@ function buildHuff(lengths,off,n){
 let FIXED_LIT=null,FIXED_DIST=null;
 export function inflateRaw(src,opts={}){
  const dict=opts.dictionary?(opts.dictionary instanceof Uint8Array?opts.dictionary:utf8Encode(opts.dictionary)).subarray(-32768):null,base=dict?dict.length:0;
- const maxOut=(opts.maxOut||MAX_INFLATE_BYTES)+base;
+ const limit=opts&&opts.maxOut!==undefined?Math.max(0,Math.floor(Number(opts.maxOut))):MAX_INFLATE_BYTES;
+ const maxOut=limit+base;
  let out=new Uint8Array(Math.min(maxOut,Math.max(1024+base,src.length*4+base))),op=base;if(dict)out.set(dict);
  let ip=0,bitbuf=0,bitcnt=0;
  const need=n=>{while(bitcnt<n){if(ip>=src.length)throw new CodecError('share.err.corrupt');bitbuf|=src[ip++]<<bitcnt;bitcnt+=8;}};
  const bits=n=>{if(!n)return 0;need(n);const v=bitbuf&((1<<n)-1);bitbuf>>>=n;bitcnt-=n;return v;};
- const ensure=k=>{if(op+k<=out.length)return;if(op+k>maxOut)throw new CodecError('share.err.tooBig');let len=out.length;while(len<op+k)len*=2;const b=new Uint8Array(Math.min(maxOut,len));b.set(out.subarray(0,op));out=b;};
+ const ensure=k=>{if(op+k<=out.length)return;if(op+k>maxOut)throw new CodecError('share.err.tooBig');let len=Math.max(1,out.length);while(len<op+k)len*=2;const b=new Uint8Array(Math.min(maxOut,len));b.set(out.subarray(0,op));out=b;};
  const decode=h=>{let code=0,first=0,index=0;for(let len=1;len<16;len++){code|=bits(1);const c=h.count[len];if(code-c<first)return h.symbol[index+(code-first)];index+=c;first+=c;first<<=1;code<<=1;}throw new CodecError('share.err.corrupt');};
  let last=0;
  do{
@@ -234,6 +235,7 @@ export function encodeShareCode(project,opts={}){
  let p=project;
  if(opts.stripAssets&&p&&Array.isArray(p.assets)){p=Object.assign({},p,{assets:[]});}
  const raw=utf8Encode(JSON.stringify(p));
+ if(raw.length>MAX_INFLATE_BYTES)throw new CodecError('share.err.tooBig');
  const code=SHARE_PREFIX+base64UrlEncode(deflateRaw(raw,{level:9,dictionary:DICT_BYTES()}))+'.'+('00000000'+crc32(raw).toString(16)).slice(-8);
  if(code.length>MAX_SHARE_CHARS)throw new CodecError('share.err.tooBig');
  return code;
@@ -245,7 +247,8 @@ export function decodeShareCode(text,opts={}){
  if(s.length>MAX_SHARE_CHARS)throw new CodecError('share.err.tooBig');
  const body=s.slice(at+SHARE_PREFIX.length),dot=body.lastIndexOf('.');
  if(dot<1||!/^[0-9a-f]{8}$/.test(body.slice(dot+1)))throw new CodecError('share.err.corrupt');
- const raw=inflateRaw(base64UrlDecode(body.slice(0,dot)),{maxOut:opts.maxOut||MAX_INFLATE_BYTES,dictionary:DICT_BYTES()});
+ const maxOut=opts&&opts.maxOut!==undefined?opts.maxOut:MAX_INFLATE_BYTES;
+ const raw=inflateRaw(base64UrlDecode(body.slice(0,dot)),{maxOut:maxOut,dictionary:DICT_BYTES()});
  if(crc32(raw)!==parseInt(body.slice(dot+1),16))throw new CodecError('share.err.checksum');
  let parsed;
  try{parsed=JSON.parse(utf8Decode(raw));}catch(e){throw new CodecError('share.err.corrupt');}
@@ -257,10 +260,16 @@ export function decodeShareCode(text,opts={}){
 const STORE_EXT=/\.(png|jpe?g|gif|webp|glb|mp3|m4a|ogg|woff2?|zip|gz)$/i;
 function dosTime(d){return {time:(d.getHours()<<11|d.getMinutes()<<5|d.getSeconds()>>1)&0xffff,date:((d.getFullYear()-1980)<<9|(d.getMonth()+1)<<5|d.getDate())&0xffff};}
 export function zip(entries,opts={}){
- const files=[];let total=0;
- for(const e of entries){
+ const list=Array.isArray(entries)?entries:[];
+ const maxEntries=opts&&opts.maxEntries!==undefined?opts.maxEntries:CODEC_LIMITS.zipEntries;
+ const maxBytes=opts&&opts.maxBytes!==undefined?opts.maxBytes:CODEC_LIMITS.zipBytes;
+ if(list.length>maxEntries)throw new CodecError('zip.err.tooMany');
+ const files=[];let total=0,rawTotal=0;
+ for(const e of list){
   const name=utf8Encode(String(e.name).replace(/\\/g,'/').replace(/^\/+/,''));
   const data=e.data instanceof Uint8Array?e.data:utf8Encode(e.data==null?'':e.data);
+  rawTotal+=data.length;
+  if(rawTotal>maxBytes)throw new CodecError('zip.err.tooBig');
   const store=e.store===true||STORE_EXT.test(e.name)||opts.level===0;
   let body=store?data:deflateRaw(data,{level:opts.level===undefined?6:opts.level}),method=store?0:8;
   if(method===8&&body.length>=data.length){body=data;method=0;}
@@ -268,6 +277,7 @@ export function zip(entries,opts={}){
   files.push({name,data,body,method,crc:crc32(data),t,offset:total});total+=30+name.length+body.length;
  }
  let cdSize=0;for(const f of files)cdSize+=46+f.name.length;
+ if(total+cdSize+22>maxBytes)throw new CodecError('zip.err.tooBig');
  const out=new Uint8Array(total+cdSize+22),dv=new DataView(out.buffer);let p=0;
  const u16=v=>{dv.setUint16(p,v,true);p+=2;},u32=v=>{dv.setUint32(p,v>>>0,true);p+=4;};
  for(const f of files){
@@ -279,11 +289,12 @@ export function zip(entries,opts={}){
   u32(0x02014b50);u16(20);u16(20);u16(0x0800);u16(f.method);u16(f.t.time);u16(f.t.date);u32(f.crc);u32(f.body.length);u32(f.data.length);u16(f.name.length);u16(0);u16(0);u16(0);u16(0);u32(0);u32(f.offset);
   out.set(f.name,p);p+=f.name.length;
  }
- u32(0x06054b50);u16(0);u16(0);u16(files.length);u16(files.length);u32(p-cdStart);u32(cdStart);u16(0);
+ u32(0x06054b50);u16(0);u16(0);u16(files.length);u16(files.length);u32(cdSize);u32(cdStart);u16(0);
  return out;
 }
 export function unzip(u8,opts={}){
- const maxEntries=opts.maxEntries||CODEC_LIMITS.zipEntries,maxOut=opts.maxOut||CODEC_LIMITS.zipBytes;
+ const maxEntries=opts&&opts.maxEntries!==undefined?opts.maxEntries:CODEC_LIMITS.zipEntries;
+ const maxOut=opts&&opts.maxOut!==undefined?opts.maxOut:CODEC_LIMITS.zipBytes;
  const dv=new DataView(u8.buffer,u8.byteOffset,u8.byteLength);
  let e=-1;for(let i=u8.length-22;i>=Math.max(0,u8.length-22-65535);i--)if(dv.getUint32(i,true)===0x06054b50){e=i;break;}
  if(e<0)throw new CodecError('zip.err.corrupt');
@@ -298,9 +309,10 @@ export function unzip(u8,opts={}){
   if(off+30>u8.length||dv.getUint32(off,true)!==0x04034b50)throw new CodecError('zip.err.corrupt');
   const start=off+30+dv.getUint16(off+26,true)+dv.getUint16(off+28,true);
   if(start+csize>u8.length)throw new CodecError('zip.err.corrupt');
+  if(method===0&&csize!==usize)throw new CodecError('zip.err.corrupt');
   total+=usize;if(total>maxOut)throw new CodecError('zip.err.tooBig');
   const raw=u8.subarray(start,start+csize);
-  let data;if(method===0)data=raw.slice();else if(method===8)data=inflateRaw(raw,{maxOut:Math.min(maxOut,usize+1024)});else throw new CodecError('zip.err.method');
+  let data;if(method===0)data=raw.slice();else if(method===8)data=inflateRaw(raw,{maxOut:usize});else throw new CodecError('zip.err.method');
   if(data.length!==usize||crc32(data)!==crc)throw new CodecError('zip.err.checksum');
   if(!/\/$/.test(name))result.push({name,data});
  }

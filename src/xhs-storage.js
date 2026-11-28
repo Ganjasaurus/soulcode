@@ -1,12 +1,31 @@
 // RedNote MiniTool v9.55 Storage Layer for SoulCode v2.0:
 // - Strictly enforces JSON.stringify string values for miniTool.setStorage({ key, data })
 // - Handles iOS WKWebView empty-string ("") cache misses on miniTool.getStorage({ key })
-// - Never falls back to localStorage on >= 9460 errors
-// - Offloads large projects (> 800 KB) to miniTool.writeFile/readFile/unlink (or saveFile)
-// - Integrates CloudStorage (addCloudStorage/updateCloudStorage/queryCloudStorage/removeCloudStorage)
+// - Never falls back to localStorage on >= 9460 (or unknown version inside XHS)
+// - Offloads large projects (> 800 KB) via chunked miniTool.writeFile/appendFile/readFile/unlink through eof
+// - Encodes/decodes binary file payloads using Base64 (never UTF-8 string decode)
+// - Gives saveLargeProject sole ownership of the native project index (Array format, migrating legacy JSON string index)
+// - Integrates CloudStorage (collection, items/ids, nextCursor)
 
 import { LIMITS, XHS_STORAGE_KEYS, registerPlatform } from './contracts.js';
-import { getRawXhs, getBuildVersion, isClientVersionAtLeast, getLaunchEnvInfo } from './xhs-sdk.js';
+import {
+  FILE_CHUNK_BYTES,
+  getRawXhs,
+  getBuildVersion,
+  isClientVersionAtLeast,
+  getLaunchEnvInfo,
+  utf8ByteLength,
+  uint8ToBase64,
+  base64ToUint8,
+  writeChunkedNativeFile,
+  readChunkedNativeFile,
+  writeBinaryFile,
+  readBinaryFile,
+  addCloudStorage,
+  updateCloudStorage,
+  queryCloudStorage,
+  removeCloudStorage,
+} from './xhs-sdk.js';
 
 var PRELOAD_KEYS = [
   XHS_STORAGE_KEYS.LANG,
@@ -21,15 +40,8 @@ var fileStoreMem = Object.create(null);
 var storageMode = 'memory';
 var lastError = null;
 var hydrated = false;
+var hydratedForXhsRef = null;
 var hydratePromise = null;
-
-function utf8Bytes(str) {
-  var s = String(str || '');
-  if (typeof TextEncoder === 'function') {
-    return new TextEncoder().encode(s).length;
-  }
-  return unescape(encodeURIComponent(s)).length;
-}
 
 function safeParseRaw(raw) {
   if (raw === null || raw === undefined || raw === '') return null;
@@ -39,6 +51,28 @@ function safeParseRaw(raw) {
   } catch (e) {
     return raw;
   }
+}
+
+export function normalizeIndexArray(raw) {
+  var cur = raw;
+  var depth = 0;
+  while (typeof cur === 'string' && cur.length > 0 && depth < 4) {
+    try {
+      cur = JSON.parse(cur);
+    } catch (e) {
+      break;
+    }
+    depth++;
+  }
+  if (!Array.isArray(cur)) return [];
+  var out = [];
+  for (var i = 0; i < cur.length; i++) {
+    var item = cur[i];
+    if (item && typeof item === 'object' && item.id) {
+      out.push(item);
+    }
+  }
+  return out;
 }
 
 function lsRead(key) {
@@ -69,18 +103,25 @@ function lsRemove(key) {
   }
 }
 
+export function allowsBrowserFallback() {
+  var xhs = getRawXhs();
+  if (!xhs) return true;
+  return storageMode === 'local';
+}
+
 async function resolveStorageMode() {
   var xhs = getRawXhs();
   if (!xhs) {
     try {
-      if (typeof localStorage !== 'undefined') return 'local';
+      if (typeof localStorage !== 'undefined' && localStorage) return 'local';
     } catch (e) {}
     return 'memory';
   }
   var bv = await getBuildVersion();
-  if (bv !== null && !isClientVersionAtLeast(bv, 9460)) {
+  // Only confirmed < 9.46 client inside XHS is permitted to use browser localStorage
+  if (bv !== null && bv > 0 && !isClientVersionAtLeast(bv, 9460)) {
     try {
-      if (typeof localStorage !== 'undefined') return 'local';
+      if (typeof localStorage !== 'undefined' && localStorage) return 'local';
     } catch (e) {}
     return 'memory';
   }
@@ -88,59 +129,79 @@ async function resolveStorageMode() {
   if (mt && typeof mt.getStorage === 'function' && typeof mt.setStorage === 'function') {
     return 'xhs';
   }
-  return 'memory';
+  // Inside XHS >= 9.46 (or unknown version), never fall back to localStorage
+  return 'xhs';
 }
 
 export async function hydrate() {
-  if (hydrated) return storageMode;
-  if (hydratePromise) return hydratePromise;
+  var currentXhs = getRawXhs();
+  if (hydrated && hydratedForXhsRef === currentXhs) return storageMode;
+  if (hydratePromise && hydratedForXhsRef === currentXhs) return hydratePromise;
+
+  hydratedForXhsRef = currentXhs;
+  cache = Object.create(null);
+  hydrated = false;
+
   hydratePromise = (async function () {
     storageMode = await resolveStorageMode();
     if (storageMode === 'xhs') {
-      var mt = getRawXhs().miniTool;
-      for (var i = 0; i < PRELOAD_KEYS.length; i++) {
-        var key = PRELOAD_KEYS[i];
-        try {
-          var res = await mt.getStorage({ key: key });
-          var raw = res && res.data;
-          // iOS resolves { data: "" } for absent keys
-          if (raw === '' || raw === null || raw === undefined) {
+      var xhs = getRawXhs();
+      var mt = xhs && xhs.miniTool;
+      if (mt && typeof mt.getStorage === 'function') {
+        for (var i = 0; i < PRELOAD_KEYS.length; i++) {
+          var key = PRELOAD_KEYS[i];
+          try {
+            var res = await mt.getStorage({ key: key });
+            var raw = res && res.data;
+            // iOS WKWebView resolves { data: "" } for absent keys
+            if (raw === '' || raw === null || raw === undefined) {
+              cache[key] = null;
+            } else {
+              var parsed = safeParseRaw(raw);
+              cache[key] = key === XHS_STORAGE_KEYS.INDEX ? normalizeIndexArray(parsed) : parsed;
+            }
+          } catch (e) {
+            lastError = (e && (e.errMsg || e.message)) || 'getStorage failed';
             cache[key] = null;
-          } else {
-            cache[key] = safeParseRaw(raw);
           }
-        } catch (e) {
-          lastError = (e && (e.errMsg || e.message)) || 'getStorage failed';
-          cache[key] = null;
         }
       }
     } else if (storageMode === 'local') {
       for (var j = 0; j < PRELOAD_KEYS.length; j++) {
         var k = PRELOAD_KEYS[j];
-        cache[k] = lsRead(k);
+        var val = lsRead(k);
+        cache[k] = k === XHS_STORAGE_KEYS.INDEX ? normalizeIndexArray(val) : val;
       }
     }
     hydrated = true;
+    hydratePromise = null;
     return storageMode;
   })();
   return hydratePromise;
 }
 
 export function getCached(key) {
-  if (Object.prototype.hasOwnProperty.call(cache, key)) {
+  var currentXhs = getRawXhs();
+  if (hydrated && hydratedForXhsRef === currentXhs && Object.prototype.hasOwnProperty.call(cache, key)) {
     return cache[key];
   }
-  if (storageMode === 'local' || (!getRawXhs() && !hydrated)) {
+  if (!currentXhs && (storageMode === 'local' || !hydrated)) {
     var v = lsRead(key);
-    cache[key] = v;
-    return v;
+    cache[key] = key === XHS_STORAGE_KEYS.INDEX ? normalizeIndexArray(v) : v;
+    return cache[key];
+  }
+  if (Object.prototype.hasOwnProperty.call(cache, key)) {
+    return cache[key];
   }
   return null;
 }
 
 export async function getItem(key) {
-  if (!hydrated) await hydrate();
-  if (Object.prototype.hasOwnProperty.call(cache, key) && cache[key] !== undefined) {
+  if (!hydrated || hydratedForXhsRef !== getRawXhs()) await hydrate();
+  if (Object.prototype.hasOwnProperty.call(cache, key) && cache[key] !== undefined && cache[key] !== null) {
+    if (key === XHS_STORAGE_KEYS.INDEX) {
+      cache[key] = normalizeIndexArray(cache[key]);
+    }
     return cache[key];
   }
   if (storageMode === 'xhs') {
@@ -154,6 +215,9 @@ export async function getItem(key) {
         return null;
       }
       var parsed = safeParseRaw(raw);
+      if (key === XHS_STORAGE_KEYS.INDEX) {
+        parsed = normalizeIndexArray(parsed);
+      }
       cache[key] = parsed;
       return parsed;
     } catch (e) {
@@ -163,6 +227,9 @@ export async function getItem(key) {
   }
   if (storageMode === 'local') {
     var val = lsRead(key);
+    if (key === XHS_STORAGE_KEYS.INDEX && val !== null) {
+      val = normalizeIndexArray(val);
+    }
     cache[key] = val;
     return val;
   }
@@ -170,16 +237,21 @@ export async function getItem(key) {
 }
 
 export async function setItem(key, value) {
-  cache[key] = value;
-  if (!hydrated) {
+  if (!hydrated || hydratedForXhsRef !== getRawXhs()) {
     try { await hydrate(); } catch (e) {}
   }
-  var serialized = JSON.stringify(value);
+  var normalizedVal = key === XHS_STORAGE_KEYS.INDEX ? normalizeIndexArray(value) : value;
+  var serialized = JSON.stringify(normalizedVal);
+
   if (storageMode === 'xhs') {
     var mt = getRawXhs() && getRawXhs().miniTool;
-    if (!mt || typeof mt.setStorage !== 'function') return false;
+    if (!mt || typeof mt.setStorage !== 'function') {
+      lastError = 'setStorage unavailable';
+      return false;
+    }
     try {
       await mt.setStorage({ key: key, data: serialized });
+      cache[key] = normalizedVal;
       lastError = null;
       return true;
     } catch (e) {
@@ -189,19 +261,23 @@ export async function setItem(key, value) {
     }
   }
   if (storageMode === 'local') {
-    return lsWrite(key, serialized);
+    var ok = lsWrite(key, serialized);
+    if (ok) cache[key] = normalizedVal;
+    return ok;
   }
+  cache[key] = normalizedVal;
   return true;
 }
 
 export function setItemCachedSync(key, value) {
-  cache[key] = value;
-  void setItem(key, value);
+  var normalizedVal = key === XHS_STORAGE_KEYS.INDEX ? normalizeIndexArray(value) : value;
+  cache[key] = normalizedVal;
+  void setItem(key, normalizedVal);
 }
 
 export async function removeItem(key) {
   delete cache[key];
-  if (!hydrated) await hydrate();
+  if (!hydrated || hydratedForXhsRef !== getRawXhs()) await hydrate();
   if (storageMode === 'xhs') {
     var mt = getRawXhs() && getRawXhs().miniTool;
     if (!mt || typeof mt.removeStorage !== 'function') return false;
@@ -222,7 +298,8 @@ export async function removeItem(key) {
 export async function clear() {
   cache = Object.create(null);
   fileStoreMem = Object.create(null);
-  if (!hydrated) await hydrate();
+  filePointers = Object.create(null);
+  if (!hydrated || hydratedForXhsRef !== getRawXhs()) await hydrate();
   if (storageMode === 'xhs') {
     var mt = getRawXhs() && getRawXhs().miniTool;
     if (mt && typeof mt.clearStorage === 'function') {
@@ -238,7 +315,7 @@ export async function clear() {
 }
 
 export async function getStorageInfo() {
-  if (!hydrated) await hydrate();
+  if (!hydrated || hydratedForXhsRef !== getRawXhs()) await hydrate();
   if (storageMode === 'xhs') {
     var mt = getRawXhs() && getRawXhs().miniTool;
     if (mt && typeof mt.getStorageInfo === 'function') {
@@ -255,46 +332,74 @@ export async function getStorageInfo() {
 }
 
 // ---------------------------------------------------------------------------
-// Large Project Offload (> 800 KB via writeFile / readFile / unlink / saveFile)
+// Large Project & Binary Offload (> 800 KB via chunked writeFile / readFile / unlink)
 // ---------------------------------------------------------------------------
 
-async function writeProjectFile(id, jsonStr) {
+async function writeProjectFile(id, payload, options) {
+  var opts = options || {};
+  var isBinary = Boolean(opts.binary) || (payload instanceof Uint8Array) || (typeof ArrayBuffer !== 'undefined' && payload instanceof ArrayBuffer);
+  var encoding = isBinary ? 'base64' : (opts.encoding || 'utf8');
   var envInfo = await getLaunchEnvInfo();
   var baseDir = envInfo.userDataPath || '/data/minitool/files';
   var safeId = String(id || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
-  var filePath = baseDir + '/sc_proj_' + safeId + '.json';
+  var ext = isBinary ? '.bin' : '.json';
+  var filePath = opts.filePath || (baseDir + '/sc_proj_' + safeId + ext);
   var xhs = getRawXhs();
   var mt = xhs && xhs.miniTool;
 
+  var encodedStr = isBinary
+    ? (typeof payload === 'string' ? payload : uint8ToBase64(payload))
+    : (typeof payload === 'string' ? payload : JSON.stringify(payload));
+
   if (mt && typeof mt.writeFile === 'function') {
-    await mt.writeFile({ filePath: filePath, data: jsonStr, encoding: 'utf8' });
+    await writeChunkedNativeFile(filePath, encodedStr, {
+      encoding: encoding,
+      chunkSize: opts.chunkSize || FILE_CHUNK_BYTES,
+      miniTool: mt,
+    });
     return filePath;
   }
-  if (mt && typeof mt.saveFile === 'function') {
-    var b64 = btoa(unescape(encodeURIComponent(jsonStr)));
+  if (mt && typeof mt.saveFile === 'function' && typeof mt.writeTempFile === 'function') {
+    var b64 = isBinary ? encodedStr : btoa(unescape(encodeURIComponent(encodedStr)));
     var dataUri = 'data:image/png;base64,' + b64;
-    if (typeof mt.writeTempFile === 'function') {
-      var tmp = await mt.writeTempFile({ data: dataUri });
-      if (tmp && tmp.filePath) {
-        var saved = await mt.saveFile({ tempFilePath: tmp.filePath, filePath: filePath });
-        return (saved && saved.savedFilePath) || filePath;
-      }
+    var tmp = await mt.writeTempFile({ data: dataUri });
+    if (tmp && tmp.filePath) {
+      var saved = await mt.saveFile({ tempFilePath: tmp.filePath, filePath: filePath });
+      return (saved && saved.savedFilePath) || filePath;
     }
   }
-  fileStoreMem[filePath] = jsonStr;
+  if (xhs && storageMode === 'xhs') {
+    throw new Error('Native file writer unavailable in XHS container');
+  }
+  fileStoreMem[filePath] = { data: encodedStr, encoding: encoding };
   return filePath;
 }
 
-async function readProjectFile(filePath) {
+async function readProjectFile(filePath, options) {
+  var opts = options || {};
+  var isBinary = Boolean(opts.binary) || /\.bin$/i.test(String(filePath || '')) || opts.encoding === 'base64';
+  var encoding = isBinary ? 'base64' : (opts.encoding || 'utf8');
   var xhs = getRawXhs();
   var mt = xhs && xhs.miniTool;
+
   if (mt && typeof mt.readFile === 'function') {
-    var res = await mt.readFile({ filePath: filePath, encoding: 'utf8' });
-    var raw = res && (res.data !== undefined ? res.data : res);
-    return safeParseRaw(raw);
+    var joined = await readChunkedNativeFile(filePath, {
+      encoding: encoding,
+      chunkSize: opts.chunkSize || FILE_CHUNK_BYTES,
+      miniTool: mt,
+    });
+    if (isBinary) {
+      return base64ToUint8(joined);
+    }
+    return safeParseRaw(joined);
   }
   if (Object.prototype.hasOwnProperty.call(fileStoreMem, filePath)) {
-    return safeParseRaw(fileStoreMem[filePath]);
+    var entry = fileStoreMem[filePath];
+    var rawStr = entry && typeof entry === 'object' && entry.data !== undefined ? entry.data : entry;
+    if (isBinary || (entry && entry.encoding === 'base64')) {
+      return base64ToUint8(rawStr);
+    }
+    return safeParseRaw(rawStr);
   }
   return null;
 }
@@ -314,15 +419,17 @@ async function unlinkProjectFile(filePath) {
   return true;
 }
 
-export async function saveLargeProject(id, projectObj) {
+export async function saveLargeProject(id, projectObj, options) {
   if (!projectObj || typeof projectObj !== 'object') return false;
+  var opts = options || {};
   var projId = String(id || projectObj.id || 'default');
   var key = XHS_STORAGE_KEYS.PROJ_PREFIX + projId;
-  var jsonStr = JSON.stringify(projectObj);
-  var byteLen = utf8Bytes(key) + utf8Bytes(jsonStr);
+  var isBinaryPayload = (projectObj instanceof Uint8Array) || (typeof ArrayBuffer !== 'undefined' && projectObj instanceof ArrayBuffer);
 
-  var indexList = (await getItem(XHS_STORAGE_KEYS.INDEX)) || [];
-  if (!Array.isArray(indexList)) indexList = [];
+  // Read and normalize existing index (migrating any legacy JSON string index to Array)
+  var rawIndex = await getItem(XHS_STORAGE_KEYS.INDEX);
+  var indexList = normalizeIndexArray(rawIndex);
+
   var metaEntry = {
     id: projId,
     name: projectObj.name || 'Untitled',
@@ -332,44 +439,86 @@ export async function saveLargeProject(id, projectObj) {
     scenesCount: Array.isArray(projectObj.scenes) ? projectObj.scenes.length : 1,
   };
 
+  var jsonStr = isBinaryPayload ? '' : JSON.stringify(projectObj);
+  var byteLen = isBinaryPayload
+    ? (projectObj.byteLength || projectObj.length || 0)
+    : (utf8ByteLength(key) + utf8ByteLength(jsonStr));
+
   var savedOk = false;
-  if (byteLen > LIMITS.xhsStorageKeyBytes) {
+  var writtenFilePath = '';
+  var prevFilePath = filePointers[projId] || '';
+
+  if (isBinaryPayload || byteLen > LIMITS.xhsStorageKeyBytes) {
     try {
-      var filePath = await writeProjectFile(projId, jsonStr);
-      var pointer = Object.assign({ __xhsFile: filePath, byteLength: byteLen }, metaEntry);
-      filePointers[projId] = filePath;
+      // 1. Durable file write FIRST (chunked through eof; Base64 for binary payloads)
+      writtenFilePath = await writeProjectFile(projId, isBinaryPayload ? projectObj : jsonStr, {
+        binary: isBinaryPayload,
+        chunkSize: opts.chunkSize || FILE_CHUNK_BYTES,
+      });
+      // 2. Commit durable pointer ONLY after durable file write succeeds
+      var pointer = Object.assign(
+        {
+          __xhsFile: writtenFilePath,
+          __xhsEncoding: isBinaryPayload ? 'base64' : 'utf8',
+          byteLength: byteLen,
+        },
+        metaEntry
+      );
       savedOk = await setItem(key, pointer);
+      if (savedOk) {
+        filePointers[projId] = writtenFilePath;
+      } else if (writtenFilePath && writtenFilePath !== prevFilePath) {
+        await unlinkProjectFile(writtenFilePath);
+      }
     } catch (e) {
       lastError = (e && (e.errMsg || e.message)) || 'writeProjectFile failed';
       savedOk = false;
     }
   } else {
-    delete filePointers[projId];
     savedOk = await setItem(key, projectObj);
+    if (savedOk && prevFilePath) {
+      await unlinkProjectFile(prevFilePath);
+      delete filePointers[projId];
+    }
   }
 
-  if (savedOk) {
-    var filtered = indexList.filter(function (item) { return item && item.id !== projId; });
-    filtered.unshift(metaEntry);
-    await setItem(XHS_STORAGE_KEYS.INDEX, filtered.slice(0, 30));
-    await setItem(XHS_STORAGE_KEYS.LAST_ID, projId);
+  if (!savedOk) {
+    return false;
   }
-  return savedOk;
+
+  // Sole ownership of native project index (Array format); BOTH project & index writes must succeed
+  var filtered = indexList.filter(function (item) { return item && item.id !== projId; });
+  filtered.unshift(metaEntry);
+  var nextIndex = filtered.slice(0, 30);
+  var indexOk = await setItem(XHS_STORAGE_KEYS.INDEX, nextIndex);
+  if (!indexOk) {
+    return false;
+  }
+
+  await setItem(XHS_STORAGE_KEYS.LAST_ID, projId);
+  return true;
 }
 
-export async function loadLargeProject(id) {
+export async function loadLargeProject(id, options) {
   var projId = String(id || '');
   if (!projId) return null;
+  var opts = options || {};
   var key = XHS_STORAGE_KEYS.PROJ_PREFIX + projId;
   var raw = await getItem(key);
   if (!raw || typeof raw !== 'object') return null;
   var targetFile = raw.__xhsFile || filePointers[projId];
   if (targetFile) {
     try {
-      var fromFile = await readProjectFile(targetFile);
-      if (fromFile && typeof fromFile === 'object') {
+      var isBin = raw.__xhsEncoding === 'base64' || Boolean(opts.binary);
+      var fromFile = await readProjectFile(targetFile, {
+        binary: isBin,
+        encoding: isBin ? 'base64' : 'utf8',
+        chunkSize: opts.chunkSize || FILE_CHUNK_BYTES,
+      });
+      if (fromFile !== null && fromFile !== undefined) {
         return fromFile;
       }
+      return null;
     } catch (e) {
       return null;
     }
@@ -388,23 +537,21 @@ export async function deleteLargeProject(id) {
   }
   delete filePointers[projId];
   await removeItem(key);
-  var indexList = (await getItem(XHS_STORAGE_KEYS.INDEX)) || [];
-  if (Array.isArray(indexList)) {
-    var next = indexList.filter(function (item) { return item && item.id !== projId; });
-    await setItem(XHS_STORAGE_KEYS.INDEX, next);
-  }
+  var indexList = normalizeIndexArray(await getItem(XHS_STORAGE_KEYS.INDEX));
+  var next = indexList.filter(function (item) { return item && item.id !== projId; });
+  await setItem(XHS_STORAGE_KEYS.INDEX, next);
   return true;
 }
 
 export async function allProjects() {
-  var indexList = (await getItem(XHS_STORAGE_KEYS.INDEX)) || [];
-  if (!Array.isArray(indexList) || !indexList.length) return [];
+  var indexList = normalizeIndexArray(await getItem(XHS_STORAGE_KEYS.INDEX));
+  if (!indexList.length) return [];
   var out = [];
   for (var i = 0; i < indexList.length; i++) {
     var entry = indexList[i];
     if (!entry || !entry.id) continue;
     var loaded = await loadLargeProject(entry.id);
-    if (loaded && Array.isArray(loaded.scenes)) {
+    if (loaded && typeof loaded === 'object' && Array.isArray(loaded.scenes)) {
       out.push(loaded);
     }
   }
@@ -413,53 +560,61 @@ export async function allProjects() {
 }
 
 // ---------------------------------------------------------------------------
-// CloudStorage (v9.53+ addCloudStorage / updateCloudStorage / queryCloudStorage / removeCloudStorage)
+// CloudStorage (v9.53+ aligned on collection, items/ids, nextCursor)
 // ---------------------------------------------------------------------------
 
 export async function cloudSaveProjectMeta(meta) {
-  var xhs = getRawXhs();
-  var mt = xhs && xhs.miniTool;
-  if (!mt || typeof mt.addCloudStorage !== 'function') {
-    return { ok: false, reason: 'unsupported' };
-  }
+  var opts = meta || {};
+  var collection = String(opts.collection || 'soulcode_projects');
   var record = {
-    projectId: String((meta && meta.id) || 'default'),
-    name: String((meta && meta.name) || 'SoulCode World').slice(0, 60),
-    shareCode: String((meta && meta.shareCode) || '').slice(0, 1800),
-    updated: Date.now(),
+    id: String(opts.cloudId || opts.id || 'default'),
+    projectId: String(opts.id || 'default'),
+    name: String(opts.name || 'SoulCode World').slice(0, 60),
+    shareCode: String(opts.shareCode || '').slice(0, 1800),
+    updated: opts.updated || Date.now(),
   };
+  var items = Array.isArray(opts.items) ? opts.items : [record];
   try {
-    if (meta && meta.cloudId && typeof mt.updateCloudStorage === 'function') {
-      var uRes = await mt.updateCloudStorage({ id: meta.cloudId, data: JSON.stringify(record) });
-      return { ok: true, id: meta.cloudId, result: uRes };
+    if (opts.cloudId) {
+      return await updateCloudStorage({
+        collection: collection,
+        id: String(opts.cloudId),
+        items: items,
+        data: JSON.stringify(record),
+      });
     }
-    var aRes = await mt.addCloudStorage({ data: JSON.stringify(record) });
-    return { ok: true, id: (aRes && aRes.id) || null, result: aRes };
+    return await addCloudStorage({
+      collection: collection,
+      items: items,
+      data: JSON.stringify(record),
+    });
   } catch (e) {
-    return { ok: false, reason: (e && e.errMsg) || 'cloudStorage failed' };
+    return { ok: false, reason: (e && (e.errMsg || e.message)) || 'cloudStorage failed' };
   }
 }
 
-export async function cloudListProjects() {
-  var xhs = getRawXhs();
-  var mt = xhs && xhs.miniTool;
-  if (!mt || typeof mt.queryCloudStorage !== 'function') return [];
+export async function cloudListProjects(options) {
   try {
-    var res = await mt.queryCloudStorage({});
-    var list = (res && (res.list || res.data)) || [];
-    return Array.isArray(list) ? list : [];
+    var res = await queryCloudStorage(options || {});
+    var list = Array.isArray(res && res.items) ? res.items.slice() : [];
+    list.items = list;
+    list.collection = (res && res.collection) || String((options && options.collection) || 'soulcode_projects');
+    list.nextCursor = (res && res.nextCursor) || null;
+    list.ok = Boolean(res && res.ok);
+    return list;
   } catch (e) {
-    return [];
+    var empty = [];
+    empty.items = empty;
+    empty.nextCursor = null;
+    empty.ok = false;
+    return empty;
   }
 }
 
-export async function cloudRemoveProject(cloudId) {
-  var xhs = getRawXhs();
-  var mt = xhs && xhs.miniTool;
-  if (!mt || typeof mt.removeCloudStorage !== 'function' || !cloudId) return false;
+export async function cloudRemoveProject(cloudIdOrOptions) {
   try {
-    await mt.removeCloudStorage({ id: String(cloudId) });
-    return true;
+    var res = await removeCloudStorage(cloudIdOrOptions);
+    return Boolean(res && res.ok);
   } catch (e) {
     return false;
   }
@@ -479,7 +634,10 @@ export function getStorageStatus() {
 
 export var xhsStorage = {
   KEYS: XHS_STORAGE_KEYS,
+  FILE_CHUNK_BYTES: FILE_CHUNK_BYTES,
   isAvailable: function () { return Boolean(getRawXhs()); },
+  allowsBrowserFallback: allowsBrowserFallback,
+  normalizeIndexArray: normalizeIndexArray,
   hydrate: hydrate,
   hydrateStorage: hydrate,
   getCached: getCached,
@@ -489,6 +647,13 @@ export var xhsStorage = {
   removeItem: removeItem,
   clear: clear,
   getStorageInfo: getStorageInfo,
+  writeProjectFile: writeProjectFile,
+  readProjectFile: readProjectFile,
+  unlinkProjectFile: unlinkProjectFile,
+  writeBinaryFile: writeBinaryFile,
+  readBinaryFile: readBinaryFile,
+  uint8ToBase64: uint8ToBase64,
+  base64ToUint8: base64ToUint8,
   saveLargeProject: saveLargeProject,
   loadLargeProject: loadLargeProject,
   deleteLargeProject: deleteLargeProject,
@@ -499,6 +664,10 @@ export var xhsStorage = {
   cloudSaveProjectMeta: cloudSaveProjectMeta,
   cloudListProjects: cloudListProjects,
   cloudRemoveProject: cloudRemoveProject,
+  addCloudStorage: addCloudStorage,
+  updateCloudStorage: updateCloudStorage,
+  queryCloudStorage: queryCloudStorage,
+  removeCloudStorage: removeCloudStorage,
   mode: mode,
   backend: mode,
   getStorageStatus: getStorageStatus,

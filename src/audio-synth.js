@@ -819,7 +819,15 @@ export function createSoundPlayer(options = {}) {
 
   function setMuted(val) {
     muted = Boolean(val);
-    if (htmlMusic) htmlMusic.muted = muted;
+    if (htmlMusic) {
+      htmlMusic.muted = muted;
+      if (!muted && (typeof document === 'undefined' || !document.hidden)) {
+        try {
+          const p = htmlMusic.play();
+          if (p && typeof p.catch === 'function') p.catch(function () {});
+        } catch (e) {}
+      }
+    }
     activeHtmlAudio.forEach((a) => { a.muted = muted; });
     if (!muted && _sharedCtx && _sharedCtx.state === 'suspended') {
       try { _sharedCtx.resume().catch(function () {}); } catch (e) {}
@@ -956,7 +964,14 @@ export function openAudioStudio(ctx = {}) {
           </select>
           <select id="sc-seq-theme" class="sc-seq-select" aria-label="${esc(tr('create.audio.preset', 'Starter Motif', '预设旋律'))}">
             <option value="">${esc(tr('create.audio.loadTheme', 'Load theme…', '载入主题旋律…'))}</option>
-            ${MUSIC_THEMES.map((id) => `<option value="${id}">${esc(id)}</option>`).join('')}
+            ${[
+              ['meadow', tr('create.music.meadow', 'Sunny Meadow', '晴朗草甸')],
+              ['sky', tr('create.music.sky', 'Cloud Hop', '云端跳跃')],
+              ['starfield', tr('create.music.starfield', 'Starfield Pulse', '星河脉冲')],
+              ['circuit', tr('create.music.circuit', 'Neon Circuit', '霓虹回路')],
+              ['dungeon', tr('create.music.dungeon', 'Sunken Torchlight', '地牢火光')],
+              ['moonlight', tr('create.music.moonlight', 'Moonlit Lullaby', '月光摇篮曲')],
+            ].map(([id, label]) => `<option value="${id}">${esc(label)}</option>`).join('')}
           </select>
           <button type="button" id="sc-seq-random" class="sc-seq-btn">${icon('wand')} ${esc(tr('create.audio.surprise', 'Surprise', '随机灵感'))}</button>
           <button type="button" id="sc-seq-clear" class="sc-seq-btn">${icon('trash')} ${esc(tr('create.audio.clear', 'Clear', '清空'))}</button>
@@ -972,7 +987,7 @@ export function openAudioStudio(ctx = {}) {
           <div class="sc-seq-grid" id="sc-seq-grid"></div>
         </div>
         <label class="field-label" for="sc-seq-name" style="margin-top:10px;display:block">${esc(tr('create.audio.songName', 'Track name', '曲目名称'))}</label>
-        <input id="sc-seq-name" class="text-input" value="${esc(asset?.name || tr('create.audio.defaultName', 'My Chip Loop', '我的像素旋律'))}" maxlength="60">
+        <input id="sc-seq-name" class="text-input" value="${esc((asset && asset.name) || tr('create.audio.defaultName', 'My Chip Loop', '我的像素旋律'))}" maxlength="60">
         <div class="sc-audio-footer">
           <button type="button" id="sc-seq-wav" class="button">${icon('download')} WAV</button>
           <button type="button" id="sc-seq-save" class="button primary">${icon('check')} ${esc(tr('create.audio.saveSong', 'Save & Use Music', '保存并设为配乐'))}</button>
@@ -1197,14 +1212,18 @@ export function openAudioStudio(ctx = {}) {
   q('#sc-seq-save').onclick = () => {
     stopLoop();
     const entry = {
-      id: asset?.id || uid(),
+      id: (asset && asset.id) || uid(),
       name: (q('#sc-seq-name').value || '').trim().slice(0, 60) || tr('create.audio.defaultName', 'My Chip Loop', '我的像素旋律'),
       kind: 'song',
       song: normalizeSong(song),
     };
     if (typeof onSave === 'function') {
-      onSave(entry);
-    } else if (project && typeof change === 'function') {
+      const ok = onSave(entry);
+      if (ok === false) return;
+      player.destroy();
+      return;
+    }
+    if (project && typeof change === 'function') {
       change(() => {
         project.assets = Array.isArray(project.assets) ? project.assets : [];
         const idx = project.assets.findIndex((a) => a.id === entry.id);
@@ -1213,6 +1232,7 @@ export function openAudioStudio(ctx = {}) {
         project.music = entry.id;
       }, false);
     }
+    player.destroy();
     if (typeof toast === 'function') toast(tr('create.audio.savedToast', 'Saved song & set as world music!', '旋律已保存并设为世界配乐！'));
     if (typeof close === 'function') close();
   };
@@ -1228,8 +1248,15 @@ export function openAudioStudio(ctx = {}) {
 
   return {
     destroy() {
+      paintMode = null;
       stopLoop();
       player.destroy();
+      if (gridEl) {
+        gridEl.onpointerdown = null;
+        gridEl.onpointermove = null;
+        gridEl.onpointerup = null;
+        gridEl.onpointercancel = null;
+      }
     },
   };
 }

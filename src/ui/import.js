@@ -82,6 +82,32 @@ export function fileData(file) {
   });
 }
 
+export function readBlobAsText(blob) {
+  if (blob && typeof blob.text === 'function') {
+    try { return Promise.resolve(blob.text()); } catch (e) { /* fall back to FileReader */ }
+  }
+  return new Promise(function (resolve, reject) {
+    if (typeof FileReader === 'undefined') { reject(new Error('FileReader unavailable')); return; }
+    const reader = new FileReader();
+    reader.onload = function () { resolve(String(reader.result == null ? '' : reader.result)); };
+    reader.onerror = function () { reject(reader.error || new Error('readAsText failed')); };
+    reader.readAsText(blob);
+  });
+}
+
+export function readBlobAsArrayBuffer(blob) {
+  if (blob && typeof blob.arrayBuffer === 'function') {
+    try { return Promise.resolve(blob.arrayBuffer()); } catch (e) { /* fall back to FileReader */ }
+  }
+  return new Promise(function (resolve, reject) {
+    if (typeof FileReader === 'undefined') { reject(new Error('FileReader unavailable')); return; }
+    const reader = new FileReader();
+    reader.onload = function () { resolve(reader.result); };
+    reader.onerror = function () { reject(reader.error || new Error('readAsArrayBuffer failed')); };
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
 // Downscale an image data URL so its longest side is at most 1024 px; returns {src, width, height}.
 async function shrinkImage(dataUrl, guardZero) {
   const im = await loadImage(dataUrl);
@@ -111,7 +137,7 @@ export function createImporter(api) {
     }
     if (file.size > MAX_PROJECT_FILE_BYTES) { toast(t('import.err.projectTooLarge', {mb: mbOf(MAX_PROJECT_FILE_BYTES)})); return; }
     try {
-      const parsed = JSON.parse(await file.text());
+      const parsed = JSON.parse(await readBlobAsText(file));
       if (parsed && typeof parsed === 'object' && parsed.format === 'clai') {
         if (file.size > MAX_CLAI_BYTES) { toast(t('import.err.claiTooLarge', {name: name, mb: mbOf(MAX_CLAI_BYTES)})); return; }
         api.closeModal();
@@ -136,7 +162,14 @@ export function createImporter(api) {
     const incoming = Array.from(files);
     if (!fromProject && !forceClai && incoming.length === 1 && isProjectFilename(incoming[0].name) && !isClaiFilename(incoming[0].name)) {
       if (incoming[0].size > MAX_CLAI_BYTES) { await importProject(incoming[0], {fromAssets: true}); return; }
-      const isClaiJson = /\.json$/i.test(incoming[0].name) && looksLikeClaiJsonBytes(await incoming[0].arrayBuffer());
+      let isClaiJson = false;
+      if (/\.json$/i.test(incoming[0].name)) {
+        try {
+          isClaiJson = looksLikeClaiJsonBytes(await readBlobAsArrayBuffer(incoming[0]));
+        } catch (e) {
+          isClaiJson = false;
+        }
+      }
       if (!isClaiJson) { await importProject(incoming[0], {fromAssets: true}); return; }
     }
     const added = [];
@@ -145,7 +178,7 @@ export function createImporter(api) {
       let claiBuf = null;
       const isClaiByName = forceClai || isClaiFilename(f.name);
       if (!isClaiByName && /\.json$/i.test(f.name) && f.size <= MAX_CLAI_BYTES) {
-        try { const cand = await f.arrayBuffer(); if (looksLikeClaiJsonBytes(cand)) claiBuf = cand; } catch (e) { /* not a CLAI file */ }
+        try { const cand = await readBlobAsArrayBuffer(f); if (looksLikeClaiJsonBytes(cand)) claiBuf = cand; } catch (e) { /* not a CLAI file */ }
       }
       const type = classifyFile(f, {clai: isClaiByName || claiBuf !== null});
       const isClaiFile = type === 'clai';
@@ -161,14 +194,14 @@ export function createImporter(api) {
           src = small.src; width = small.width; height = small.height;
         } else if (isClaiFile) {
           kind = 'model'; format = 'glb';
-          const glbBytes = convertClaiBytesToGlb(claiBuf || await f.arrayBuffer());
+          const glbBytes = convertClaiBytesToGlb(claiBuf || await readBlobAsArrayBuffer(f));
           if (glbBytes.byteLength > MAX_MODEL_BYTES) { toast(t('import.err.tooDetailed', {name: f.name, mb: mbOf(MAX_MODEL_BYTES)})); continue; }
           src = 'data:model/gltf-binary;base64,' + bytesToBase64(glbBytes);
           assetName = f.name.replace(/\.clai\.json$/i, '.clai').slice(0, 60);
         } else if (isModelFile) {
           kind = 'model';
           format = modelFormat(f.name, f.type, false);
-          const buf = await f.arrayBuffer();
+          const buf = await readBlobAsArrayBuffer(f);
           src = 'data:' + modelMime(format) + ';base64,' + bytesToBase64(new Uint8Array(buf));
         } else if (type === 'audio') {
           kind = 'audio';
@@ -284,5 +317,10 @@ export function createImporter(api) {
     }
   }
 
-  return {importAssets: importAssets, importProject: importProject, handleRfImport: handleRfImport, fileData: fileData};
+  return {
+    importAssets: importAssets,
+    importProject: importProject,
+    handleRfImport: handleRfImport,
+    fileData: fileData,
+  };
 }

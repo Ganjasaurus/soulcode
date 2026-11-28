@@ -11,7 +11,7 @@ export class Simulation {
  constructor(project,sceneIndex=0,onEvent=()=>{},opts={}){
   this.project=project;this.onEvent=onEvent;this.rng=opts.rng||mulberry32(opts.seed===undefined?1:opts.seed);
   const w=project.world||{};this.gravity=Number.isFinite(w.gravity)?w.gravity:PHYSICS.gravity;this.coyote=Number.isFinite(w.coyote)?w.coyote:PHYSICS.coyote;this.jumpBuffer=Number.isFinite(w.jumpBuffer)?w.jumpBuffer:PHYSICS.jumpBuffer;this.knockback=w.hurt==='knockback';
-  this.score=0;this.lives=project.rules.lives;this.maxLives=Math.max(project.rules.lives,1);this.time=0;this.won=false;this.lost=false;this.particles=[];this.bullets=[];this.side=project.camera&&project.camera.preset==='side';
+  this.score=0;this.lives=project.rules.lives;this.maxLives=Math.max(project.rules.lives,1);this.time=0;this.won=false;this.lost=false;this.endFlushed=false;this.particles=[];this.bullets=[];this.side=project.camera&&project.camera.preset==='side';
   this.vars={};for(const v of (Array.isArray(project.vars)?project.vars:[]))this.vars[v.name]=v.value;
   this.inventory={keys:{},items:{}};this.boss=null;this.terrainVersion=0;this.started=false;this.spawnSeq=0;
   this.load(sceneIndex);
@@ -37,7 +37,7 @@ export class Simulation {
  prepare(o){
   o.home={x:o.x,z:o.z,y:o.y};o.angle=o.rotation||0;o.vy=0;o.vx=0;o.vz=0;o.ix=0;o.iz=0;o.target=0;o.cooldown=0;o.grounded=false;o.animState='idle';o.hitFlash=0;
   if(o.visible===false){o.removed=true;o.hiddenByLogic=true;}
-  const hb=behavior(o,'health');if(hb){o.maxHp=Number.isFinite(o.hp)?o.hp:param(hb,'hp');o.hp=o.maxHp;}
+  const hb=behavior(o,'health'),br=behavior(o,'breakable');if(hb||br){o.maxHp=Number.isFinite(o.hp)?o.hp:param(hb||br,'hp');o.hp=o.maxHp;}
   const mb=behavior(o,'merge');if(mb){o.mergeTier=Math.round(param(mb,'tier'));if(o.kind==='fruit')o.color=FRUIT_COLORS[o.mergeTier-1]||o.color;o.fruit=MERGE_LADDER[o.mergeTier-1];}
   const mv=behavior(o,'mover');if(mv){o.moveS=0;o.moveDir=1;}
   if(has(o,'door'))o.open=false;
@@ -51,6 +51,7 @@ export class Simulation {
   const combat=this.objects.some(o=>has(o,'shoot')||has(o,'melee'));
   const count=this.objects.filter(o=>!o.removed&&(has(o,'collect')||(combat&&(has(o,'hazard')||has(o,'health'))&&o!==this.player))).length;
   if(count>0){this.goalMode='scene';this.sceneGoal=Math.min(rules.targetScore,count);}
+  else if(rules.scoreMode==='scene'){this.goalMode='scene';this.sceneGoal=rules.targetScore;}
   else{this.goalMode='global';this.sceneGoal=rules.targetScore;}
  }
  goalProgress(){return this.goalMode==='scene'?this.score-this.sceneStart:this.score;}
@@ -61,8 +62,9 @@ export class Simulation {
  trigger(type,payload){if(this.vm)this.vm.emit(type,payload||{});}
  burst(x,z,color='#68edff',count=18,y=.5){const r=this.rng;for(let i=0;i<count&&this.particles.length<240;i++)this.particles.push({x,z,y,vx:(r()-.5)*4,vz:(r()-.5)*4,vy:r()*3,life:.6+r()*.6,color});}
  next(target='next'){if(target==='close')return;if(target==='next'){if(this.sceneIndex+1<this.project.scenes.length)this.load(this.sceneIndex+1);else this.win();}else{const i=this.project.scenes.findIndex(s=>s.id===target);if(i>=0)this.load(i);}}
- win(){if(this.won)return;this.won=true;this.emit('win');this.trigger('win');}
+ win(){if(this.won||this.lost)return;this.won=true;this.emit('win');this.trigger('win');}
  lose(){if(this.lost||this.won)return;this.lost=true;this.emit('lose');this.trigger('lose');}
+ flushEndVm(){if((this.won||this.lost)&&this.vm&&!this.endFlushed){this.endFlushed=true;this.vm.update(0);}}
  respawnPoint(){return this.checkpoint?{x:this.checkpoint.x,z:this.checkpoint.z,y:this.checkpoint.y}:this.player.home;}
  hit(source){
   if(this.invincible>0||this.won||this.lost)return;this.lives--;this.invincible=PHYSICS.iframes;this.emit('hurt');this.trigger('hurt');
@@ -76,12 +78,14 @@ export class Simulation {
  // ---- object queries used by the Logic VM ----
  find(sel){sel=sel||{};return this.objects.filter(o=>(sel.all||!o.removed)&&(!sel.kind||o.kind===sel.kind)&&(!sel.id||o.id===sel.id)&&(!sel.group||o.group===sel.group));}
  inGroup(group){return group?this.objects.filter(o=>o.group===group):[];}
+ nextSpawnId(){let id;do{id='spawn-'+(++this.spawnSeq);}while(this.objects.some(existing=>existing.id===id));return id;}
  spawn(kind,x,z,extra){
   if(this.spawned>=LIMITS.spawnsPerScene||this.objects.filter(o=>!o.removed).length>=LIMITS.objectsRuntime)return null;
-  const o=makeObject(kind,clamp(x,this.limits.minX,this.limits.maxX),clamp(z,this.limits.minZ,this.limits.maxZ),extra);o.id='spawn-'+(++this.spawnSeq);
+  const id=this.nextSpawnId();
+  const o=makeObject(kind,clamp(x,this.limits.minX,this.limits.maxX),clamp(z,this.limits.minZ,this.limits.maxZ),Object.assign({},extra||{},{id}));
   this.prepare(o);this.objects.push(o);this.spawned++;this.emit('spawn',o);return o;
  }
- setGroup(group,on){for(const o of this.inGroup(group)){if(has(o,'door')){if(on===o.open)continue;o.open=on;o.removed=on;if(on)this.emit('doorOpen',o);}else if(has(o,'mover')){this.groupsOff[group]=!on;}else{o.removed=!on;o.hiddenByLogic=!on;}}}
+ setGroup(group,on){for(const o of this.inGroup(group)){if(has(o,'door')){if(on===o.open)continue;o.open=on;o.removed=on;if(on)this.emit('doorOpen',o);}else if(has(o,'mover')){this.groupsOff[group]=!on;}else if(!has(o,'switch')){o.removed=!on;o.hiddenByLogic=!on;}}}
  toggleGroup(group){if(!group)return;const items=this.inGroup(group);const door=items.find(o=>has(o,'door'));
   if(door)this.setGroup(group,!door.open);else{this.groupsOff[group]=!this.groupsOff[group];for(const o of items)if(!has(o,'mover')&&!has(o,'switch')){o.removed=!o.removed;o.hiddenByLogic=o.removed;}}
   this.emit('toggle',null,{group});this.trigger('switch',{group});}
@@ -168,7 +172,7 @@ export class Simulation {
  update(dt,input={}){
   dt=clamp(dt,0,.05);this.invincible=Math.max(0,this.invincible-dt);this.talkCooldown=Math.max(0,this.talkCooldown-dt);
   this.particles=this.particles.filter(p=>{p.life-=dt;p.x+=p.vx*dt;p.z+=p.vz*dt;p.y+=p.vy*dt;p.vy-=6*dt;return p.life>0;});if(this.won||this.lost)return;this.time+=dt;
-  if(this.project.rules.timeLimit&&this.time>=this.project.rules.timeLimit){this.lose();return;}
+  if(this.project.rules.timeLimit&&this.time>=this.project.rules.timeLimit){this.lose();this.flushEndVm();return;}
   const p=this.player;
   const jumpHeld=input.jump!==undefined?!!input.jump:!!input.action;
   const attackHeld=input.attack!==undefined?!!input.attack||!!input.parry:(!!input.action&&!(p&&has(p,'jump')));
@@ -200,7 +204,7 @@ export class Simulation {
    if(has(o,'shoot')&&input.action&&o.cooldown<=0&&this.bullets.length<100){const yaw=input.moveYaw||0,pitch=this.side?0:input.lookPitch||0;const dx=this.side?(o.facing||1):-Math.sin(yaw)*Math.cos(pitch),dz=this.side?0:-Math.cos(yaw)*Math.cos(pitch),dy=this.side?0:-Math.sin(pitch);this.bullets.push({x:o.x+dx*.5,z:o.z+dz*.5,y:o.y+(this.project.camera&&this.project.camera.preset==='first'?this.project.camera.height:.65),dx,dz,dy,life:3,speed:param(behavior(o,'shoot'),'speed')||8,from:'player'});o.cooldown=.23;this.emit('shoot',o);}
    this.think(o,dt);
    const fly=has(o,'fly'),gravity=!fly&&!has(o,'mover')&&GRAVITY_BEHAVIORS.some(t=>has(o,t));
-   if(gravity){const jumpReq=o===p?has(o,'jump')&&this.jumpBufferT>0:has(o,'jump')&&pressed;this.vertical(o,dt,jumpReq);
+   if(gravity){const jumpReq=o===p?has(o,'jump')&&(jumpPressed||this.jumpBufferT>0):has(o,'jump')&&pressed;this.vertical(o,dt,jumpReq);
     if(o===p){const jb=behavior(o,'jump');if(jb&&param(jb,'variable')>=.5&&!jumpHeld&&o.vy>0&&!o.jumpCut){o.vy*=.5;o.jumpCut=true;}}}
    if(has(o,'spin'))o.angle+=dt*(param(behavior(o,'spin'),'speed')||1.5);
    if(has(o,'bounce')&&!gravity)o.y=o.home.y+.2+Math.sin(this.time*(param(behavior(o,'bounce'),'speed')||2))*.2;
@@ -211,10 +215,10 @@ export class Simulation {
   this.mergePass();
   if(p){for(const o of this.objects){if(o===p||o.removed)continue;const planar=Math.hypot(p.x-o.x,p.z-o.z),vertical=Math.abs(p.y-o.y),near=planar<.6*(p.scale+o.scale)&&vertical<1.2*(p.scale+o.scale)/2;
    if(near&&!o.touching){const sp=behavior(o,'spawner');if(sp&&sp.onHit)this.spawnFrom(o,sp);this.trigger('touch',{object:o});}o.touching=near;
-   if(near&&has(o,'collect')){o.removed=true;this.addScore(Number.isFinite(o.value)?o.value:1);this.burst(o.x,o.z,o.color,18,o.y+.5);this.emit('collect',o);this.trigger('collect',{object:o});if(this.project.rules.targetScore>0&&this.score>=this.project.rules.targetScore&&['racing','shooter'].indexOf(this.project.genre)>=0)this.win();continue;}
+   if(near&&has(o,'collect')){o.removed=true;this.addScore(Number.isFinite(o.value)?o.value:1);this.burst(o.x,o.z,o.color,18,o.y+.5);this.emit('collect',o);this.trigger('collect',{object:o});if(this.project.rules.targetScore>0&&this.score>=this.project.rules.targetScore&&!this.boss&&['racing','shooter'].indexOf(this.project.genre)>=0)this.win();continue;}
    if(near&&has(o,'stomp')&&p.vy<0&&p.y>o.y+.35*o.scale){this.damage(o,1,p);p.vy=STOMP_BOUNCE;this.emit('hit',o);continue;}
    if(near&&has(o,'hazard')&&vertical<.7)this.hit(o);
-   if(near&&has(o,'goal')){if(this.goalMet()){this.next();return;}else if(this.talkCooldown<=0){this.emit('locked',o,{value:this.goalRemaining()});this.talkCooldown=2;}}
+   if(near&&has(o,'goal')){if(this.goalMet()){this.next();this.flushEndVm();return;}else if(this.talkCooldown<=0){this.emit('locked',o,{value:this.goalRemaining()});this.talkCooldown=2;}}
    if(has(o,'talk')&&planar<2&&vertical<2&&input.interact&&this.talkCooldown<=0){this.emit('talk',o);this.talkCooldown=1;}
    if(near&&has(o,'key')){const color=behavior(o,'key').color||'gold';o.removed=true;this.inventory.keys[color]=(this.inventory.keys[color]||0)+1;this.emit('keyPickup',o,{color});this.trigger('collect',{object:o});continue;}
    if(has(o,'door')&&!o.open&&planar<.75*(p.scale+o.scale)&&vertical<1.5){const color=behavior(o,'door').color||'gold';if(this.inventory.keys[color]>0){this.inventory.keys[color]--;o.open=true;o.removed=true;this.burst(o.x,o.z,o.color,14,o.y+.8);this.emit('doorOpen',o,{color});}else if(this.talkCooldown<=0){this.emit('locked',o,{color});this.talkCooldown=2;}}
@@ -224,17 +228,17 @@ export class Simulation {
    if(near&&has(o,'spring')&&p.vy<=0&&p.y>=o.y-.2){p.vy=param(behavior(o,'spring'),'power');p.grounded=false;this.emit('spring',o);}
    if(near&&has(o,'checkpoint')&&this.checkpoint!==o){this.checkpoint=o;o.active=true;this.emit('checkpoint',o);}
    if(near&&has(o,'switch')&&(interactPressed||attackPressed))this.toggleGroup(behavior(o,'switch').group||o.group);
-   if(near&&has(o,'teleport')&&!(p.tpT>this.time)){const g=behavior(o,'teleport').group||o.group,dest=this.objects.find(d=>d!==o&&!d.removed&&has(d,'teleport')&&(behavior(d,'teleport').group||d.group)===g);if(dest){p.x=dest.x+(this.side?.9:0);p.z=dest.z+(this.side?0:.9);p.y=dest.y;p.vy=0;p.tpT=this.time+1;this.emit('teleport',dest);}}
+   if(near&&has(o,'teleport')&&!(p.tpT>this.time)){const g=behavior(o,'teleport').group||o.group,dest=this.objects.find(d=>d!==o&&!d.removed&&has(d,'teleport')&&(behavior(d,'teleport').group||d.group)===g);if(dest){p.x=dest.x+(this.side?0.9:0);p.z=dest.z+(this.side?0:0.9);p.y=dest.y;p.vy=0;p.tpT=this.time+1;this.emit('teleport',dest);}}
    if(has(o,'push')&&planar<.55*(p.scale+o.scale)&&vertical<.8&&planar>1e-4){const push=.55*(p.scale+o.scale)-planar,nx=(o.x-p.x)/planar,nz=this.side?0:(o.z-p.z)/planar;this.move(o,nx*push,nz*push);}
   }}
   for(const b of this.bullets){b.x+=(b.dx||0)*b.speed*dt;b.z+=(b.dz===undefined?-1:b.dz)*b.speed*dt;b.y+=(b.dy||0)*b.speed*dt;b.life-=dt;
    if(this.terrain.blocked(b.x,b.z,b.y,.1,.08)){b.life=0;const blk=this.terrain.nearby(b.x,b.z,.08).find(k=>k.tile==='breakable'&&b.y>=k.y-.1&&b.y<=k.y+1.1);if(blk&&this.terrain.remove(blk)){this.terrainVersion++;this.emit('terrainDirty',null,{block:blk});}}
    if(b.life<=0)continue;
    if(b.from==='enemy'){if(p&&Math.hypot(b.x-p.x,b.z-p.z)<.5*p.scale&&b.y>p.y-.1&&b.y<p.y+1.3*p.scale){if(p.parryT>0){b.from='player';b.dx=-b.dx;b.dz=-b.dz;b.life=2;p.parryT=0;this.emit('parry',p);}else{b.life=0;this.hit(b);}}continue;}
-   for(const o of this.objects){if(!o.removed&&o!==p&&(has(o,'hazard')||has(o,'health')||has(o,'breakable'))&&Math.hypot(b.x-o.x,b.z-o.z)<.7*o.scale&&Math.abs(b.y-(o.y+.5))<.8*o.scale){b.life=0;this.damage(o,1,b);if(this.project.rules.targetScore>0&&this.score>=this.project.rules.targetScore)this.win();break;}}}
+   for(const o of this.objects){if(!o.removed&&o!==p&&(has(o,'hazard')||has(o,'health')||has(o,'breakable'))&&Math.hypot(b.x-o.x,b.z-o.z)<.7*o.scale&&Math.abs(b.y-(o.y+.5))<.8*o.scale){b.life=0;this.damage(o,1,b);if(this.project.rules.targetScore>0&&this.score>=this.project.rules.targetScore&&!this.boss)this.win();break;}}}
   this.bullets=this.bullets.filter(b=>b.life>0&&Math.abs(b.x)<this.terrain.map.width/2&&Math.abs(b.z)<this.terrain.map.depth/2);
-  if(this.vm&&!this.won&&!this.lost)this.vm.update(dt);
-  if(this.pendingGoto&&!this.won&&!this.lost){const t=this.pendingGoto;this.pendingGoto=null;this.next(t);}
+  if(this.vm){if(!this.won&&!this.lost){this.vm.update(dt);if(this.won||this.lost)this.endFlushed=true;}else this.flushEndVm();}
+  if(this.pendingGoto&&!this.won&&!this.lost){const t=this.pendingGoto;this.pendingGoto=null;this.next(t);this.flushEndVm();}
  }
  openChest(o){const g=behavior(o,'chest').gives||'score:3',parts=g.split(':');if(parts[0]==='score')this.addScore(Number(parts[1])||1);else if(parts[0]==='key')this.inventory.keys[parts[1]]=(this.inventory.keys[parts[1]]||0)+1;else if(parts[0]==='item'){this.inventory.items[parts[1]]=(this.inventory.items[parts[1]]||0)+1;this.grantItem(parts[1]);}this.burst(o.x,o.z,'#ffd24a',20,o.y+.8);this.emit('pickup',o,{gives:g});}
  // AI and kinematic behaviors for one object.
@@ -263,8 +267,13 @@ export class Simulation {
   const list=this.objects.filter(o=>!o.removed&&o.mergeTier&&has(o,'merge')&&!(o.mergeCd>this.time));if(list.length<2)return;
   for(let i=0;i<list.length;i++){const a=list[i];if(a.removed)continue;for(let j=i+1;j<list.length;j++){const b=list[j];if(b.removed||b.kind!==a.kind||b.mergeTier!==a.mergeTier)continue;
    if(Math.hypot(a.x-b.x,a.z-b.z)<.5*(a.scale+b.scale)&&Math.abs(a.y-b.y)<.8){
-    const mb=behavior(a,'merge'),max=BEHAVIOR_MAX_TIER;b.removed=true;a.x=(a.x+b.x)/2;a.z=(a.z+b.z)/2;
-    if(a.mergeTier>=max&&mb.nextKind){const n=this.spawn(mb.nextKind,a.x,a.z,{y:a.y});a.removed=true;this.addScore(max+1);this.emit('merge',n||a,{tier:max+1});this.trigger('collect',{object:a});break;}
+    const mb=behavior(a,'merge'),max=BEHAVIOR_MAX_TIER,mx=(a.x+b.x)/2,mz=(a.z+b.z)/2;
+    if(a.mergeTier>=max&&mb.nextKind){
+     if(this.spawned>=LIMITS.spawnsPerScene||this.objects.filter(o=>!o.removed).length>=LIMITS.objectsRuntime)continue;
+     const n=this.spawn(mb.nextKind,mx,mz,{y:a.y});if(!n)continue;
+     b.removed=true;a.removed=true;this.addScore(max+1);this.emit('merge',n,{tier:max+1});this.trigger('collect',{object:a});break;
+    }
+    b.removed=true;a.x=mx;a.z=mz;
     a.mergeTier=Math.min(max,a.mergeTier+1);mb.tier=a.mergeTier;a.scale=Math.min(3,a.scale*1.15);if(a.kind==='fruit'){a.color=FRUIT_COLORS[a.mergeTier-1]||a.color;a.fruit=MERGE_LADDER[a.mergeTier-1];}a.mergeCd=this.time+.3;
     this.addScore(a.mergeTier);this.burst(a.x,a.z,a.color,16,a.y+.5);this.emit('merge',a,{tier:a.mergeTier});break;}}}
  }

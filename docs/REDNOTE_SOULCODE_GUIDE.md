@@ -94,6 +94,7 @@ node scripts/verify-rednote.mjs
 - **Permissions (`权限声明`)**:
   - Required: **`本地存储` (Local Storage)** + **`相册` (Photo Album)**
   - Optional (Creature Forge Camera Mocap): **`摄像头` (Camera)** — static scanners infer `camera` from the opt-in `getUserMedia` call in `#forge-cam-btn`. Check **`摄像头`** if you want to enable optional selfie motion capture in Creature Forge; if unchecked or declined by the user, Creature Forge automatically uses the **Touch & Gyro Puppet Pad (`#forge-puppet-pad`)** with zero errors.
+  - Optional (Leaderboard Avatar & Nickname / `用户信息`): When native RedNote leaderboards (`submitScore` / `getRankList` / `getMyRank` with numeric `board` & `period`) are enabled in Builder Hub, RedNote prompts or uses the user's MiniTool leaderboard profile authorization (`用户信息` — nickname & avatar) to display rank rows; if declined or unavailable, `xhs-sdk.js` falls back cleanly to local session rank display (`You`) with zero errors.
 - **Generated Listing Assets (`dist-rednote/listing-assets/`)**:
   1. `01-studio-zh-390x844.png` (`390×844` — Chinese mobile studio canvas-first + `v9.55` capsule safe-area clearance)
   2. `02-creature-forge-sculpt-zh.png` (`390×844` — Creature Forge `灵码生物工坊` Sculpt tab + 3D preview + `24 MB` low-RAM tier pill)

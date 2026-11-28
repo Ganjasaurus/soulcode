@@ -19,3 +19,32 @@ test('zip writer produces archives zlib-compatible readers accept, unzip round t
  const dv=new DataView(z.buffer,z.byteOffset);assert.equal(dv.getUint32(0,true),0x04034b50);assert.equal(dv.getUint16(8,true),8,'html deflated');const nameLen=dv.getUint16(26,true),csize=dv.getUint32(18,true);assert.equal(utf8Decode(zlib.inflateRawSync(z.subarray(30+nameLen,30+nameLen+csize))),html);const off2=30+nameLen+csize;assert.equal(dv.getUint16(off2+8,true),0,'png stored');
  const bad=z.slice();bad[40]^=255;assert.throws(()=>unzip(bad),CodecError);});
 test('codec stays dependency free',()=>{const src=readFileSync(new URL('../src/codec.js',import.meta.url),'utf8');const imports=src.match(/from '([^']+)'/g)||[];assert.deepEqual(imports.sort(),["from './contracts.js'","from './model.js'"]);});
+test('zip EOCD cdSize matches actual central directory, caps enforce limits, and unzip validates stored csize & maxOut===0',()=>{
+ const z=zip([{name:'a.txt',data:'hello world'.repeat(20)},{name:'b.png',data:rnd(128)}]);
+ const dv=new DataView(z.buffer,z.byteOffset,z.byteLength);
+ const eocd=z.length-22;
+ assert.equal(dv.getUint32(eocd,true),0x06054b50);
+ const cdSize=dv.getUint32(eocd+12,true),cdStart=dv.getUint32(eocd+16,true);
+ assert.equal(cdStart+cdSize,eocd,'EOCD cdSize must equal exact central directory byte length');
+ // Entry count & byte caps before packing
+ const tooMany=Array.from({length:201},(_,i)=>({name:`f${i}.txt`,data:'x'}));
+ assert.throws(()=>zip(tooMany),e=>e instanceof CodecError&&e.key==='zip.err.tooMany');
+ assert.throws(()=>zip([{name:'big.bin',data:new Uint8Array(1000)}],{maxBytes:500}),e=>e instanceof CodecError&&e.key==='zip.err.tooBig');
+ // Stored method 0 with mismatched csize !== usize must throw zip.err.corrupt before slicing
+ const stored=zip([{name:'x.bin',data:new Uint8Array([1,2,3,4]),store:true}]);
+ const sdv=new DataView(stored.buffer,stored.byteOffset,stored.byteLength);
+ const cdOff=sdv.getUint32(stored.length-22+16,true);
+ sdv.setUint32(cdOff+24,10,true); // inflate usize 4 -> 10 while csize remains 4
+ assert.throws(()=>unzip(stored),e=>e instanceof CodecError&&e.key==='zip.err.corrupt');
+ // Explicit maxOut === 0 honored in inflateRaw
+ const emptyDeflated=deflateRaw(new Uint8Array(0));
+ assert.deepEqual(inflateRaw(emptyDeflated,{maxOut:0}),new Uint8Array(0));
+ const oneByte=deflateRaw(new Uint8Array([65]));
+ assert.throws(()=>inflateRaw(oneByte,{maxOut:0}),e=>e instanceof CodecError&&e.key==='share.err.tooBig');
+ // Exact usize bound passed to inflateRaw in unzip (forged smaller usize rejects)
+ const deflatedZip=zip([{name:'t.txt',data:'A'.repeat(200)}]);
+ const ddv=new DataView(deflatedZip.buffer,deflatedZip.byteOffset,deflatedZip.byteLength);
+ const dCdOff=ddv.getUint32(deflatedZip.length-22+16,true);
+ ddv.setUint32(dCdOff+24,100,true); // claim usize=100 while stream actually expands to 200
+ assert.throws(()=>unzip(deflatedZip),e=>e instanceof CodecError&&e.key==='share.err.tooBig');
+});

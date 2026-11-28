@@ -138,7 +138,7 @@ function tokenize(text, errors) {
       continue;
     }
     let w = '';
-    while (i < n && !isDelim(text[i])) { w += text[i]; adv(); }
+    while (i < n && !isDelim(text[i]) && !(text[i] === '/' && text[i + 1] === '/')) { w += text[i]; adv(); }
     if (!w) {
       // stray delimiter (e.g. a closing curly quote) — report and skip it
       adv();
