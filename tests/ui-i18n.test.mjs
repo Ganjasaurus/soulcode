@@ -277,3 +277,46 @@ test("call sites: every t('literal.key') refers to an existing key", () => {
   fail('t() call sites', problems);
 });
 
+test('Phase 1: RedNote lang preference reads/writes platform storage cache without touching localStorage', async () => {
+  if (!HAVE_I18N) return;
+  const { XHS_STORAGE_KEYS, getPlatform, registerPlatform } = await import('../src/contracts.js');
+  const prevWin = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const prevLs = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const prevPlatform = getPlatform();
+  const prevLang = i18n.getLang();
+  const mem = new Map();
+  let lsCalls = 0;
+
+  try {
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: { xhs: { miniTool: {} } },
+    });
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem() { lsCalls += 1; throw new Error('localStorage blocked in RedNote >=9.46'); },
+        setItem() { lsCalls += 1; throw new Error('localStorage blocked in RedNote >=9.46'); },
+      },
+    });
+    registerPlatform({
+      storage: {
+        getCached: (k) => (mem.has(k) ? mem.get(k) : null),
+        setItemCachedSync: (k, v) => { mem.set(k, v); return true; },
+      },
+    });
+
+    i18n.setLang('en');
+    assert.equal(mem.get(XHS_STORAGE_KEYS.LANG), 'en');
+    assert.equal(i18n.detectLang(), 'en');
+    assert.equal(lsCalls, 0, 'Must never touch localStorage inside RedNote');
+  } finally {
+    if (prevPlatform.storage) registerPlatform({ storage: prevPlatform.storage });
+    if (prevWin) Object.defineProperty(globalThis, 'window', prevWin);
+    else delete globalThis.window;
+    if (prevLs) Object.defineProperty(globalThis, 'localStorage', prevLs);
+    else delete globalThis.localStorage;
+    i18n.setLang(prevLang, { persist: false, silent: true });
+  }
+});
+

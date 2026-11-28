@@ -1,9 +1,9 @@
 # SoulCode v2.0 (`灵码工坊`) → RedNote (`小红书小工具` v9.55) Technical & Publishing Guide
 
 > **Spec Alignment**: Xiaohongshu MiniTool Container Specification **`2026-11-25` (`Client v9.42 – v9.55+`)**  
-> **Primary Upload Artifact**: `dist-rednote/soulcode-rednote-xhs.zip` (`742.8 KiB` / `760,612 B` / `0.73 MiB` — `< 37%` of the `2.0 MiB` zero-warning budget)  
-> **Backup Zero-Worker Artifact**: `dist-rednote/soulcode-rednote-xhs-singlethread.zip` (`711.8 KiB` / `728,926 B` / `0.70 MiB`)  
-> **Debug QR Preview Artifact**: `dist-rednote/soulcode-rednote-xhs-debug.zip` (`743.0 KiB` / `760,810 B`)  
+> **Primary Upload Artifact**: `dist-rednote/soulcode-rednote-xhs.zip` (`784.4 KiB` / `803,220 B` / `0.77 MiB` — `< 39%` of the `2.0 MiB` zero-warning budget)  
+> **Backup Zero-Worker Artifact**: `dist-rednote/soulcode-rednote-xhs-singlethread.zip` (`751.6 KiB` / `769,627 B` / `0.73 MiB`)  
+> **Debug QR Preview Artifact**: `dist-rednote/soulcode-rednote-xhs-debug.zip` (`784.6 KiB` / `803,419 B`)  
 > **4-Stage Audit Status**: **PASS (`0` blockers, `0` errors, `0` warnings across Stages 1, 2, 3 & 4)**
 
 ---
@@ -76,7 +76,7 @@ node build.mjs
 python rednote-kit/audit-rednote.py --dir dist-rednote/unpacked-worker --zip dist-rednote/soulcode-rednote-xhs.zip --allow-worker
 python rednote-kit/audit-rednote.py --dir dist-rednote/unpacked-singlethread --zip dist-rednote/soulcode-rednote-xhs-singlethread.zip --no-worker
 
-# 3. Run unit & platform tests (248 / 248 passing)
+# 3. Run unit & platform tests (297 / 297 passing)
 npm test
 
 # 4. Run end-to-end Playwright container verification (strict CSP, WebGL, Worker 30s reclaim, Storage, Creature Forge 4-tab E2E, Share Card) & generate listing-assets/
@@ -92,9 +92,11 @@ node scripts/verify-rednote.mjs
 - **Slogan (`一句话简介`, `<= 14` chars)**: `零代码搭3D小世界即刻畅玩` (`13` chars)
 - **Category (`类目`)**: `休闲玩法` (or `创意工具`)
 - **Permissions (`权限声明`)**:
-  - Required: **`本地存储` (Local Storage)** + **`相册` (Photo Album)**
-  - Optional (Creature Forge Camera Mocap): **`摄像头` (Camera)** — static scanners infer `camera` from the opt-in `getUserMedia` call in `#forge-cam-btn`. Check **`摄像头`** if you want to enable optional selfie motion capture in Creature Forge; if unchecked or declined by the user, Creature Forge automatically uses the **Touch & Gyro Puppet Pad (`#forge-puppet-pad`)** with zero errors.
-  - Optional (Leaderboard Avatar & Nickname / `用户信息`): When native RedNote leaderboards (`submitScore` / `getRankList` / `getMyRank` with numeric `board` & `period`) are enabled in Builder Hub, RedNote prompts or uses the user's MiniTool leaderboard profile authorization (`用户信息` — nickname & avatar) to display rank rows; if declined or unavailable, `xhs-sdk.js` falls back cleanly to local session rank display (`You`) with zero errors.
+  - **All 4 Declarations for This Full-Feature Build**:
+    1. **`本地存储` (Local Storage)**: Saves projects, user language choice, high scores, and `userDataPath` large-project chunks (`src/xhs-storage.js`).
+    2. **`相册` (Photo Album)**: Saves exported `1080×1440` RedNote posters and game files via `saveImageToPhotosAlbum` / `saveFile` (`src/xhs-share-card.js`, `src/xhs-sdk.js`).
+    3. **`摄像头` (Camera)**: Used ONLY if the user explicitly taps **"开启摄像头动捕" (Start Camera Mocap)** inside Creature Forge (`src/forge/creature-forge.js` `#forge-cam-btn`). Never requested on startup; stops automatically when leaving the tab, closing the modal, or hiding the app; and falls back cleanly to the Touch & Gyro Puppet Pad (`#forge-puppet-pad`) if declined. *(Note: because `getUserMedia` is present in this full build, RedNote static review scans can require declaring **`摄像头`** even though it is opt-in; ask for a zero-camera build variant if you want Camera removed completely.)*
+    4. **`用户信息` (User Info / Nickname & Avatar)**: Used for RedNote MiniTool leaderboard profile rows (`submitScore` / `getRankList` / `getMyRank` on win screens in `src/xhs-sdk.js`). If declined or unavailable, scores stay local (`You`) without errors.
 - **Generated Listing Assets (`dist-rednote/listing-assets/`)**:
   1. `01-studio-zh-390x844.png` (`390×844` — Chinese mobile studio canvas-first + `v9.55` capsule safe-area clearance)
   2. `02-creature-forge-sculpt-zh.png` (`390×844` — Creature Forge `灵码生物工坊` Sculpt tab + 3D preview + `24 MB` low-RAM tier pill)

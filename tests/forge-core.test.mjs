@@ -130,17 +130,26 @@ test('all 6 CLAY_STARTERS build watertight normalized meshes within FORGE_LIMITS
   assert.ok(hiMesh.vertexCount > 100 && hiMesh.vertexCount <= FORGE_LIMITS.maxClayVertices, '48^3 decimated vertex cap');
   assert.ok(hiMesh.triangleCount > 100 && hiMesh.triangleCount <= FORGE_LIMITS.maxClayTriangles, '48^3 decimated triangle cap');
 
-  // Verify wrap & triplanar projections fill UVs in [0, 1] with uvMask = 1
+  // Verify wrap (seam-split U in [0, 1.5]) & triplanar projections keep valid UVs with uvMask = 1 and zero wrap smear triangles
   const chibi = createClayVolume('chibi', 28);
   for (let p = 0; p < FLIP_PROJECTIONS.length; p++) {
     const proj = FLIP_PROJECTIONS[p];
     const m = buildClayMeshData(chibi, proj);
     assert.equal(m.projection, proj);
     if (proj !== 'face') {
+      const maxU = proj === 'wrap' ? 1.51 : 1.01;
       for (let v = 0; v < m.vertexCount; v++) {
         assert.equal(m.uvMask[v], 1);
-        assert.ok(m.uvs[v * 2] >= -0.01 && m.uvs[v * 2] <= 1.01);
+        assert.ok(m.uvs[v * 2] >= -0.01 && m.uvs[v * 2] <= maxU);
         assert.ok(m.uvs[v * 2 + 1] >= -0.01 && m.uvs[v * 2 + 1] <= 1.01);
+      }
+      if (proj === 'wrap') {
+        for (let t = 0; t < m.indices.length; t += 3) {
+          const ua = m.uvs[m.indices[t] * 2];
+          const ub = m.uvs[m.indices[t + 1] * 2];
+          const uc = m.uvs[m.indices[t + 2] * 2];
+          assert.ok(Math.max(ua, ub, uc) - Math.min(ua, ub, uc) <= 0.67, 'Wrap triangle takes shortest S^1 arc without 0.9+ smear');
+        }
       }
     }
   }

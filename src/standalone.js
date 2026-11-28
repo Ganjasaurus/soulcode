@@ -9,6 +9,7 @@ import {
   playerStyles,
   syncMuteButtonState,
   readGamepads,
+  selectPrimaryGamepad,
   captureHeldPadButtons,
 } from './runtime.js';
 import { validateProject } from './model.js';
@@ -56,7 +57,7 @@ function syncMuteUi() {
 
 function collectHeldPadButtonsForStart() {
   const pads = readGamepads();
-  const gp = pads.find((p) => p && p.connected !== false) || null;
+  const gp = selectPrimaryGamepad(pads);
   const held = captureHeldPadButtons(gp);
   const ckPad = getConsolePad();
   if (ckPad && (ckPad.held || ckPad.pressed)) {

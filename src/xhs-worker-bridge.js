@@ -199,6 +199,64 @@ export function createWorkerHost(opts) {
     }
   }
 
+  function clearEntryTimer(entry) {
+    if (entry && entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+  }
+
+  function startEntryTimer(entry) {
+    clearEntryTimer(entry);
+    if (!entry || destroyed || !Object.prototype.hasOwnProperty.call(inflight, entry.id)) return;
+    if (typeof document !== 'undefined' && (document.visibilityState === 'hidden' || Boolean(document.hidden))) {
+      entry.timerPausedAt = Date.now();
+      return;
+    }
+    var rem = Math.max(50, entry.remainingMs || (config.timeoutMs || 8000));
+    entry.timerStartedAt = Date.now();
+    entry.remainingMs = rem;
+    entry.timer = setTimeout(function () {
+      entry.timer = null;
+      if (Object.prototype.hasOwnProperty.call(inflight, entry.id)) {
+        if (typeof document !== 'undefined' && (document.visibilityState === 'hidden' || Boolean(document.hidden))) {
+          entry.remainingMs = rem;
+          return;
+        }
+        delete inflight[entry.id];
+        try {
+          resolveEntryOnMain(entry);
+        } catch (err) {
+          entry.reject(err);
+        }
+      }
+    }, rem);
+  }
+
+  function resolveEntryOnMain(entry) {
+    entry.resolve(executeWorkerTask(entry.type, cloneReplayablePayload(entry.payloadSnap)));
+  }
+
+  function pauseInflightTimers() {
+    var now = Date.now();
+    var ids = Object.keys(inflight);
+    for (var i = 0; i < ids.length; i++) {
+      var e = inflight[ids[i]];
+      if (!e || !e.timer) continue;
+      var elapsed = Math.max(0, now - (e.timerStartedAt || now));
+      e.remainingMs = Math.max(100, (e.remainingMs || (config.timeoutMs || 8000)) - elapsed);
+      clearEntryTimer(e);
+    }
+  }
+
+  function resumeInflightTimers() {
+    var ids = Object.keys(inflight);
+    for (var i = 0; i < ids.length; i++) {
+      var e = inflight[ids[i]];
+      if (e && !e.timer) startEntryTimer(e);
+    }
+  }
+
   function bindNativeWorker(w) {
     nativeWorker = w;
     mode = 'worker';
@@ -220,9 +278,21 @@ export function createWorkerHost(opts) {
       w.onTerminate(function (reason) {
         nativeWorker = null;
         if (reason === 'system' && !destroyed) {
-          pendingRecoverOnVisible = true;
-          mode = 'worker-reclaimed';
-          notifyModeChange();
+          var currentlyVisible = typeof document === 'undefined' || (document.visibilityState === 'visible' && !document.hidden);
+          if (currentlyVisible) {
+            if (trySpawnNativeWorker()) {
+              replayAllInflight();
+              resumeInflightTimers();
+            } else {
+              activateShim('main-thread-fallback');
+              replayAllInflight();
+              resumeInflightTimers();
+            }
+          } else {
+            pendingRecoverOnVisible = true;
+            mode = 'worker-reclaimed';
+            notifyModeChange();
+          }
         }
       });
     }
@@ -332,7 +402,9 @@ export function createWorkerHost(opts) {
   if (typeof document !== 'undefined' && ALLOW_WORKER) {
     document.addEventListener('visibilitychange', function () {
       if (destroyed) return;
-      if (document.visibilityState === 'visible' && !document.hidden) {
+      if (document.visibilityState === 'hidden' || Boolean(document.hidden)) {
+        pauseInflightTimers();
+      } else if (document.visibilityState === 'visible' && !document.hidden) {
         if (pendingRecoverOnVisible && !nativeWorker) {
           if (trySpawnNativeWorker()) {
             replayAllInflight();
@@ -343,6 +415,7 @@ export function createWorkerHost(opts) {
         } else if (nativeWorker) {
           flushInflightToActiveTarget();
         }
+        resumeInflightTimers();
       }
     });
   }
@@ -392,19 +465,12 @@ export function createWorkerHost(opts) {
           sent: false,
           resolve: resolve,
           reject: reject,
-          timer: setTimeout(function () {
-            if (Object.prototype.hasOwnProperty.call(inflight, id)) {
-              delete inflight[id];
-              try {
-                // Retry on main thread using intact replayable payloadSnap (never detached!)
-                resolve(executeWorkerTask(type, cloneReplayablePayload(payloadSnap)));
-              } catch (err) {
-                reject(err);
-              }
-            }
-          }, config.timeoutMs || 8000),
+          remainingMs: config.timeoutMs || 8000,
+          timerStartedAt: 0,
+          timer: null,
         };
         inflight[id] = entry;
+        startEntryTimer(entry);
         dispatchEntry(entry);
       });
     },

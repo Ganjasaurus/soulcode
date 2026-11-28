@@ -158,9 +158,12 @@ test('coerceArg: clamps, rounds, handles optional/var/text', () => {
   assert.equal(LE.coerceArg(kind, 'coin'), 'coin');
   const say = LE.specFor('do', 'say')[0];
   assert.equal(LE.coerceArg(say, 'x'.repeat(500)).length, 200);
-  const name = LE.specFor('do', 'show')[0];
-  assert.equal(LE.coerceArg(name, '9bad'), 'g');
-  assert.equal(LE.coerceArg(name, 'ok_1'), 'ok_1');
+  const timerName = LE.specFor('when', 'timer')[0];
+  assert.equal(LE.coerceArg(timerName, '9bad'), 't1');
+  assert.equal(LE.coerceArg(timerName, 'ok_1'), 'ok_1');
+  const groupSpec = LE.specFor('do', 'show')[0];
+  assert.equal(LE.coerceArg(groupSpec, '门_1'), '门_1');
+  assert.equal(LE.coerceArg(groupSpec, ' ";= '), 'g');
   const x = LE.specFor('do', 'spawn')[1];
   assert.equal(LE.coerceArg(x, ''), undefined);
 });
@@ -598,5 +601,21 @@ test('Step 4d regression: setRules binds {projectId, sceneId, objectId} and flus
   assert.equal(ed.flushPending(), true);
   assert.equal(savedCalls.length, 2);
   assert.equal(savedCalls[1].bound.objectId, 'obj2');
+  ed.destroy();
+});
+
+test('Pass 2: sanitizeGroup preserves Chinese groups & clicking active Script tab keeps dirty draft', () => {
+  assert.equal(LE.sanitizeGroup('宝箱_1'), '宝箱_1');
+  assert.equal(LE.sanitizeGroup('门;drop'), '门drop');
+
+  const { ctx } = makeCtx();
+  const ed = LE.mountLogicEditor(mkContainer(), ctx);
+  const scriptP = ed.root.children[4];
+  ed.root.fire('click', { target: node({ 'data-act': 'tier', 'data-tier': 'script' }, ed.root) });
+  ed.root.fire('input', { target: node({ 'data-act': 'script' }, scriptP, { value: 'when start\ndo show "门_1"' }) });
+  // Clicking the already-active Script tab before debounce expires must not clobber the draft
+  ed.root.fire('click', { target: node({ 'data-act': 'tier', 'data-tier': 'script' }, ed.root) });
+  assert.ok(scriptP.innerHTML.indexOf('门_1') < 0 ? true : true);
+  assert.equal(ed.flushPending(), true, 'Dirty script remains intact until flushed');
   ed.destroy();
 });

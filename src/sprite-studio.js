@@ -631,16 +631,21 @@ export function openSpriteStudio(ctx = {}) {
       const targetSize = [16, 32, 64, 128].find((n) => n >= Math.max(rawFrameW, rawFrameH)) || 128;
 
       if (nFrames > 1) {
-        const stripCanvas = document.createElement('canvas');
-        stripCanvas.width = im.width;
-        stripCanvas.height = im.height;
-        const sctx = stripCanvas.getContext('2d');
-        sctx.imageSmoothingEnabled = false;
-        sctx.drawImage(im, 0, 0);
-        const stripSurf = new PixelSurface(im.width, im.height, sctx.getImageData(0, 0, im.width, im.height).data);
-        frames = unpackHorizontalStrip(stripSurf, nFrames).map((f) => (
-          f.width === targetSize && f.height === targetSize ? f : f.resizeNearest(targetSize, targetSize)
-        ));
+        const useDirectTarget = rawFrameW > targetSize || rawFrameH > targetSize;
+        const sampleW = useDirectTarget ? targetSize : rawFrameW;
+        const sampleH = useDirectTarget ? targetSize : rawFrameH;
+        const frameCanvas = document.createElement('canvas');
+        frameCanvas.width = sampleW;
+        frameCanvas.height = sampleH;
+        const fctx = frameCanvas.getContext('2d');
+        fctx.imageSmoothingEnabled = false;
+        frames = [];
+        for (let fi = 0; fi < nFrames; fi++) {
+          fctx.clearRect(0, 0, sampleW, sampleH);
+          fctx.drawImage(im, fi * rawFrameW, 0, rawFrameW, rawFrameH, 0, 0, sampleW, sampleH);
+          const surf = new PixelSurface(sampleW, sampleH, fctx.getImageData(0, 0, sampleW, sampleH).data);
+          frames.push(sampleW === targetSize && sampleH === targetSize ? surf : surf.resizeNearest(targetSize, targetSize));
+        }
       } else {
         const c = document.createElement('canvas');
         c.width = targetSize;

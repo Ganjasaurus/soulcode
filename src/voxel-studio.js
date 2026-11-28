@@ -57,6 +57,14 @@ export function decodeVoxelCells(b64, size = GRID_S) {
     return out;
   }
   const n = Math.min(total, bin.length);
+  if (bin.length === Math.ceil(total / 2) && total > 8) {
+    for (let i = 0; i < total; i++) {
+      const b = bin.charCodeAt(i >> 1) & 0xff;
+      const v = (i & 1) === 0 ? (b >> 4) & 0x0f : b & 0x0f;
+      out[i] = v >= 0 && v <= LIMITS.voxelPaletteMax ? v : 0;
+    }
+    return out;
+  }
   for (let i = 0; i < n; i++) {
     const v = bin.charCodeAt(i);
     out[i] = v >= 0 && v <= LIMITS.voxelPaletteMax ? v : 0;
@@ -531,21 +539,36 @@ export function openVoxelStudio(ctx = {}) {
   injectVoxelCss();
 
   const initialModel = asset && asset.voxel ? normalizeVoxel(asset.voxel) : makeVoxelStamp('puppy');
-  const s = GRID_S;
-  let palette = DEFAULT_VOXEL_PALETTE.slice();
-  // Map loaded model colors into our 16-slot palette
-  const decodedInitial = decodeVoxelCells(initialModel.cells, initialModel.s);
+  const s = initialModel.s || GRID_S;
+  const decodedInitial = decodeVoxelCells(initialModel.cells, s);
+  let palette = [];
+  const hexToSlot = new Map();
+  const usedColors = new Set();
+  for (let i = 0; i < decodedInitial.length; i++) {
+    const c = decodedInitial[i];
+    if (c > 0 && initialModel.pal[c - 1]) {
+      usedColors.add(String(initialModel.pal[c - 1]).toLowerCase());
+    }
+  }
+  usedColors.forEach((hex) => {
+    if (palette.length < LIMITS.voxelPaletteMax && !hexToSlot.has(hex)) {
+      palette.push(hex);
+      hexToSlot.set(hex, palette.length);
+    }
+  });
+  for (let i = 0; i < DEFAULT_VOXEL_PALETTE.length && palette.length < LIMITS.voxelPaletteMax; i++) {
+    const defHex = DEFAULT_VOXEL_PALETTE[i].toLowerCase();
+    if (!hexToSlot.has(defHex)) {
+      palette.push(defHex);
+      hexToSlot.set(defHex, palette.length);
+    }
+  }
   let cells = new Uint8Array(s * s * s);
   for (let i = 0; i < Math.min(cells.length, decodedInitial.length); i++) {
     const c = decodedInitial[i];
     if (!c) continue;
-    const hex = initialModel.pal[c - 1] || palette[0];
-    let pIdx = palette.indexOf(hex);
-    if (pIdx < 0) {
-      pIdx = Math.min(15, c - 1);
-      palette[pIdx] = hex;
-    }
-    cells[i] = pIdx + 1;
+    const hex = String(initialModel.pal[c - 1] || palette[0] || DEFAULT_VOXEL_PALETTE[0]).toLowerCase();
+    cells[i] = hexToSlot.get(hex) || 1;
   }
 
   let mode = 'add'; // 'add' | 'paint' | 'erase' | 'orbit'
@@ -740,7 +763,7 @@ export function openVoxelStudio(ctx = {}) {
   q('#vox-slice').oninput = (e) => {
     sliceMaxY = Number(e.target.value);
     q('#vox-slice-val').textContent = sliceMaxY === s - 1
-      ? tr('create.voxel.allLayers', 'All 10 layers', '全部 10 层')
+      ? tr('create.voxel.allLayers', 'All ' + s + ' layers', '全部 ' + s + ' 层')
       : `${tr('create.voxel.layer', 'Layer', '第')} 1–${sliceMaxY + 1}`;
     draw();
   };
@@ -749,15 +772,20 @@ export function openVoxelStudio(ctx = {}) {
     btn.onclick = () => {
       pushHistory();
       const stamped = makeVoxelStamp(btn.getAttribute('data-vox-stamp'));
-      const rawCells = decodeVoxelCells(stamped.cells, s);
+      const stS = stamped.s || GRID_S;
+      const rawCells = decodeVoxelCells(stamped.cells, stS);
       cells = new Uint8Array(s * s * s);
       palette = DEFAULT_VOXEL_PALETTE.slice();
-      for (let i = 0; i < rawCells.length; i++) {
-        const c = rawCells[i];
-        if (!c) continue;
-        const hex = stamped.pal[c - 1];
-        const idx = palette.indexOf(hex);
-        cells[i] = (idx >= 0 ? idx : 0) + 1;
+      for (let z = 0; z < Math.min(s, stS); z++) {
+        for (let y = 0; y < Math.min(s, stS); y++) {
+          for (let x = 0; x < Math.min(s, stS); x++) {
+            const c = rawCells[x + y * stS + z * stS * stS];
+            if (!c) continue;
+            const hex = String(stamped.pal[c - 1] || '').toLowerCase();
+            const idx = palette.findIndex((p) => p.toLowerCase() === hex);
+            cells[x + y * s + z * s * s] = (idx >= 0 ? idx : 0) + 1;
+          }
+        }
       }
       renderPalette();
       draw();

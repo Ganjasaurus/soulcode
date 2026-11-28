@@ -42,6 +42,18 @@ var lastError = null;
 var hydrated = false;
 var hydratedForXhsRef = null;
 var hydratePromise = null;
+var fileGenSeq = 0;
+var storageOpChain = Promise.resolve();
+
+function isXhsCompiledBuild() {
+  return typeof __XHS_BUILD__ !== 'undefined' && Boolean(__XHS_BUILD__);
+}
+
+function enqueueStorageOp(fn) {
+  var next = storageOpChain.then(fn, fn);
+  storageOpChain = next.catch(function () {});
+  return next;
+}
 
 function safeParseRaw(raw) {
   if (raw === null || raw === undefined || raw === '') return null;
@@ -105,13 +117,16 @@ function lsRemove(key) {
 
 export function allowsBrowserFallback() {
   var xhs = getRawXhs();
-  if (!xhs) return true;
+  if (!xhs) return !isXhsCompiledBuild();
   return storageMode === 'local';
 }
 
 async function resolveStorageMode() {
   var xhs = getRawXhs();
   if (!xhs) {
+    if (isXhsCompiledBuild()) {
+      return 'memory';
+    }
     try {
       if (typeof localStorage !== 'undefined' && localStorage) return 'local';
     } catch (e) {}
@@ -185,7 +200,7 @@ export function getCached(key) {
   if (hydrated && hydratedForXhsRef === currentXhs && Object.prototype.hasOwnProperty.call(cache, key)) {
     return cache[key];
   }
-  if (!currentXhs && (storageMode === 'local' || !hydrated)) {
+  if (!currentXhs && !isXhsCompiledBuild() && (storageMode === 'local' || !hydrated)) {
     var v = lsRead(key);
     cache[key] = key === XHS_STORAGE_KEYS.INDEX ? normalizeIndexArray(v) : v;
     return cache[key];
@@ -296,6 +311,25 @@ export async function removeItem(key) {
 }
 
 export async function clear() {
+  var trackedPaths = [];
+  var fpKeys = Object.keys(filePointers);
+  for (var fi = 0; fi < fpKeys.length; fi++) {
+    if (filePointers[fpKeys[fi]]) trackedPaths.push(filePointers[fpKeys[fi]]);
+  }
+  try {
+    var idx = normalizeIndexArray(cache[XHS_STORAGE_KEYS.INDEX] || (await getItem(XHS_STORAGE_KEYS.INDEX)));
+    for (var ii = 0; ii < idx.length; ii++) {
+      var entry = idx[ii];
+      if (!entry || !entry.id) continue;
+      var rec = await getItem(XHS_STORAGE_KEYS.PROJ_PREFIX + entry.id);
+      if (rec && typeof rec === 'object' && rec.__xhsFile && trackedPaths.indexOf(rec.__xhsFile) < 0) {
+        trackedPaths.push(rec.__xhsFile);
+      }
+    }
+  } catch (e) {}
+  for (var pi = 0; pi < trackedPaths.length; pi++) {
+    try { await unlinkProjectFile(trackedPaths[pi]); } catch (e) {}
+  }
   cache = Object.create(null);
   fileStoreMem = Object.create(null);
   filePointers = Object.create(null);
@@ -420,83 +454,103 @@ async function unlinkProjectFile(filePath) {
 }
 
 export async function saveLargeProject(id, projectObj, options) {
-  if (!projectObj || typeof projectObj !== 'object') return false;
-  var opts = options || {};
-  var projId = String(id || projectObj.id || 'default');
-  var key = XHS_STORAGE_KEYS.PROJ_PREFIX + projId;
-  var isBinaryPayload = (projectObj instanceof Uint8Array) || (typeof ArrayBuffer !== 'undefined' && projectObj instanceof ArrayBuffer);
+  return enqueueStorageOp(async function () {
+    if (!projectObj || typeof projectObj !== 'object') return false;
+    var opts = options || {};
+    var projId = String(id || projectObj.id || 'default');
+    var key = XHS_STORAGE_KEYS.PROJ_PREFIX + projId;
+    var isBinaryPayload = (projectObj instanceof Uint8Array) || (typeof ArrayBuffer !== 'undefined' && projectObj instanceof ArrayBuffer);
 
-  // Read and normalize existing index (migrating any legacy JSON string index to Array)
-  var rawIndex = await getItem(XHS_STORAGE_KEYS.INDEX);
-  var indexList = normalizeIndexArray(rawIndex);
+    // Read and normalize existing index (migrating any legacy JSON string index to Array)
+    var rawIndex = await getItem(XHS_STORAGE_KEYS.INDEX);
+    var indexList = normalizeIndexArray(rawIndex);
 
-  var metaEntry = {
-    id: projId,
-    name: projectObj.name || 'Untitled',
-    genre: projectObj.genre || 'quest',
-    mode: projectObj.mode || '3d',
-    updated: projectObj.updated || Date.now(),
-    scenesCount: Array.isArray(projectObj.scenes) ? projectObj.scenes.length : 1,
-  };
+    var existingRec = await getItem(key);
+    var prevFilePath = filePointers[projId] || (existingRec && typeof existingRec === 'object' && existingRec.__xhsFile) || '';
 
-  var jsonStr = isBinaryPayload ? '' : JSON.stringify(projectObj);
-  var byteLen = isBinaryPayload
-    ? (projectObj.byteLength || projectObj.length || 0)
-    : (utf8ByteLength(key) + utf8ByteLength(jsonStr));
+    var metaEntry = {
+      id: projId,
+      name: projectObj.name || 'Untitled',
+      genre: projectObj.genre || 'quest',
+      mode: projectObj.mode || '3d',
+      updated: projectObj.updated || Date.now(),
+      scenesCount: Array.isArray(projectObj.scenes) ? projectObj.scenes.length : 1,
+    };
 
-  var savedOk = false;
-  var writtenFilePath = '';
-  var prevFilePath = filePointers[projId] || '';
+    var jsonStr = isBinaryPayload ? '' : JSON.stringify(projectObj);
+    var byteLen = isBinaryPayload
+      ? (projectObj.byteLength || projectObj.length || 0)
+      : (utf8ByteLength(key) + utf8ByteLength(jsonStr));
 
-  if (isBinaryPayload || byteLen > LIMITS.xhsStorageKeyBytes) {
-    try {
-      // 1. Durable file write FIRST (chunked through eof; Base64 for binary payloads)
-      writtenFilePath = await writeProjectFile(projId, isBinaryPayload ? projectObj : jsonStr, {
-        binary: isBinaryPayload,
-        chunkSize: opts.chunkSize || FILE_CHUNK_BYTES,
-      });
-      // 2. Commit durable pointer ONLY after durable file write succeeds
-      var pointer = Object.assign(
-        {
-          __xhsFile: writtenFilePath,
-          __xhsEncoding: isBinaryPayload ? 'base64' : 'utf8',
-          byteLength: byteLen,
-        },
-        metaEntry
-      );
-      savedOk = await setItem(key, pointer);
-      if (savedOk) {
-        filePointers[projId] = writtenFilePath;
-      } else if (writtenFilePath && writtenFilePath !== prevFilePath) {
+    var savedOk = false;
+    var writtenFilePath = '';
+
+    if (isBinaryPayload || byteLen > LIMITS.xhsStorageKeyBytes) {
+      try {
+        var envInfo = await getLaunchEnvInfo();
+        var baseDir = envInfo.userDataPath || '/data/minitool/files';
+        var safeId = projId.replace(/[^a-zA-Z0-9_-]/g, '_');
+        var ext = isBinaryPayload ? '.bin' : '.json';
+        var genPath = baseDir + '/sc_proj_' + safeId + '_g' + (++fileGenSeq) + '_' + Date.now() + ext;
+        // 1. Write new generation file FIRST so previous committed save stays intact on error
+        writtenFilePath = await writeProjectFile(projId, isBinaryPayload ? projectObj : jsonStr, {
+          binary: isBinaryPayload,
+          chunkSize: opts.chunkSize || FILE_CHUNK_BYTES,
+          filePath: genPath,
+        });
+        // 2. Commit pointer key ONLY after durable file write succeeds
+        var pointer = Object.assign(
+          {
+            __xhsFile: writtenFilePath,
+            __xhsEncoding: isBinaryPayload ? 'base64' : 'utf8',
+            byteLength: byteLen,
+          },
+          metaEntry
+        );
+        savedOk = await setItem(key, pointer);
+        if (!savedOk && writtenFilePath && writtenFilePath !== prevFilePath) {
+          await unlinkProjectFile(writtenFilePath);
+        }
+      } catch (e) {
+        lastError = (e && (e.errMsg || e.message)) || 'writeProjectFile failed';
+        savedOk = false;
+      }
+    } else {
+      savedOk = await setItem(key, projectObj);
+    }
+
+    if (!savedOk) {
+      return false;
+    }
+
+    // Sole ownership of native project index (Array format); BOTH project & index writes must succeed
+    var filtered = indexList.filter(function (item) { return item && item.id !== projId; });
+    filtered.unshift(metaEntry);
+    var nextIndex = filtered.slice(0, 30);
+    var indexOk = await setItem(XHS_STORAGE_KEYS.INDEX, nextIndex);
+    if (!indexOk) {
+      if (writtenFilePath && writtenFilePath !== prevFilePath) {
         await unlinkProjectFile(writtenFilePath);
       }
-    } catch (e) {
-      lastError = (e && (e.errMsg || e.message)) || 'writeProjectFile failed';
-      savedOk = false;
+      if (existingRec !== null && existingRec !== undefined) {
+        try { await setItem(key, existingRec); } catch (e) {}
+      }
+      return false;
     }
-  } else {
-    savedOk = await setItem(key, projectObj);
-    if (savedOk && prevFilePath) {
+
+    if (writtenFilePath) {
+      filePointers[projId] = writtenFilePath;
+      if (prevFilePath && prevFilePath !== writtenFilePath) {
+        await unlinkProjectFile(prevFilePath);
+      }
+    } else if (prevFilePath) {
       await unlinkProjectFile(prevFilePath);
       delete filePointers[projId];
     }
-  }
 
-  if (!savedOk) {
-    return false;
-  }
-
-  // Sole ownership of native project index (Array format); BOTH project & index writes must succeed
-  var filtered = indexList.filter(function (item) { return item && item.id !== projId; });
-  filtered.unshift(metaEntry);
-  var nextIndex = filtered.slice(0, 30);
-  var indexOk = await setItem(XHS_STORAGE_KEYS.INDEX, nextIndex);
-  if (!indexOk) {
-    return false;
-  }
-
-  await setItem(XHS_STORAGE_KEYS.LAST_ID, projId);
-  return true;
+    await setItem(XHS_STORAGE_KEYS.LAST_ID, projId);
+    return true;
+  });
 }
 
 export async function loadLargeProject(id, options) {
@@ -527,20 +581,26 @@ export async function loadLargeProject(id, options) {
 }
 
 export async function deleteLargeProject(id) {
-  var projId = String(id || '');
-  if (!projId) return false;
-  var key = XHS_STORAGE_KEYS.PROJ_PREFIX + projId;
-  var existing = await getItem(key);
-  var targetFile = (existing && typeof existing === 'object' && existing.__xhsFile) || filePointers[projId];
-  if (targetFile) {
-    await unlinkProjectFile(targetFile);
-  }
-  delete filePointers[projId];
-  await removeItem(key);
-  var indexList = normalizeIndexArray(await getItem(XHS_STORAGE_KEYS.INDEX));
-  var next = indexList.filter(function (item) { return item && item.id !== projId; });
-  await setItem(XHS_STORAGE_KEYS.INDEX, next);
-  return true;
+  return enqueueStorageOp(async function () {
+    var projId = String(id || '');
+    if (!projId) return false;
+    var key = XHS_STORAGE_KEYS.PROJ_PREFIX + projId;
+    var existing = await getItem(key);
+    var targetFile = (existing && typeof existing === 'object' && existing.__xhsFile) || filePointers[projId];
+    var allOk = true;
+    if (targetFile) {
+      var unlinkOk = await unlinkProjectFile(targetFile);
+      if (!unlinkOk && storageMode === 'xhs') allOk = false;
+    }
+    delete filePointers[projId];
+    var remOk = await removeItem(key);
+    if (!remOk && storageMode === 'xhs') allOk = false;
+    var indexList = normalizeIndexArray(await getItem(XHS_STORAGE_KEYS.INDEX));
+    var next = indexList.filter(function (item) { return item && item.id !== projId; });
+    var idxOk = await setItem(XHS_STORAGE_KEYS.INDEX, next);
+    if (!idxOk && storageMode === 'xhs') allOk = false;
+    return allOk;
+  });
 }
 
 export async function allProjects() {
@@ -566,11 +626,12 @@ export async function allProjects() {
 export async function cloudSaveProjectMeta(meta) {
   var opts = meta || {};
   var collection = String(opts.collection || 'soulcode_projects');
+  var rawShareCode = String(opts.shareCode || '');
   var record = {
     id: String(opts.cloudId || opts.id || 'default'),
     projectId: String(opts.id || 'default'),
     name: String(opts.name || 'SoulCode World').slice(0, 60),
-    shareCode: String(opts.shareCode || '').slice(0, 1800),
+    shareCode: rawShareCode.length <= 1800 ? rawShareCode : '',
     updated: opts.updated || Date.now(),
   };
   var items = Array.isArray(opts.items) ? opts.items : [record];

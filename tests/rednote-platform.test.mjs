@@ -17,6 +17,7 @@ import {
 } from '../src/contracts.js';
 
 import '../src/xhs-polyfills.js';
+import { makeProject } from '../src/model.js';
 import * as consoleStub from '../src/xhs-console-stub.js';
 import * as rfStub from '../src/xhs-rf-stub.js';
 import * as exportStub from '../src/xhs-export-stub.js';
@@ -192,24 +193,35 @@ test('xhsSdk & xhsStorage register into contracts.js getPlatform() and handle v9
           delete kv[key];
           return { errMsg: 'removeStorage:ok' };
         },
-        async writeFile({ filePath, data, encoding, offset, append, eof }) {
+        async writeFile({ filePath, data, encoding, position, offset, append, eof }) {
           if (failChunkWriteAt >= 0 && writeChunksLog.length === failChunkWriteAt) {
             throw { errMsg: 'writeFile:fail disk full', errCode: 2002 };
           }
-          writeChunksLog.push({ filePath, len: data.length, encoding, offset, append, eof });
-          if (append || (typeof offset === 'number' && offset > 0)) {
+          const pos = position !== undefined ? position : offset;
+          writeChunksLog.push({ filePath, len: data.length, encoding, position: pos, offset: pos, append, eof });
+          if (append || (typeof pos === 'number' && pos > 0)) {
             files[filePath] = (files[filePath] || '') + data;
           } else {
             files[filePath] = data;
           }
           return { errMsg: 'writeFile:ok', eof: Boolean(eof) };
         },
-        async readFile({ filePath, encoding, offset = 0, length = 262144 }) {
+        async appendFile({ filePath, data, encoding, position, offset, eof }) {
+          if (failChunkWriteAt >= 0 && writeChunksLog.length === failChunkWriteAt) {
+            throw { errMsg: 'appendFile:fail disk full', errCode: 2002 };
+          }
+          const pos = position !== undefined ? position : offset;
+          writeChunksLog.push({ filePath, len: data.length, encoding, position: pos, offset: pos, append: true, eof });
+          files[filePath] = (files[filePath] || '') + data;
+          return { errMsg: 'appendFile:ok', eof: Boolean(eof) };
+        },
+        async readFile({ filePath, encoding, position, offset = 0, length = 262144 }) {
           const full = files[filePath] || '';
-          const slice = full.slice(offset, offset + length);
-          const isEof = offset + slice.length >= full.length;
-          readChunksLog.push({ filePath, encoding, offset, length, gotLen: slice.length, eof: isEof });
-          return { data: slice, eof: isEof, errMsg: 'readFile:ok' };
+          const pos = position !== undefined ? Number(position) : Number(offset);
+          const slice = full.slice(pos, pos + length);
+          const isEof = pos + slice.length >= full.length;
+          readChunksLog.push({ filePath, encoding, position: pos, length, gotLen: slice.length, eof: isEof });
+          return { data: slice, bytesRead: slice.length, eof: isEof, errMsg: 'readFile:ok' };
         },
         async unlink({ filePath }) {
           delete files[filePath];
@@ -325,7 +337,7 @@ test('xhsSdk & xhsStorage register into contracts.js getPlatform() and handle v9
     assert.equal(writeChunksLog[writeChunksLog.length - 1].eof, true);
 
     const pointerRaw = JSON.parse(kv[XHS_STORAGE_KEYS.PROJ_PREFIX + 'huge01']);
-    assert.ok(pointerRaw.__xhsFile && pointerRaw.__xhsFile.includes('/sc_proj_huge01.json'));
+    assert.ok(pointerRaw.__xhsFile && pointerRaw.__xhsFile.includes('/sc_proj_huge01'));
 
     const loadedHuge = await xhsStorage.loadLargeProject('huge01');
     assert.equal(loadedHuge.name, 'Large Voxel Kingdom');
@@ -730,4 +742,149 @@ test('RedNote build artifacts pass all 4 stages of audit-rednote.py with 0 block
     { cwd: repoRoot, encoding: 'utf8' }
   );
   assert.ok(outSingle.includes('OVERALL VERDICT: PASS (0 blockers/errors)'));
+});
+
+test('Phase 1: Share Card translates Chinese genre pill & awaits async onImportProject before closing', async () => {
+  const realDoc = globalThis.document;
+  const drawnText = [];
+  const children = [];
+  const nodes = {};
+
+  function makeEl(tag, id = '') {
+    const el = {
+      tagName: tag.toUpperCase(),
+      id,
+      className: '',
+      value: '',
+      src: '',
+      open: false,
+      hidden: false,
+      style: {},
+      attributes: {},
+      children: [],
+      listeners: {},
+      parentNode: null,
+      appendChild(ch) {
+        ch.parentNode = el;
+        el.children.push(ch);
+        if (el === fakeBody) children.push(ch);
+        if (ch.id) nodes[ch.id] = ch;
+        return ch;
+      },
+      removeChild(ch) {
+        ch.parentNode = null;
+        const i = el.children.indexOf(ch);
+        if (i >= 0) el.children.splice(i, 1);
+      },
+      addEventListener(ev, fn) {
+        el.listeners[ev] = fn;
+      },
+      setAttribute(k, v) {
+        el.attributes[k] = String(v);
+        if (k === 'open') el.open = true;
+      },
+      removeAttribute(k) {
+        delete el.attributes[k];
+        if (k === 'open') el.open = false;
+      },
+      showModal() {
+        el.open = true;
+      },
+      close() {
+        el.open = false;
+        if (el.listeners.close) el.listeners.close();
+      },
+      querySelector(sel) {
+        if (sel.startsWith('#')) return nodes[sel.slice(1)] || null;
+        return null;
+      },
+      set innerHTML(html) {
+        for (const m of html.matchAll(/id="([^"]+)"/g)) {
+          if (!nodes[m[1]]) nodes[m[1]] = makeEl('div', m[1]);
+        }
+      },
+    };
+    return el;
+  }
+
+  const fakeHead = makeEl('head');
+  const fakeBody = makeEl('body');
+  const fakeCtx2d = {
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    font: '',
+    textAlign: 'left',
+    createRadialGradient: () => ({ addColorStop() {} }),
+    createLinearGradient: () => ({ addColorStop() {} }),
+    fillRect() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    arcTo() {},
+    quadraticCurveTo() {},
+    closePath() {},
+    fill() {},
+    stroke() {},
+    save() {},
+    restore() {},
+    clip() {},
+    drawImage() {},
+    measureText: (s) => ({ width: String(s || '').length * 14 }),
+    fillText(txt) { drawnText.push(String(txt)); },
+  };
+
+  globalThis.document = {
+    documentElement: { lang: 'zh-CN' },
+    head: fakeHead,
+    body: fakeBody,
+    getElementById: (id) => nodes[id] || null,
+    createElement(tag) {
+      if (tag === 'canvas') {
+        return { width: 0, height: 0, getContext: () => fakeCtx2d, toDataURL: () => 'data:image/jpeg;base64,AA==' };
+      }
+      return makeEl(tag);
+    },
+  };
+
+  try {
+    const toasts = [];
+    const proj = makeProject('quest', 'zh-CN');
+    proj.id = 'p1';
+    proj.name = 'Cozy Town';
+    proj.genre = 'village';
+    proj.mode = '3d';
+    proj.rules.targetScore = 5;
+    const code = encodeShareCodeFallback(proj, { stripAssets: true });
+    let importResult = false;
+    const dlg = openShareCardModal({
+      project: proj,
+      lang: 'zh-CN',
+      toast: (m) => toasts.push(m),
+      onImportProject: async () => importResult,
+    });
+    assert.ok(drawnText.includes('3D · 小镇'), `Expected translated genre '3D · 小镇', got: ${drawnText.join(', ')}`);
+    assert.equal(dlg.open, true);
+
+    nodes['xhs-import-code-input'].value = code;
+    await nodes['xhs-import-code-btn'].onclick();
+    assert.equal(dlg.open, true, 'Modal must stay open when async onImportProject returns false');
+    assert.equal(toasts.length, 0, 'Must not fire false share.importSuccess toast on failed async import');
+
+    importResult = true;
+    await nodes['xhs-import-code-btn'].onclick();
+    assert.equal(dlg.open, false, 'Modal closes cleanly once async onImportProject returns truthy');
+
+    drawnText.length = 0;
+    const dlgBlank = openShareCardModal({
+      project: Object.assign({}, proj, { genre: 'blank' }),
+      lang: 'zh-CN',
+      toast: () => {},
+      onImportProject: async () => false,
+    });
+    assert.ok(drawnText.includes('3D · 空白'), `Expected translated genre '3D · 空白', got: ${drawnText.join(', ')}`);
+    dlgBlank.close();
+  } finally {
+    globalThis.document = realDoc;
+  }
 });

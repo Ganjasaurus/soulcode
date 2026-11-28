@@ -529,10 +529,10 @@ async function main() {
             const p = String((opts && opts.filePath) || '');
             if (!Object.prototype.hasOwnProperty.call(vfs, p)) throw new Error('ENOENT');
             const full = vfs[p];
-            const off = Math.max(0, Number(opts && opts.offset) || 0);
+            const pos = Math.max(0, Number(opts && opts.position !== undefined ? opts.position : (opts && opts.offset)) || 0);
             const len = Math.max(1, Number(opts && opts.length) || full.length || 1);
-            const slice = full.slice(off, off + len);
-            return { data: slice, eof: off + slice.length >= full.length, errMsg: 'readFile:ok' };
+            const slice = full.slice(pos, pos + len);
+            return { data: slice, bytesRead: slice.length, eof: pos + slice.length >= full.length, errMsg: 'readFile:ok' };
           };
           mt.unlink = async (opts) => {
             delete vfs[String((opts && opts.filePath) || '')];
@@ -739,6 +739,8 @@ async function main() {
         const pane = document.querySelector('[data-forge-pane="flipnote"]');
         const wrapBtn = document.querySelector('[data-flip-proj="wrap"]');
         if (wrapBtn) wrapBtn.click();
+        const faceBtn = document.querySelector('[data-flip-proj="face"]');
+        if (faceBtn) faceBtn.click();
         return Boolean(pane && !pane.hidden);
       });
       assert.equal(flipVisible, true);
@@ -854,7 +856,7 @@ async function main() {
       await page.screenshot({ path: shot4, type: 'png' });
 
       // Stop Play mode, open Export -> 3:4 RedNote Share Poster Card, and save exact 1080x1440 PNG
-      await page.click('#stop-button');
+      await page.click('#play-button');
       await page.waitForTimeout(200);
       await page.click('#export-button');
       await page.waitForSelector('#export-share-card', { timeout: 5000 });

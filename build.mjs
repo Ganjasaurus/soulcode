@@ -567,6 +567,7 @@ async function buildBundleString({ entryPoint, allowWorker = true, isRedNote = f
     define: {
       globalThis: 'self',
       __XHS_ALLOW_WORKER__: allowWorker ? 'true' : 'false',
+      __XHS_BUILD__: isRedNote ? 'true' : 'false',
     },
     plugins: [createSoulCodeBuildPlugin({ isRedNote })],
   });

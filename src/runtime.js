@@ -27,7 +27,8 @@ export const playerStyles = [
   '.hud-boss[hidden]{display:none}',
   '.hud-boss-bar{height:8px;margin-top:5px;border-radius:6px;background:rgba(255,255,255,0.14);overflow:hidden}',
   '.hud-boss-fill{height:100%;background:#ff5c7c;transition:width 0.14s ease}',
-  '.game-hint{position:absolute;bottom:calc(var(--safe-b,0px) + 16px);left:50%;transform:translateX(-50%);padding:9px 16px;color:#d5eaf0;font:12px system-ui,sans-serif;background:rgba(18,32,43,0.85);border:1px solid rgba(255,255,255,0.1);border-radius:10px;white-space:nowrap;z-index:8;max-width:92%;overflow:hidden;text-overflow:ellipsis}',
+  '.game-hint{position:absolute;bottom:calc(var(--safe-b,0px) + 16px);left:50%;transform:translateX(-50%);padding:9px 16px;color:#d5eaf0;font:12px system-ui,sans-serif;background:rgba(18,32,43,0.85);border:1px solid rgba(255,255,255,0.1);border-radius:10px;white-space:nowrap;z-index:8;max-width:92%;overflow:hidden;text-overflow:ellipsis;pointer-events:none;transition:opacity 0.35s ease}',
+  '.game-hint.hint-hidden{opacity:0}',
   '.game-overlay{position:absolute;top:0;right:0;bottom:0;left:0;display:flex;align-items:center;justify-content:center;z-index:12;background:rgba(11,19,44,0.52);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}',
   '.game-overlay[hidden]{display:none}',
   '.game-card{width:90%;max-width:440px;padding:28px;background:rgba(21,34,46,0.95);border:1px solid rgba(109,224,239,0.35);border-radius:22px;box-shadow:0 24px 80px rgba(0,0,0,0.55);text-align:center;color:#f0fbff;font:14px system-ui,sans-serif}',
@@ -45,6 +46,8 @@ export const playerStyles = [
   '.touch-controls .touch-interact{height:46px;width:46px;margin-right:8px}',
   '.touch-controls .touch-dash{height:46px;width:46px;margin-right:8px}',
   '.touch-controls .touch-dash[hidden]{display:none}',
+  '.touch-controls .touch-attack,.touch-controls .touch-parry{height:46px;width:46px;margin-right:8px}',
+  '.touch-controls .touch-attack[hidden],.touch-controls .touch-parry[hidden]{display:none}',
   '.touch-controls .up{grid-column:2}',
   '.touch-controls .left{grid-row:2}',
   '.touch-controls .down{grid-row:2}',
@@ -56,7 +59,8 @@ export const playerStyles = [
   '.game-floats{position:absolute;top:0;right:0;bottom:0;left:0;pointer-events:none;z-index:10;overflow:hidden}',
   '.game-float-num{position:absolute;font:800 15px system-ui,sans-serif;text-shadow:0 2px 6px rgba(0,0,0,0.75);white-space:nowrap;transform:translate(-50%,-50%)}',
   '@media (pointer:fine) and (min-width:900px){.touch-controls{display:none}}',
-  '@media (max-width:600px){.game-hint{bottom:calc(var(--safe-b,0px) + 8px);font-size:10px}.hud-pill{padding:7px 10px;font-size:12px}}',
+  '@media (max-width:899px), (pointer:coarse){.game-hint{bottom:calc(var(--safe-b,0px) + 136px);font-size:11px;padding:7px 12px}}',
+  '@media (max-width:600px){.hud-pill{padding:7px 10px;font-size:12px}}',
 ].join('');
 
 // ---------------------------------------------------------------------------
@@ -179,6 +183,13 @@ export function readGamepads() {
   } catch (e) {
     return [];
   }
+}
+
+export function selectPrimaryGamepad(pads) {
+  const list = Array.isArray(pads) ? pads : [];
+  return list.find((p) => p && p.connected !== false && p.mapping === 'standard') ||
+    list.find((p) => p && p.connected !== false) ||
+    null;
 }
 
 const PAD_BUTTON_MAP = [
@@ -381,6 +392,7 @@ export class GameSession {
     this._padSuppress = createPadSuppressState();
     this._padRaw = createPadSuppressState();
     this._padLastRx = 0;
+    this._activePadKey = '';
     this._suppressPadActionUntilRelease = false;
     this._seedHeldGamepadButtons(suppressPadButtons);
     this._cardButtons = [];
@@ -401,6 +413,8 @@ export class GameSession {
     this.destroyed = false;
 
     const showDash = this._projectHasBehavior('dash');
+    const showAttack = this._projectHasBehavior('melee');
+    const showParry = this._projectHasBehavior('parry');
     this.ui = document.createElement('div');
     this.ui.className = 'player-ui';
     this.ui.innerHTML = [
@@ -422,6 +436,8 @@ export class GameSession {
       '<button type="button" class="right" data-key="right" aria-label="' + esc(this.t('hud.moveRight')) + '">→</button>',
       '</div>',
       '<div class="actions">',
+      '<button type="button" class="touch-parry" data-key="parry"' + (showParry ? '' : ' hidden') + ' aria-label="' + esc(this.t('hud.parry')) + '">🛡</button>',
+      '<button type="button" class="touch-attack" data-key="attack"' + (showAttack ? '' : ' hidden') + ' aria-label="' + esc(this.t('hud.attack')) + '">⚔</button>',
       '<button type="button" class="touch-dash" data-key="dash"' + (showDash ? '' : ' hidden') + ' aria-label="' + esc(this.t('hud.dash')) + '">»</button>',
       '<button type="button" class="touch-interact" data-key="interact" aria-label="' + esc(this.t('hud.talk')) + '">E</button>',
       '<button type="button" class="touch-action" data-key="action" aria-label="' + esc(this.t('hud.action')) + '">✦</button>',
@@ -490,6 +506,7 @@ export class GameSession {
         e.preventDefault();
         this.channels.keyboard[key] = true;
         this.lastInputSource = 'keyboard';
+        this._dismissHint();
       }
     };
 
@@ -516,6 +533,7 @@ export class GameSession {
       b.onpointerdown = (e) => {
         e.preventDefault();
         this._unlockAudio();
+        this._dismissHint();
         try { b.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
         this.channels.touch[b.dataset.key] = true;
         this.lastInputSource = 'touch';
@@ -594,7 +612,19 @@ export class GameSession {
     return false;
   }
 
+  _dismissHint() {
+    if (this._hintDismissed) return;
+    this._hintDismissed = true;
+    const hintEl = this.ui && this.ui.querySelector('.game-hint');
+    if (hintEl) hintEl.classList.add('hint-hidden');
+  }
+
   _hintText() {
+    const isTouchOrNarrow =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(max-width:899px), (pointer:coarse)').matches;
+    if (isTouchOrNarrow) return this.t('play.hint.touch');
     const preset = this.project.camera && this.project.camera.preset;
     if (preset === 'side') return this.t('play.hint.side');
     if (preset === 'first' || preset === 'third') return this.t('play.hint.fps');
@@ -640,7 +670,8 @@ export class GameSession {
       this._padPrev = { a: false, b: false, menu: false, up: false, down: false, left: false, right: false };
     }
     const pads = readGamepads();
-    const gp = pads.find((p) => p && p.connected !== false) || null;
+    const gp = selectPrimaryGamepad(pads);
+    this._activePadKey = gp ? ((gp.index !== undefined ? gp.index : 0) + '|' + (gp.id || '')) : '';
     if (gp) {
       const held = captureHeldPadButtons(gp);
       for (let i = 0; i < PAD_BUTTON_MAP.length; i++) {
@@ -828,10 +859,17 @@ export class GameSession {
     } else if (e.type === 'message' && e.text) {
       this.note(e.text);
     } else if (e.type === 'locked') {
-      const rem = typeof this.sim.goalRemaining === 'function'
-        ? this.sim.goalRemaining()
-        : Math.max(0, (this.project.rules.targetScore || 0) - this.sim.score);
-      this.note(this.t('play.locked', { n: rem }));
+      if (e.color) {
+        const keyColorKey = 'key.' + e.color;
+        const colorName = this.t(keyColorKey);
+        const colorLabel = colorName === keyColorKey ? e.color : colorName;
+        this.note(this.t('play.lockedKey', { color: colorLabel }));
+      } else {
+        const rem = typeof this.sim.goalRemaining === 'function'
+          ? this.sim.goalRemaining()
+          : Math.max(0, (this.project.rules.targetScore || 0) - this.sim.score);
+        this.note(this.t('play.locked', { n: rem }));
+      }
     } else if (e.type === 'talk') {
       this._triggerCreatureAnim(e.object, 'talk', 1.6);
       this.showStory(e.story);
@@ -1182,13 +1220,24 @@ export class GameSession {
 
     if (!this._padSuppress) this._padSuppress = createPadSuppressState();
     const pads = readGamepads();
-    const gp = pads.find((p) => p && p.connected !== false) || null;
+    const gp = selectPrimaryGamepad(pads);
+    const prevPadKey = this._activePadKey || '';
+    const nextPadKey = gp ? ((gp.index !== undefined ? gp.index : 0) + '|' + (gp.id || '')) : '';
+    if (nextPadKey !== prevPadKey) {
+      this._activePadKey = nextPadKey;
+      this._padPrev = { a: false, b: false, menu: false, up: false, down: false, left: false, right: false };
+      this._padSuppress = createPadSuppressState();
+      if (prevPadKey && gp && typeof this._seedHeldGamepadButtons === 'function') {
+        this._seedHeldGamepadButtons();
+      }
+    }
     const padEdges = pollGamepadState(gp, this.channels.gamepad, this._padPrev, 0.25, this._padSuppress);
     this._padRaw = padEdges.raw || createPadSuppressState();
     this._padLastRx = padEdges.rx || 0;
     if (padEdges.active) {
       this._unlockAudio();
       this.lastInputSource = 'gamepad';
+      this._dismissHint();
     }
 
     // P1 Fix: Gamepad Menu toggles Pause Card; D-pad/stick + A/B navigate cards cleanly.

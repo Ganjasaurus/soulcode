@@ -12,6 +12,8 @@ const LEGACY_LAST = 'soulcode-last';
 const memory = new Map();
 let mode = '';          // '' = not resolved yet
 let dbPromise = null;
+let hydratePending = null;
+let hydrateTimedOut = false;
 
 function deadline(promise, ms, label) {
   return new Promise((resolve, reject) => {
@@ -34,6 +36,10 @@ function platformStore() {
   } catch (e) { return null; }
 }
 
+function isXhsCompiledBuild() {
+  return typeof __XHS_BUILD__ !== 'undefined' && Boolean(__XHS_BUILD__);
+}
+
 function isLockedXhsContainer() {
   const p = platformStore();
   if (p) {
@@ -45,6 +51,7 @@ function isLockedXhsContainer() {
     }
     return true;
   }
+  if (isXhsCompiledBuild()) return true;
   try {
     const sdk = getPlatform().sdk;
     if (sdk && typeof sdk.isXhsEnv === 'function' && sdk.isXhsEnv()) {
@@ -113,7 +120,19 @@ async function resolveMode() {
   const p = platformStore();
   if (p) {
     if (typeof p.hydrate === 'function') {
-      try { await deadline(Promise.resolve(p.hydrate()), OP_MS, 'xhs hydrate'); } catch (e) {}
+      try {
+        if (!hydratePending) {
+          hydrateTimedOut = false;
+          const pending = Promise.resolve(p.hydrate()).then(
+            (v) => { hydratePending = null; hydrateTimedOut = false; return v; },
+            (e) => { hydratePending = null; hydrateTimedOut = false; throw e; }
+          );
+          hydratePending = pending;
+        }
+        await deadline(hydratePending, OP_MS, 'xhs hydrate');
+      } catch (e) {
+        if (hydratePending) hydrateTimedOut = true;
+      }
     }
     if (typeof p.mode === 'function' && p.mode() === 'local') {
       mode = 'local';
@@ -134,10 +153,26 @@ async function resolveMode() {
 export async function hydrate() {
   const p = platformStore();
   if (p && typeof p.hydrate === 'function') {
-    await deadline(Promise.resolve(p.hydrate()), OP_MS, 'xhs hydrate');
+    if (!hydratePending) {
+      hydrateTimedOut = false;
+      const pending = Promise.resolve(p.hydrate()).then(
+        (v) => { hydratePending = null; hydrateTimedOut = false; return v; },
+        (e) => { hydratePending = null; hydrateTimedOut = false; throw e; }
+      );
+      hydratePending = pending;
+    }
+    try {
+      await deadline(hydratePending, OP_MS, 'xhs hydrate');
+    } catch (e) {
+      if (hydratePending) hydrateTimedOut = true;
+      throw e;
+    }
   }
   return await resolveMode();
 }
+
+export function isHydrating() { return Boolean(hydrateTimedOut && hydratePending); }
+export function whenHydrated() { return hydratePending ? hydratePending.catch(() => {}) : Promise.resolve(); }
 
 export function backend() { return mode || 'memory'; }
 export function persistent() { return backend() !== 'memory'; }
@@ -228,9 +263,14 @@ export async function saveProject(project) {
 export async function allProjects() {
   const m = await resolveMode();
   let list = [];
+  const byId = new Map();
+  const putNewer = (p) => {
+    if (!p || !p.id) return;
+    const prev = byId.get(p.id);
+    if (!prev || (Number(p.updated) || 0) >= (Number(prev.updated) || 0)) byId.set(p.id, p);
+  };
   try {
-    if (m === 'idb') list = await idbRequest('getAll');
-    else if (m === 'xhs') {
+    if (m === 'xhs') {
       const p = platformStore();
       if (p && typeof p.allProjects === 'function') {
         const res = await deadline(Promise.resolve(p.allProjects()), OP_MS, 'xhs allProjects');
@@ -244,20 +284,28 @@ export async function allProjects() {
           if (full) list.push(full);
         }
       }
-    } else if (m === 'local') {
-      for (const s of lsIndex()) { const raw = lsRead(LS_PREFIX + s.id); if (raw) { try { list.push(JSON.parse(raw)); } catch (e) { /* skip */ } } }
+      list.forEach(putNewer);
+    } else if (m === 'idb' || m === 'local') {
+      try {
+        const idbAll = await idbRequest('getAll');
+        if (Array.isArray(idbAll)) idbAll.forEach(putNewer);
+      } catch (e) {}
+      if (!isLockedXhsContainer()) {
+        for (const s of lsIndex()) {
+          const raw = lsRead(LS_PREFIX + s.id);
+          if (raw) { try { putNewer(JSON.parse(raw)); } catch (e) {} }
+        }
+      }
     }
-  } catch (e) { list = []; }
-  const seen = new Set(list.map(p => p.id));
-  memory.forEach((p, id) => { if (!seen.has(id)) list.push(p); });
-  return list.sort((a, b) => (b.updated || 0) - (a.updated || 0));
+  } catch (e) {}
+  memory.forEach((p, id) => { if (!byId.has(id) || (Number(p.updated) || 0) >= (Number(byId.get(id).updated) || 0)) byId.set(id, p); });
+  return Array.from(byId.values()).sort((a, b) => (b.updated || 0) - (a.updated || 0));
 }
 
 export async function loadProject(id) {
   const m = await resolveMode();
   try {
-    if (m === 'idb') { const p = await idbRequest('get', id); if (p) return p; }
-    else if (m === 'xhs') {
+    if (m === 'xhs') {
       const s = platformStore();
       if (s && typeof s.loadLargeProject === 'function') {
         const p = await deadline(Promise.resolve(s.loadLargeProject(id)), OP_MS, 'xhs load');
@@ -266,9 +314,22 @@ export async function loadProject(id) {
         const raw = await deadline(Promise.resolve(s.getItem(XHS_STORAGE_KEYS.PROJ_PREFIX + id)), OP_MS, 'xhs load');
         if (raw) return typeof raw === 'string' ? JSON.parse(raw) : raw;
       }
-    } else if (m === 'local') {
-      const raw = lsRead(LS_PREFIX + id); if (raw) return JSON.parse(raw);
+      return memory.get(id) || null;
     }
+    let best = null;
+    if (m === 'idb' || !isLockedXhsContainer()) {
+      try { const p = await idbRequest('get', id); if (p) best = p; } catch (e) {}
+    }
+    if (!isLockedXhsContainer()) {
+      const raw = lsRead(LS_PREFIX + id);
+      if (raw) {
+        try {
+          const lp = JSON.parse(raw);
+          if (lp && (!best || (Number(lp.updated) || 0) > (Number(best.updated) || 0))) best = lp;
+        } catch (e) {}
+      }
+    }
+    if (best) return best;
   } catch (e) { /* fall through to memory */ }
   return memory.get(id) || null;
 }

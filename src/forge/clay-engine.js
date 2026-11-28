@@ -763,12 +763,12 @@ export function buildClayMeshData(field, projection) {
   const proj = FLIP_PROJECTIONS.indexOf(projection) >= 0 ? projection : 'face';
   let raw = meshVolume(field);
 
-  // Enforce FORGE_LIMITS.maxClayVertices and maxClayTriangles via progressive coarser SDF resampling
-  // so every remeshed output stays watertight and manifold.
+  // Enforce FORGE_LIMITS.maxClayVertices (headroom when 'wrap' splits rear seam vertices) and maxClayTriangles
+  const vertLimit = proj === 'wrap' ? Math.floor(FORGE_LIMITS.maxClayVertices * 0.9) : FORGE_LIMITS.maxClayVertices;
   let curN = field && field.size ? field.size[0] : FORGE_LIMITS.defaultClayGrid;
   let guard = 0;
   while (
-    (raw.positions.length / 3 > FORGE_LIMITS.maxClayVertices || raw.indices.length / 3 > FORGE_LIMITS.maxClayTriangles) &&
+    (raw.positions.length / 3 > vertLimit || raw.indices.length / 3 > FORGE_LIMITS.maxClayTriangles) &&
     curN > 12 &&
     guard < 8
   ) {
@@ -880,7 +880,7 @@ export function buildClayMeshData(field, projection) {
     const nz = normals[i * 3 + 2];
 
     if (proj === 'wrap') {
-      const theta = Math.atan2(px, pz);
+      const theta = Math.atan2(px - bounds.center[0], pz - bounds.center[2]);
       uvs[i * 2] = 0.5 + theta / (Math.PI * 2);
       uvs[i * 2 + 1] = clamp((py - minY) / sy, 0, 1);
       uvMask[i] = 1;
@@ -919,6 +919,82 @@ export function buildClayMeshData(field, projection) {
         uvs[i * 2 + 1] = -2;
         uvMask[i] = 0;
       }
+    }
+  }
+
+  if (proj === 'wrap') {
+    const seamMap = new Map();
+    const extraPos = [];
+    const extraNorm = [];
+    const extraCol = [];
+    const extraUv = [];
+    const extraMask = [];
+    let extraVc = 0;
+    const outIndices = new Uint32Array(indices);
+    for (let t = 0; t < outIndices.length; t += 3) {
+      const a = outIndices[t];
+      const b = outIndices[t + 1];
+      const c = outIndices[t + 2];
+      const ua = uvs[a * 2];
+      const ub = uvs[b * 2];
+      const uc = uvs[c * 2];
+      const sorted = [ua, ub, uc].sort(function (x, y) { return x - y; });
+      const gap01 = sorted[1] - sorted[0];
+      const gap12 = sorted[2] - sorted[1];
+      const gap20 = (sorted[0] + 1.0) - sorted[2];
+      // Optimal S^1 unwrap skips the largest cyclic gap; if gap20 isn't largest, shift vertices below the largest gap by +1.0
+      let cutoff = -1;
+      if (gap01 >= gap12 && gap01 > gap20) cutoff = (sorted[0] + sorted[1]) * 0.5;
+      else if (gap12 > gap01 && gap12 > gap20) cutoff = (sorted[1] + sorted[2]) * 0.5;
+      if (cutoff >= 0 && (sorted[2] - sorted[0]) > 0.5) {
+        for (let corner = 0; corner < 3; corner++) {
+          const vi = outIndices[t + corner];
+          if (uvs[vi * 2] < cutoff) {
+            let mapped = seamMap.get(vi);
+            if (mapped === undefined) {
+              if (vc + extraVc >= FORGE_LIMITS.maxClayVertices) continue;
+              mapped = vc + extraVc;
+              extraVc++;
+              seamMap.set(vi, mapped);
+              extraPos.push(positions[vi * 3], positions[vi * 3 + 1], positions[vi * 3 + 2]);
+              extraNorm.push(normals[vi * 3], normals[vi * 3 + 1], normals[vi * 3 + 2]);
+              extraCol.push(colors[vi * 3], colors[vi * 3 + 1], colors[vi * 3 + 2]);
+              extraUv.push(uvs[vi * 2] + 1.0, uvs[vi * 2 + 1]);
+              extraMask.push(uvMask[vi]);
+            }
+            outIndices[t + corner] = mapped;
+          }
+        }
+      }
+    }
+    if (extraVc > 0) {
+      const totalVc = vc + extraVc;
+      const nextPos = new Float32Array(totalVc * 3);
+      nextPos.set(positions); nextPos.set(extraPos, positions.length);
+      const nextNorm = new Float32Array(totalVc * 3);
+      nextNorm.set(normals); nextNorm.set(extraNorm, normals.length);
+      const nextCol = new Float32Array(totalVc * 3);
+      nextCol.set(colors); nextCol.set(extraCol, colors.length);
+      const nextUv = new Float32Array(totalVc * 2);
+      nextUv.set(uvs); nextUv.set(extraUv, uvs.length);
+      const nextMask = new Float32Array(totalVc);
+      nextMask.set(uvMask); nextMask.set(extraMask, uvMask.length);
+      positions = nextPos;
+      normals = nextNorm;
+      colors = nextCol;
+      indices = outIndices;
+      return {
+        positions: positions,
+        normals: normals,
+        colors: colors,
+        uvs: nextUv,
+        uvMask: nextMask,
+        indices: indices,
+        bounds: bounds,
+        vertexCount: totalVc,
+        triangleCount: Math.floor(indices.length / 3),
+        projection: proj,
+      };
     }
   }
 

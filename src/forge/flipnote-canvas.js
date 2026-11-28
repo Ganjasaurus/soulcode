@@ -1190,9 +1190,11 @@ export function mountFlipnoteCanvas(container, opts) {
   let playFrame = 0;
   let stroke = null;
   let destroyed = false;
+  let hydrating = Boolean(initStrip && initStrip.src && doc.hydratedFromStrip === false && container && typeof Image !== 'undefined' && typeof document !== 'undefined');
+  let hydrationFailed = false;
 
   const bakeCurrent = function () {
-    if (!dirty && initStrip && initStrip.src) {
+    if ((!dirty || hydrationFailed || (initStrip && initStrip.src && doc.hydratedFromStrip === false)) && initStrip && initStrip.src) {
       const preserved = Object.assign({}, initStrip, { projection: doc.projection });
       if (fpsEdited) preserved.fps = doc.fps;
       if (exprEdited) {
@@ -1375,6 +1377,7 @@ export function mountFlipnoteCanvas(container, opts) {
 
     mainCanvas.onpointerdown = function (e) {
       e.preventDefault();
+      if (hydrating) return;
       if (typeof mainCanvas.setPointerCapture === 'function') {
         try { mainCanvas.setPointerCapture(e.pointerId); } catch (err) {}
       }
@@ -1489,14 +1492,17 @@ export function mountFlipnoteCanvas(container, opts) {
       emitChange(false);
     };
     q('#fn-undo').onclick = function () {
+      if (hydrating) return;
       if (flipUndo(doc)) { paintCanvases(); emitChange(); }
     };
     q('#fn-redo').onclick = function () {
+      if (hydrating) return;
       if (flipRedo(doc)) { paintCanvases(); emitChange(); }
     };
     const resetBtn = q('#fn-reset');
     if (resetBtn) {
       resetBtn.onclick = function () {
+        if (hydrating) return;
         flipPushHistory(doc);
         const fresh = makeDefaultFlipnote('mochi', doc.size);
         doc.frames = fresh.frames;
@@ -1507,7 +1513,7 @@ export function mountFlipnoteCanvas(container, opts) {
       };
     }
     q('#fn-add-frame').onclick = function () {
-      if (doc.frames.length >= FORGE_LIMITS.maxFlipFrames) return;
+      if (hydrating || doc.frames.length >= FORGE_LIMITS.maxFlipFrames) return;
       flipPushHistory(doc);
       doc.frames.splice(doc.activeFrame + 1, 0, makeEmptyFrame(doc.size));
       doc.activeFrame += 1;
@@ -1515,7 +1521,7 @@ export function mountFlipnoteCanvas(container, opts) {
       emitChange();
     };
     q('#fn-dup-frame').onclick = function () {
-      if (doc.frames.length >= FORGE_LIMITS.maxFlipFrames) return;
+      if (hydrating || doc.frames.length >= FORGE_LIMITS.maxFlipFrames) return;
       flipPushHistory(doc);
       doc.frames.splice(doc.activeFrame + 1, 0, cloneFrame(doc.frames[doc.activeFrame]));
       doc.activeFrame += 1;
@@ -1523,7 +1529,7 @@ export function mountFlipnoteCanvas(container, opts) {
       emitChange();
     };
     q('#fn-del-frame').onclick = function () {
-      if (doc.frames.length <= 1) return;
+      if (hydrating || doc.frames.length <= 1) return;
       flipPushHistory(doc);
       doc.frames.splice(doc.activeFrame, 1);
       doc.activeFrame = clampNum(doc.activeFrame, 0, doc.frames.length - 1);
@@ -1572,25 +1578,36 @@ export function mountFlipnoteCanvas(container, opts) {
   paintCanvases();
 
   // Browser Image -> 2D canvas pixel hydration fallback ONLY when hydrateFlipnoteDocFromStrip explicitly set hydratedFromStrip === false
-  if (initStrip && initStrip.src && doc.hydratedFromStrip === false && typeof Image !== 'undefined' && typeof document !== 'undefined') {
+  if (hydrating) {
+    if (mainCanvas) mainCanvas.dataset.hydrating = 'true';
     const img = new Image();
     img.onload = function () {
+      hydrating = false;
+      if (mainCanvas) mainCanvas.dataset.hydrating = 'false';
       if (destroyed || dirty) return;
       const w = Math.max(1, img.naturalWidth || img.width || doc.size * doc.frames.length);
       const h = Math.max(1, img.naturalHeight || img.height || doc.size);
-      if (h > FORGE_LIMITS.maxFlipSize || w > FORGE_LIMITS.maxFlipSize * FORGE_LIMITS.maxFlipFrames) return;
+      if (h > FORGE_LIMITS.maxFlipSize || w > FORGE_LIMITS.maxFlipSize * FORGE_LIMITS.maxFlipFrames) {
+        hydrationFailed = true;
+        return;
+      }
       const tmp = document.createElement('canvas');
       tmp.width = w;
       tmp.height = h;
       const tg = tmp.getContext('2d');
-      if (!tg) return;
+      if (!tg) { hydrationFailed = true; return; }
       tg.drawImage(img, 0, 0, w, h);
       try {
         const px = tg.getImageData(0, 0, w, h).data;
         sliceStripRgbaIntoDoc(doc, px, w, h);
         doc.hydratedFromStrip = true;
         paintCanvases();
-      } catch (e) { /* ignore */ }
+      } catch (e) { hydrationFailed = true; }
+    };
+    img.onerror = function () {
+      hydrating = false;
+      hydrationFailed = true;
+      if (mainCanvas) mainCanvas.dataset.hydrating = 'false';
     };
     img.src = initStrip.src;
   }

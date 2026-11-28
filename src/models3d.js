@@ -230,6 +230,79 @@ function decodeVoxelGrid(voxelObj) {
 }
 
 /**
+ * Lightweight isometric 2D thumbnail rasterizer for voxel assets (used when asset.thumb is absent).
+ * Chrome 61 / offline-safe Canvas2D helper; zero dependency on Voxel Studio UI.
+ */
+export function renderVoxel2dThumb(voxelObj, size = 96) {
+  if (typeof document === 'undefined' || !voxelObj) return null;
+  const { s, grid } = decodeVoxelGrid(voxelObj);
+  const pal = Array.isArray(voxelObj.pal || voxelObj.palette) ? (voxelObj.pal || voxelObj.palette) : ['#69dfef'];
+  const px = Math.max(24, Math.min(512, Number(size) || 96));
+  const c = document.createElement('canvas');
+  c.width = px;
+  c.height = px;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+
+  const cy = Math.cos(0.65), sy = Math.sin(0.65);
+  const cp = Math.cos(0.5), sp = Math.sin(0.5);
+  const half = s * 0.5;
+  const yPivot = s * 0.35;
+  const sc = px / (s * 1.48);
+  const cxPx = px * 0.5;
+  const cyPx = px * 0.56;
+  const isSolid = (x, y, z) => x >= 0 && x < s && y >= 0 && y < s && z >= 0 && z < s && grid[x + y * s + z * s * s] !== 0;
+  const quads = [];
+
+  for (let z = 0; z < s; z++) {
+    for (let y = 0; y < s; y++) {
+      for (let x = 0; x < s; x++) {
+        const colIdx = grid[x + y * s + z * s * s];
+        if (!colIdx) continue;
+        const rgb = parseHexColorRgb(pal[colIdx - 1] || pal[0] || '#69dfef');
+        for (let f = 0; f < 6; f++) {
+          const face = VOXEL_DIRS[f];
+          const [dx, dy, dz] = face.d;
+          if (isSolid(x + dx, y + dy, z + dz)) continue;
+          const nDotV = dx * sy * cp + dy * sp + dz * cy * cp;
+          if (nDotV <= 0.01) continue;
+          const pts = [];
+          let depthSum = 0;
+          for (let k = 0; k < 4; k++) {
+            const wx = x + face.v[k][0] - half;
+            const wy = y + face.v[k][1] - yPivot;
+            const wz = z + face.v[k][2] - half;
+            const rx = wx * cy - wz * sy;
+            const rz0 = wx * sy + wz * cy;
+            const ry = wy * cp - rz0 * sp;
+            depthSum += wy * sp + rz0 * cp;
+            pts.push([cxPx + rx * sc, cyPx - ry * sc]);
+          }
+          const sh = face.shade;
+          const r = Math.min(255, Math.round(rgb[0] * 255 * sh));
+          const g = Math.min(255, Math.round(rgb[1] * 255 * sh));
+          const b = Math.min(255, Math.round(rgb[2] * 255 * sh));
+          quads.push({ depth: depthSum * 0.25, pts: pts, fill: 'rgb(' + r + ',' + g + ',' + b + ')' });
+        }
+      }
+    }
+  }
+  quads.sort((a, b) => a.depth - b.depth);
+  for (let i = 0; i < quads.length; i++) {
+    const q = quads[i];
+    ctx.beginPath();
+    ctx.moveTo(q.pts[0][0], q.pts[0][1]);
+    ctx.lineTo(q.pts[1][0], q.pts[1][1]);
+    ctx.lineTo(q.pts[2][0], q.pts[2][1]);
+    ctx.lineTo(q.pts[3][0], q.pts[3][1]);
+    ctx.closePath();
+    ctx.fillStyle = q.fill;
+    ctx.fill();
+  }
+  return c;
+}
+
+/**
  * Pure-JS interior-face-culled voxel mesher.
  * Canonical schema: { v: 1, s: 10, pal: [<=16 hex], cells: '<b64 Uint8Array(s^3)>' }
  * Index order: x + y*s + z*s*s; 0 = empty, 1..16 = pal[c - 1].

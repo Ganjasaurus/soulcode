@@ -15,6 +15,7 @@ import {
   VAR_NAME_RE,
 } from '../contracts.js';
 import { DICT } from '../i18n/ui-logic.js';
+import { GROUP_RE } from '../logic.js';
 
 // ---------------------------------------------------------------------------
 // Static tables
@@ -163,6 +164,12 @@ export function sanitizeName(raw, maxLen) {
   return VAR_NAME_RE.test(s) ? s : '';
 }
 
+export function sanitizeGroup(raw, maxLen) {
+  let s = String(raw == null ? '' : raw).replace(/[\s"\u201c\u201d;\uff1b<>=!#@$\/\\]/g, '');
+  s = s.slice(0, maxLen || 24);
+  return GROUP_RE.test(s) ? s : '';
+}
+
 function round(n, step) {
   const dec = String(step).indexOf('.') >= 0 ? String(step).split('.')[1].length : 0;
   const m = Math.pow(10, Math.max(dec, 2));
@@ -190,7 +197,7 @@ export function coerceArg(spec, raw, env) {
     return round(n, spec.step || 1);
   }
   if (spec.kind === 'name') {
-    const s = sanitizeName(raw, spec.maxLen);
+    const s = spec.name === 'group' ? sanitizeGroup(raw, spec.maxLen) : sanitizeName(raw, spec.maxLen);
     if (s) return s;
     return spec.optional ? undefined : spec.def;
   }
@@ -900,7 +907,7 @@ export function mountLogicEditor(container, ctx) {
   }
 
   function setTier(id) {
-    if (LOGIC_TIERS.indexOf(id) < 0) return;
+    if (LOGIC_TIERS.indexOf(id) < 0 || id === S.tier) return;
     if (S.tier === 'script' && id !== 'script') flushScript();
     S.tier = id;
     if (id === 'cards' && !S.built.cards) {
@@ -911,7 +918,7 @@ export function mountLogicEditor(container, ctx) {
       S.built.script = true;
       renderScriptPane();
     }
-    if (id === 'script') printScript();
+    if (id === 'script' && !S.scriptDirty) printScript();
     LOGIC_TIERS.forEach(function (t) { panes[t].hidden = t !== id; });
     renderTabs();
   }

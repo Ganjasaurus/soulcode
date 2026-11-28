@@ -311,21 +311,21 @@ export class VfxSystem {
     }
   }
 
-  /** Syncs simulation-owned particles & bullets into short-lived display slots (for backwards compat). */
+  /** Syncs simulation-owned particles & bullets into short-lived display slots (bullets prioritized). */
   syncSimItems(particles, bullets) {
     if (this.mode !== '3d') return;
     const pList = Array.isArray(particles) ? particles : [];
     const bList = Array.isArray(bullets) ? bullets : [];
-    const total = Math.min(180, pList.length + bList.length);
-    for (let i = 0; i < total; i++) {
-      if (i < pList.length) {
-        const p = pList[i];
-        this.emit(p.x, p.y || 0.3, p.z, 0, 0, 0, p.size || 0.12, p.color || '#8ef2ff', 0.25, 0.06, 0, FACE_CAMERA, SHAPE_SOFT, 0, 1.2);
-      } else {
-        const b = bList[i - pList.length];
-        const col = b.from === 'enemy' ? '#ff7084' : (b.color || '#d8ff99');
-        this.emit(b.x, b.y || 0.5, b.z, 0, 0, 0, 0.18, col, 0.1, 0.06, 0, FACE_CAMERA, SHAPE_STAR, 0, 1.6);
-      }
+    const bCount = Math.min(180, bList.length);
+    for (let i = 0; i < bCount; i++) {
+      const b = bList[i];
+      const col = b.from === 'enemy' ? '#ff7084' : (b.color || '#d8ff99');
+      this.emit(b.x, b.y || 0.5, b.z, 0, 0, 0, 0.18, col, 0.1, 0.06, 0, FACE_CAMERA, SHAPE_STAR, 0, 1.6);
+    }
+    const pCount = Math.min(180 - bCount, pList.length);
+    for (let i = 0; i < pCount; i++) {
+      const p = pList[i];
+      this.emit(p.x, p.y || 0.3, p.z, 0, 0, 0, p.size || 0.12, p.color || '#8ef2ff', 0.25, 0.06, 0, FACE_CAMERA, SHAPE_SOFT, 0, 1.2);
     }
   }
 

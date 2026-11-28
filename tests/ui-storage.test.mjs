@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { XHS_STORAGE_KEYS, registerPlatform } from '../src/contracts.js';
-import { saveProject, allProjects, loadProject, deleteProject, backend, persistent, lastId } from '../src/storage.js';
+import { saveProject, allProjects, loadProject, deleteProject, backend, persistent, lastId, isHydrating, whenHydrated } from '../src/storage.js';
 import { xhsStorage } from '../src/xhs-storage.js';
 import { createWheel } from '../src/ui/wheel.js';
 
@@ -223,7 +223,25 @@ test('wheel: clamps 5-slot object ring and 3-slot empty ring inside viewport', (
     w.close();
     assert.equal(w.isOpen(), false);
     assert.equal(fakeRoot.hidden, true);
+
+    // Top capsule --cap-b clearance clamp
+    const prevDoc = global.document;
+    const prevGCS = global.getComputedStyle;
+    global.document = { documentElement: {} };
+    global.getComputedStyle = () => ({ getPropertyValue: (k) => (k === '--cap-b' ? '88px' : '') });
+    try {
+      w.open(5, 5, ['move', 'duplicate', 'logic', 'color', 'delete']);
+      assert.ok(fakeRoot.innerHTML.includes('top:210px'), 'Wheel cy clears 88px --cap-b top capsule');
+    } finally {
+      global.document = prevDoc;
+      global.getComputedStyle = prevGCS;
+    }
   } finally {
     global.window = prevWin;
   }
+});
+
+test('Pass 2: storage isHydrating and whenHydrated reflect settled platform hydration', async () => {
+  await whenHydrated();
+  assert.equal(isHydrating(), false);
 });

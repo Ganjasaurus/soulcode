@@ -9,7 +9,7 @@ button,input,select,textarea{font:inherit}
 button{color:inherit;cursor:pointer;transition:background .15s,border-color .15s,transform .15s}
 button:active{transform:translateY(1px)}
 button:disabled{opacity:.3;cursor:default}
-button,input,textarea,select{outline:none}
+button:focus,input:focus,textarea:focus,select:focus{outline:2px solid var(--cyan);outline-offset:2px}
 button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
 button[hidden],[hidden]{display:none!important}
 .visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}

@@ -15,6 +15,45 @@ export function dataUrlBytes(src){
  const pad=b64.endsWith('==')?2:b64.endsWith('=')?1:0;
  return Math.max(0,Math.floor(b64.length*3/4)-pad);
 }
+export function imageHeaderDims(src){
+ if(typeof src!=='string')return null;
+ const comma=src.indexOf(',');if(comma<0)return null;
+ const head=src.slice(0,comma).toLowerCase();
+ if(head.indexOf('base64')<0)return null;
+ const b64=src.slice(comma+1,comma+65).replace(/\s+/g,'');
+ const usable=b64.slice(0,Math.floor(b64.length/4)*4);
+ if(usable.length<12)return null;
+ let bin='';
+ try{
+  if(typeof atob==='function')bin=atob(usable);
+  else if(typeof Buffer!=='undefined')bin=Buffer.from(usable,'base64').toString('binary');
+ }catch(e){return null;}
+ if(bin.length<10)return null;
+ const c=(i)=>bin.charCodeAt(i)&0xff;
+ // PNG IHDR
+ if(bin.length>=24&&c(0)===0x89&&c(1)===0x50&&c(2)===0x4e&&c(3)===0x47&&bin.slice(12,16)==='IHDR'){
+  const w=((c(16)<<24)|(c(17)<<16)|(c(18)<<8)|c(19))>>>0;
+  const h=((c(20)<<24)|(c(21)<<16)|(c(22)<<8)|c(23))>>>0;
+  return {w,h};
+ }
+ // GIF87a / GIF89a
+ if(bin.slice(0,4)==='GIF8'&&(bin[4]==='7'||bin[4]==='9')&&bin[5]==='a'){
+  return {w:c(6)|(c(7)<<8),h:c(8)|(c(9)<<8)};
+ }
+ // WebP (RIFF....WEBP)
+ if(bin.length>=30&&bin.slice(0,4)==='RIFF'&&bin.slice(8,12)==='WEBP'){
+  const tag=bin.slice(12,16);
+  if(tag==='VP8X')return {w:1+(c(24)|(c(25)<<8)|(c(26)<<16)),h:1+(c(27)|(c(28)<<8)|(c(29)<<16))};
+  if(tag==='VP8L'&&c(20)===0x2f){
+   const val=(c(21)|(c(22)<<8)|(c(23)<<16)|(c(24)<<24))>>>0;
+   return {w:(val&0x3fff)+1,h:((val>>>14)&0x3fff)+1};
+  }
+  if(tag==='VP8 '&&c(23)===0x9d&&c(24)===0x01&&c(25)===0x2a){
+   return {w:(c(26)|(c(27)<<8))&0x3fff,h:(c(28)|(c(29)<<8))&0x3fff};
+  }
+ }
+ return null;
+}
 // Behavior catalogue: v1 fields (name, icon, hint, speed/power defaults) + v2 bilingual title/desc, category and params table.
 // Categories (<= 5 for the chip picker): move, combat, items, world, fx.
 const B=(name,icon,hint,category,zhName,zhHint)=>({name,icon,hint,category,title:{en:name,'zh-CN':zhName},desc:{en:hint,'zh-CN':zhHint}});
@@ -484,6 +523,7 @@ function validateAssets(list){
   if(!isImage&&!isAudio&&!isModel)continue;
   const bytes=dataUrlBytes(a.src);
   if(bytes<=0||bytes>(isModel?MAX_MODEL_BYTES:MAX_MEDIA_BYTES))continue;
+  if(isImage){const dims=imageHeaderDims(a.src);if(dims&&(dims.w<=0||dims.h<=0||dims.w>4096||dims.h>4096||(dims.w*dims.h)>16777216))continue;}
   if(isModel&&!validateModelPayload(a.src,a.format))continue;
   const thumb=isModel&&typeof a.thumb==='string'&&/^data:image\/png;base64,/i.test(a.thumb)&&dataUrlBytes(a.thumb)<=LIMITS.thumbBytes?a.thumb:null;
   const thumbBytes=thumb?dataUrlBytes(thumb):0;

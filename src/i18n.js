@@ -51,20 +51,37 @@ export function onLang(cb) {
   return () => { const i = listeners.indexOf(cb); if (i >= 0) listeners.splice(i, 1); };
 }
 
+function isXhsCompiledBuild() {
+  return typeof __XHS_BUILD__ !== 'undefined' && Boolean(__XHS_BUILD__);
+}
+
 function safeGet(key) {
+  const p = getPlatform().storage;
+  const xhs = inRedNote();
   try {
-    const p = getPlatform().storage;
-    if (p && typeof p.getCached === 'function') { const v = p.getCached(key); if (v) return String(v); }
+    if (p && typeof p.getCached === 'function') {
+      const v = p.getCached(key);
+      if (v) return String(v);
+    }
   } catch (e) { /* storage may be blocked */ }
+  if (xhs) {
+    const allowLs = p && typeof p.allowsBrowserFallback === 'function' && p.allowsBrowserFallback();
+    if (!allowLs) return '';
+  }
   try { return localStorage.getItem(key) || ''; } catch (e) { return ''; }
 }
 
 function safeSet(key, value) {
+  const p = getPlatform().storage;
+  const xhs = inRedNote();
   try {
-    const p = getPlatform().storage;
     if (p && typeof p.setItemCachedSync === 'function') p.setItemCachedSync(key, value);
     else if (p && typeof p.setItem === 'function') p.setItem(key, value);
   } catch (e) { /* ignore */ }
+  if (xhs) {
+    const allowLs = p && typeof p.allowsBrowserFallback === 'function' && p.allowsBrowserFallback();
+    if (!allowLs) return;
+  }
   try { localStorage.setItem(key, value); } catch (e) { /* ignore */ }
 }
 
@@ -77,6 +94,7 @@ function normalize(l) {
 }
 
 export function inRedNote() {
+  if (isXhsCompiledBuild()) return true;
   try { if (typeof window !== 'undefined' && window.xhs) return true; } catch (e) { /* ignore */ }
   try { return !!getPlatform().sdk.isXhsEnv(); } catch (e) { return false; }
 }

@@ -122,8 +122,21 @@ async function shrinkImage(dataUrl, guardZero) {
 export function createImporter(api) {
   const t = api.t, toast = api.toast;
 
+  const utf8Bytes = function (s) {
+    if (!s) return 0;
+    if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(s).byteLength;
+    return s.length;
+  };
+  const assetBytes = function (a) {
+    if (!a) return 0;
+    return dataUrlBytes(a.src || '') +
+      (a.src && a.thumb ? dataUrlBytes(a.thumb) : (!a.src ? dataUrlBytes(a.thumb || '') : 0)) +
+      (a.creature ? utf8Bytes(JSON.stringify(a.creature)) : 0) +
+      (a.voxel ? utf8Bytes(JSON.stringify(a.voxel)) : 0) +
+      (a.song ? utf8Bytes(JSON.stringify(a.song)) : 0);
+  };
   const totalBytes = function (list) {
-    return list.reduce(function (n, a) { return n + dataUrlBytes(a.src); }, 0);
+    return (list || []).reduce(function (n, a) { return n + assetBytes(a); }, 0);
   };
 
   async function importProject(file, opts) {
@@ -159,6 +172,7 @@ export function createImporter(api) {
   async function importAssets(files, pos, opts) {
     const fromProject = !!(opts && opts.fromProject), forceClai = !!(opts && opts.forceClai);
     if (api.getSession()) { toast(t('import.err.playing')); return; }
+    const startProjectId = api.getProject().id;
     const incoming = Array.from(files);
     if (!fromProject && !forceClai && incoming.length === 1 && isProjectFilename(incoming[0].name) && !isClaiFilename(incoming[0].name)) {
       if (incoming[0].size > MAX_CLAI_BYTES) { await importProject(incoming[0], {fromAssets: true}); return; }
@@ -222,6 +236,21 @@ export function createImporter(api) {
       }
     }
     if (!added.length) return;
+    if (api.getProject().id !== startProjectId) return;
+    if (api.getSession()) { toast(t('import.err.playing')); return; }
+    const liveProject = api.getProject();
+    const roomCount = Math.max(0, MAX_ASSETS - liveProject.assets.length);
+    let roomBytes = Math.max(0, MAX_TOTAL_ASSET_BYTES - totalBytes(liveProject.assets));
+    const finalAdded = [];
+    for (let i = 0; i < added.length && finalAdded.length < roomCount; i++) {
+      const sz = assetBytes(added[i]);
+      if (sz > roomBytes) continue;
+      roomBytes -= sz;
+      finalAdded.push(added[i]);
+    }
+    if (!finalAdded.length) { toast(t('import.err.full', {mb: mbOf(MAX_TOTAL_ASSET_BYTES)})); return; }
+    added.length = 0;
+    finalAdded.forEach(function (a) { added.push(a); });
     api.finishBuild(false);
     api.finishPath();
     api.change(function () {
@@ -244,6 +273,7 @@ export function createImporter(api) {
 
   async function handleRfImport(pkt) {
     if (api.getSession()) api.stopGame();
+    const startProjectId = api.getProject().id;
     if (api.getProject().assets.length >= MAX_ASSETS) { toast(t('import.err.maxAssets', {max: MAX_ASSETS})); return; }
     const totalUsed = function () { return totalBytes(api.getProject().assets); };
     const fullMsg = function () { return t('import.err.fullShort', {mb: mbOf(MAX_TOTAL_ASSET_BYTES)}); };
@@ -257,6 +287,8 @@ export function createImporter(api) {
       if (pkt.kind === 'image') {
         if (pkt.bytes.byteLength > MAX_MEDIA_BYTES) { larger(mbOf(MAX_MEDIA_BYTES)); return; }
         const small = await shrinkImage(await fileData(pkt.blob), true);
+        if (api.getProject().id !== startProjectId) return;
+        if (api.getProject().assets.length >= MAX_ASSETS) { toast(t('import.err.maxAssets', {max: MAX_ASSETS})); return; }
         if (totalUsed() + dataUrlBytes(small.src) > MAX_TOTAL_ASSET_BYTES) { toast(fullMsg()); return; }
         const asset = {id: api.uid(), kind: 'image', name: pkt.name.slice(0, 60), src: small.src, width: small.width, height: small.height, pixelArt: false};
         api.finishBuild(false); api.finishPath(); api.closeModal();
@@ -279,10 +311,12 @@ export function createImporter(api) {
         if (isClaiPkt && pkt.bytes.byteLength > MAX_CLAI_BYTES) { larger(mbOf(MAX_CLAI_BYTES)); return; }
         const u8 = isClaiPkt ? convertClaiBytesToGlb(pkt.bytes) : new Uint8Array(pkt.bytes);
         if (u8.byteLength > MAX_MODEL_BYTES) { larger(mbOf(MAX_MODEL_BYTES)); return; }
-        if (totalUsed() + u8.byteLength > MAX_TOTAL_ASSET_BYTES) { toast(fullMsg()); return; }
+        if (api.getProject().id !== startProjectId) return;
+        if (api.getProject().assets.length >= MAX_ASSETS) { toast(t('import.err.maxAssets', {max: MAX_ASSETS})); return; }
         const isGlb = isClaiPkt || (u8.length >= 4 && u8[0] === 0x67 && u8[1] === 0x6c && u8[2] === 0x54 && u8[3] === 0x46);
         const format = modelFormat(pkt.name, pkt.mime, isGlb);
         const src = 'data:' + modelMime(format) + ';base64,' + bytesToBase64(u8);
+        if (totalUsed() + dataUrlBytes(src) > MAX_TOTAL_ASSET_BYTES) { toast(fullMsg()); return; }
         const displayName = pkt.name.replace(/\.clai\.json$/i, '.clai').slice(0, 60);
         const asset = {id: api.uid(), kind: 'model', format: format, name: displayName, src: src, width: 1, height: 1, pixelArt: false};
         api.finishBuild(false); api.finishPath(); api.closeModal();

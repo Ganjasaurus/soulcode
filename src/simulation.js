@@ -85,9 +85,9 @@ export class Simulation {
   const o=makeObject(kind,clamp(x,this.limits.minX,this.limits.maxX),clamp(z,this.limits.minZ,this.limits.maxZ),Object.assign({},extra||{},{id}));
   this.prepare(o);this.objects.push(o);this.spawned++;this.emit('spawn',o);return o;
  }
- setGroup(group,on){for(const o of this.inGroup(group)){if(has(o,'door')){if(on===o.open)continue;o.open=on;o.removed=on;if(on)this.emit('doorOpen',o);}else if(has(o,'mover')){this.groupsOff[group]=!on;}else if(!has(o,'switch')){o.removed=!on;o.hiddenByLogic=!on;}}}
+ setGroup(group,on){for(const o of this.inGroup(group)){if(has(o,'door')){if(on===o.open)continue;o.open=on;o.removed=on;if(on)this.emit('doorOpen',o);}else if(has(o,'mover')){this.groupsOff[group]=!on;}else if(!has(o,'switch')){o.removed=!on;o.hiddenByLogic=!on;o.visible=on;}}}
  toggleGroup(group){if(!group)return;const items=this.inGroup(group);const door=items.find(o=>has(o,'door'));
-  if(door)this.setGroup(group,!door.open);else{this.groupsOff[group]=!this.groupsOff[group];for(const o of items)if(!has(o,'mover')&&!has(o,'switch')){o.removed=!o.removed;o.hiddenByLogic=o.removed;}}
+  if(door)this.setGroup(group,!door.open);else{this.groupsOff[group]=!this.groupsOff[group];for(const o of items)if(!has(o,'mover')&&!has(o,'switch')){o.removed=!o.removed;o.hiddenByLogic=o.removed;o.visible=!o.removed;}}
   this.emit('toggle',null,{group});this.trigger('switch',{group});}
  act(type,a,ctx){
   const self=ctx.owner||ctx.object||null,p=this.player;
@@ -102,8 +102,8 @@ export class Simulation {
    case 'goto':this.pendingGoto=a.scene||'next';break;
    case 'spawn':{const at=self||p||{x:0,z:0};this.spawn(a.kind,Number.isFinite(a.x)?a.x:at.x+(this.rng()-.5),Number.isFinite(a.z)?a.z:at.z+(this.rng()-.5));break;}
    case 'remove':{const list=a.group?this.inGroup(a.group):(self?[self]:[]);for(const o of list)if(o!==p){o.removed=true;}break;}
-   case 'show':this.setGroup(a.group,true);for(const o of this.inGroup(a.group))if(!has(o,'door')){o.removed=false;o.hiddenByLogic=false;}break;
-   case 'hide':for(const o of this.inGroup(a.group))if(o!==p){o.removed=true;o.hiddenByLogic=true;}break;
+   case 'show':this.setGroup(a.group,true);for(const o of this.inGroup(a.group))if(!has(o,'door')){o.removed=false;o.hiddenByLogic=false;o.visible=true;}break;
+   case 'hide':for(const o of this.inGroup(a.group))if(o!==p){o.removed=true;o.hiddenByLogic=true;o.visible=false;}break;
    case 'open':this.setGroup(a.group,true);break;
    case 'toggle':this.toggleGroup(a.group);break;
    case 'give':case 'take':{const sign=type==='give'?1:-1,n=Math.max(1,Math.round(Number(a.n)||1));if(a.key){this.inventory.keys[a.key]=Math.max(0,(this.inventory.keys[a.key]||0)+sign*n);if(sign>0)this.emit('keyPickup',self,{color:a.key});}else if(a.item){this.inventory.items[a.item]=Math.max(0,(this.inventory.items[a.item]||0)+sign*n);if(sign>0)this.grantItem(a.item);}break;}
@@ -200,7 +200,7 @@ export class Simulation {
     if(o.dashT>0)this.move(o,o.dashVX*dt,o.dashVZ*dt);else this.move(o,(o.vx+px+o.ix)*dt,(o.vz+pz+o.iz)*dt);
     if(x||z){o.angle=Math.atan2(dx,dz);if(x)o.facing=Math.sign(x);}
     if(o===p){if(attackPressed&&has(o,'parry'))o.parryT=PHYSICS.parryWindow;if(attackPressed&&has(o,'melee')&&o.cooldown<=0)this.melee(o);}}
-   if(has(o,'drive')){const max=param(behavior(o,'drive'),'speed')||6;o.velocity=(o.velocity||0)+((input.up?6:0)-(input.down?7:0))*dt;o.velocity*=Math.pow(.72,dt);o.velocity=clamp(o.velocity,-max*.45,max);o.angle+=((input.left?1:0)-(input.right?1:0))*dt*2*Math.sign(o.velocity||1);this.move(o,Math.sin(o.angle)*o.velocity*dt,Math.cos(o.angle)*o.velocity*dt);}
+   if(has(o,'drive')){const max=param(behavior(o,'drive'),'speed')||6,fwd=clamp((input.up?1:0)+(input.moveZ<0?-input.moveZ:0),0,1),rev=clamp((input.down?1:0)+(input.moveZ>0?input.moveZ:0),0,1),steer=input.left||input.right?((input.left?1:0)-(input.right?1:0)):clamp(-(input.moveX||0),-1,1);o.velocity=(o.velocity||0)+(fwd*6-rev*7)*dt;o.velocity*=Math.pow(.72,dt);o.velocity=clamp(o.velocity,-max*.45,max);o.angle+=steer*dt*2*Math.sign(o.velocity||1);this.move(o,Math.sin(o.angle)*o.velocity*dt,Math.cos(o.angle)*o.velocity*dt);}
    if(has(o,'shoot')&&input.action&&o.cooldown<=0&&this.bullets.length<100){const yaw=input.moveYaw||0,pitch=this.side?0:input.lookPitch||0;const dx=this.side?(o.facing||1):-Math.sin(yaw)*Math.cos(pitch),dz=this.side?0:-Math.cos(yaw)*Math.cos(pitch),dy=this.side?0:-Math.sin(pitch);this.bullets.push({x:o.x+dx*.5,z:o.z+dz*.5,y:o.y+(this.project.camera&&this.project.camera.preset==='first'?this.project.camera.height:.65),dx,dz,dy,life:3,speed:param(behavior(o,'shoot'),'speed')||8,from:'player'});o.cooldown=.23;this.emit('shoot',o);}
    this.think(o,dt);
    const fly=has(o,'fly'),gravity=!fly&&!has(o,'mover')&&GRAVITY_BEHAVIORS.some(t=>has(o,t));
@@ -215,6 +215,7 @@ export class Simulation {
   this.mergePass();
   if(p){for(const o of this.objects){if(o===p||o.removed)continue;const planar=Math.hypot(p.x-o.x,p.z-o.z),vertical=Math.abs(p.y-o.y),near=planar<.6*(p.scale+o.scale)&&vertical<1.2*(p.scale+o.scale)/2;
    if(near&&!o.touching){const sp=behavior(o,'spawner');if(sp&&sp.onHit)this.spawnFrom(o,sp);this.trigger('touch',{object:o});}o.touching=near;
+   if(near&&has(o,'chest')&&!o.opened){o.opened=true;this.openChest(o);}
    if(near&&has(o,'collect')){o.removed=true;this.addScore(Number.isFinite(o.value)?o.value:1);this.burst(o.x,o.z,o.color,18,o.y+.5);this.emit('collect',o);this.trigger('collect',{object:o});if(this.project.rules.targetScore>0&&this.score>=this.project.rules.targetScore&&!this.boss&&['racing','shooter'].indexOf(this.project.genre)>=0)this.win();continue;}
    if(near&&has(o,'stomp')&&p.vy<0&&p.y>o.y+.35*o.scale){this.damage(o,1,p);p.vy=STOMP_BOUNCE;this.emit('hit',o);continue;}
    if(near&&has(o,'hazard')&&vertical<.7)this.hit(o);
@@ -222,7 +223,6 @@ export class Simulation {
    if(has(o,'talk')&&planar<2&&vertical<2&&input.interact&&this.talkCooldown<=0){this.emit('talk',o);this.talkCooldown=1;}
    if(near&&has(o,'key')){const color=behavior(o,'key').color||'gold';o.removed=true;this.inventory.keys[color]=(this.inventory.keys[color]||0)+1;this.emit('keyPickup',o,{color});this.trigger('collect',{object:o});continue;}
    if(has(o,'door')&&!o.open&&planar<.75*(p.scale+o.scale)&&vertical<1.5){const color=behavior(o,'door').color||'gold';if(this.inventory.keys[color]>0){this.inventory.keys[color]--;o.open=true;o.removed=true;this.burst(o.x,o.z,o.color,14,o.y+.8);this.emit('doorOpen',o,{color});}else if(this.talkCooldown<=0){this.emit('locked',o,{color});this.talkCooldown=2;}}
-   if(near&&has(o,'chest')&&!o.opened){o.opened=true;this.openChest(o);}
    if(near&&has(o,'item')){const name=behavior(o,'item').name||'gem';o.removed=true;this.inventory.items[name]=(this.inventory.items[name]||0)+1;this.grantItem(name);this.emit('pickup',o,{item:name});this.trigger('collect',{object:o});continue;}
    if(near&&has(o,'heal')){o.removed=true;this.lives=Math.min(Math.max(this.maxLives,this.lives),this.lives+Math.round(param(behavior(o,'heal'),'value')));this.emit('pickup',o,{value:1});this.trigger('collect',{object:o});continue;}
    if(near&&has(o,'spring')&&p.vy<=0&&p.y>=o.y-.2){p.vy=param(behavior(o,'spring'),'power');p.grounded=false;this.emit('spring',o);}

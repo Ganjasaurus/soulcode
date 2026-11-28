@@ -16,7 +16,10 @@ import {
 } from '../src/creature-runtime.js';
 import { buildRigPreset, evaluateRigPose, encodeClip, decodeClip } from '../src/forge/rig-engine.js';
 import { createMemoryManager } from '../src/memory-manager.js';
-import { makeToyMesh } from '../src/models3d.js';
+import { makeToyMesh, renderVoxel2dThumb, meshVoxel } from '../src/models3d.js';
+import { createClayVolume, buildClayMeshData } from '../src/forge/clay-engine.js';
+import { decodeVoxelCells } from '../src/voxel-studio.js';
+import { mountFlipnoteCanvas } from '../src/forge/flipnote-canvas.js';
 import { Renderer } from '../src/renderer.js';
 
 function createMockMemoryManager() {
@@ -705,4 +708,174 @@ test('Step 4d: charges actual decoded pixel bytes (width*height*4), rejects over
   cOk.dispose();
   mm.destroy();
   resetEngine();
+});
+
+test('Phase 1: synchronous TextureLoader.load callback handles oversized Flipnote without TDZ ReferenceError', () => {
+  const mm = createMemoryManager({ tier: 'low' });
+  registerCreatureEngine({ memoryManager: mm });
+  const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=';
+  const origImage = globalThis.Image;
+  const origLoad = THREE.TextureLoader.prototype.load;
+
+  globalThis.Image = function MockImage() {};
+  THREE.TextureLoader.prototype.load = function (_url, onLoad) {
+    const tex = new THREE.DataTexture(new Uint8Array(4), 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+    tex.image = { width: 4096, height: 128, naturalWidth: 4096, naturalHeight: 128 };
+    if (typeof onLoad === 'function') onLoad(tex);
+    return tex;
+  };
+
+  try {
+    const cSync = attachCreatureToGroup(
+      new THREE.Group(),
+      { id: 'o-sync', kind: 'creature', color: '#ff94b8' },
+      {
+        id: 'sync-tdz-test',
+        kind: 'creature',
+        creature: {
+          clay: { preset: 'blob', color: '#ff94b8' },
+          rig: { preset: 'blob' },
+          flipnote: { src: tinyPng, frames: 2, fps: 8, size: 32 },
+        },
+      }
+    );
+    assert.equal(cSync.uFlipRect.value.z, 0, 'Synchronously rejected oversized Flipnote disables shader composite');
+    cSync.dispose();
+  } finally {
+    THREE.TextureLoader.prototype.load = origLoad;
+    if (origImage === undefined) delete globalThis.Image;
+    else globalThis.Image = origImage;
+    mm.destroy();
+    resetEngine();
+  }
+});
+
+test('Pass 2: seam-split wrap vertex cap, nibble voxel decode, renderVoxel2dThumb, Flipnote hydrating lock & drawCreature2d thumb anim', () => {
+  // 1. High-res 'pet' wrap mesh stays <= maxClayVertices even after seam splitting
+  const petWrap = buildClayMeshData(createClayVolume('pet', FORGE_LIMITS.maxClayGrid), 'wrap');
+  assert.ok(petWrap.vertexCount > 100 && petWrap.vertexCount <= FORGE_LIMITS.maxClayVertices);
+
+  // 2. Nibble-packed voxel decode + renderVoxel2dThumb
+  const packed = new Uint8Array(500);
+  packed[0] = (1 << 4) | 2; // cell 0 = 1, cell 1 = 2
+  packed[499] = (0 << 4) | 3; // cell 999 = 3
+  const b64 = Buffer.from(packed).toString('base64');
+  const decoded = decodeVoxelCells(b64, 10);
+  assert.equal(decoded[0], 1);
+  assert.equal(decoded[1], 2);
+  assert.equal(decoded[999], 3);
+  const vm = meshVoxel({ s: 10, pal: ['#ff0000', '#00ff00', '#0000ff'], cells: b64 });
+  assert.ok(vm.positions && vm.positions.length > 0);
+
+  // 3. Flipnote hydrating brushstroke lock + initStrip preservation on decode error
+  const realDoc = globalThis.document;
+  const realImg = globalThis.Image;
+  const realImageData = globalThis.ImageData;
+  const webpBuf = Buffer.alloc(32);
+  webpBuf.write('RIFF', 0, 'ascii');
+  webpBuf.write('WEBP', 8, 'ascii');
+  webpBuf.write('VP8X', 12, 'ascii');
+  webpBuf.writeUIntLE(31, 24, 3); // width = 32
+  webpBuf.writeUIntLE(15, 27, 3); // height = 16
+  const webpSrc = 'data:image/webp;base64,' + webpBuf.toString('base64');
+  const nodes = {};
+  const makeNode = (id) => {
+    const el = {
+      id, value: '', disabled: false, dataset: {},
+      style: {},
+      classList: { toggle() {} },
+      setAttribute() {},
+      querySelectorAll: () => [],
+      getContext: () => ({
+        fillStyle: '',
+        putImageData() {}, clearRect() {}, fillRect() {}, drawImage() {},
+        beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {},
+        imageSmoothingEnabled: false,
+      }),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 64, height: 64 }),
+    };
+    if (id) nodes['#' + id] = el;
+    return el;
+  };
+  const fakeContainer = {
+    innerHTML: '',
+    querySelector: (s) => nodes[s] || makeNode(s.replace(/^#/, '')),
+    querySelectorAll: () => [],
+  };
+  let spawnedImg = null;
+  globalThis.ImageData = class MockImageData { constructor(d, w, h) { this.data = d; this.width = w; this.height = h; } };
+  globalThis.document = {
+    getElementById: () => ({}),
+    head: { appendChild() {} },
+    createElement: (tag) => makeNode(tag === 'canvas' ? '' : tag),
+  };
+  globalThis.Image = function MockFlipImg() {
+    this.onload = null;
+    this.onerror = null;
+    Object.defineProperty(this, 'src', {
+      set(v) { this._src = v; spawnedImg = this; },
+      get() { return this._src; },
+    });
+  };
+  try {
+    const thumbCanvas = renderVoxel2dThumb({ s: 10, pal: ['#ff8844'], cells: b64 }, 64);
+    assert.ok(thumbCanvas && thumbCanvas.width === 64);
+
+    const handle = mountFlipnoteCanvas(fakeContainer, {
+      initialFlipnote: { src: webpSrc, frames: 2, size: 16, width: 32, height: 16 },
+    });
+    const mc = nodes['#fn-main-canvas'];
+    assert.equal(mc.dataset.hydrating, 'true');
+    mc.onpointerdown({ preventDefault() {}, clientX: 8, clientY: 8 });
+    assert.equal(handle.isDirty(), false, 'Brushstrokes locked while hydrating');
+    assert.ok(spawnedImg && typeof spawnedImg.onerror === 'function');
+    spawnedImg.onerror();
+    assert.equal(mc.dataset.hydrating, 'false');
+    assert.equal(handle.bake().src, webpSrc, 'Preserves initial WebP strip when decode fails');
+    handle.destroy();
+  } finally {
+    globalThis.document = realDoc;
+    globalThis.Image = realImg;
+    globalThis.ImageData = realImageData;
+  }
+
+  // 4. drawCreature2d animates asset.thumb even when flipnote strip has also loaded
+  const realImg2 = globalThis.Image;
+  const imgCache = {};
+  globalThis.Image = function CachedImg() {
+    this.complete = true;
+    this.naturalWidth = 64;
+    this.naturalHeight = 64;
+    Object.defineProperty(this, 'src', {
+      set(v) { this._s = v; imgCache[v] = this; },
+      get() { return this._s; },
+    });
+  };
+  const drewImgs = [];
+  const translates = [];
+  const mockCtx2 = {
+    fillStyle: '',
+    save() {}, restore() {},
+    translate(x, y) { translates.push([x, y]); },
+    scale() {}, rotate() {},
+    beginPath() {}, ellipse() {}, arc() {}, fill() {},
+    drawImage(im) { drewImgs.push(im._s); },
+  };
+  try {
+    const fakeThumb = 'data:image/png;base64,THUMB';
+    const fakeFlip = 'data:image/png;base64,FLIP';
+    drawCreature2d(
+      mockCtx2,
+      { id: 'cr-t', kind: 'creature', animState: 'run', facing: -1 },
+      { id: 'a-t', kind: 'creature', thumb: fakeThumb, creature: { flipnote: { src: fakeFlip, frames: 2, fps: 8 } } },
+      0.5,
+      100,
+      80,
+      48
+    );
+    assert.ok(drewImgs.includes(fakeThumb), 'drawCreature2d continues drawing animated asset.thumb even after flipnote strip loads');
+    assert.ok(translates[0][1] === 80 && translates[1][1] < 80, 'Ground shadow stays anchored at y=80 while creature body bounces');
+  } finally {
+    globalThis.Image = realImg2;
+  }
 });

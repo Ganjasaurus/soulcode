@@ -12,7 +12,7 @@ import * as artMod from './art.js';
 import { clamp, cameraDefaults } from './model.js';
 import { defaultMap, TILESETS, SHAPES as TERRAIN_SHAPES, tileCanvas, bounds, TerrainIndex } from './terrain.js';
 import { LIMITS, SHAPES as CONTRACT_SHAPES, TILE_IDS } from './contracts.js';
-import { makeToyMesh, exportGroupToGLB } from './models3d.js';
+import { makeToyMesh, exportGroupToGLB, renderVoxel2dThumb } from './models3d.js';
 import { drawCreature2d } from './creature-runtime.js';
 import { SkyDome, drawSky2D } from './sky.js';
 import { VfxSystem } from './vfx.js';
@@ -340,7 +340,13 @@ export class Renderer {
     }
 
     if (this.mode === '3d') {
-      this._initWebGL();
+      try {
+        this._initWebGL();
+      } catch (e) {
+        if (this.canvas && this.canvas.parentNode) this.canvas.parentNode.removeChild(this.canvas);
+        if (this.selectionLabel && this.selectionLabel.parentNode) this.selectionLabel.parentNode.removeChild(this.selectionLabel);
+        throw e;
+      }
     } else {
       this.ctx = this.canvas.getContext('2d');
       this.vfx = new VfxSystem('2d');
@@ -848,12 +854,13 @@ export class Renderer {
 
     for (let i = 0; i < assets.length; i++) {
       const a = assets[i];
-      if (this.assetSources.get(a.id) !== a.src) {
+      const sig = (a.src || '') + '|' + (a.thumb || '') + '|' + (a.voxel && a.voxel.cells ? a.voxel.cells : '');
+      if (this.assetSources.get(a.id) !== sig) {
         const keys = Array.from(this.images.keys());
         for (let j = 0; j < keys.length; j++) {
-          if (keys[j].endsWith(a.id)) this.images.delete(keys[j]);
+          if (keys[j].endsWith('|' + a.id)) this.images.delete(keys[j]);
         }
-        this.assetSources.set(a.id, a.src);
+        this.assetSources.set(a.id, sig);
       }
     }
 
@@ -1207,6 +1214,13 @@ export class Renderer {
         const im = new Image();
         im.src = asset.thumb;
         this.images.set(key, im);
+      } else if (o.kind === 'voxel' && asset && asset.voxel) {
+        const vc = renderVoxel2dThumb(asset.voxel, 96);
+        if (vc) {
+          this.images.set(key, vc);
+        } else if (typeof artCanvasFn === 'function') {
+          this.images.set(key, artCanvasFn(o.kind, o.color, 80));
+        }
       } else if (typeof artCanvasFn === 'function') {
         // Synchronous Canvas2D sprite (zero data:image/svg+xml, zero frame-0 flicker!)
         this.images.set(key, artCanvasFn(o.kind, o.color, 80));
@@ -1249,21 +1263,64 @@ export class Renderer {
    * Forces an immediate render right before drawImage() so WebGL never returns a cleared black frame.
    */
   captureFrame(width, height) {
-    if (this.scene && !this.contextLost) {
-      if (this.renderer && this.world && this.camera) {
-        this.renderer.render(this.world, this.camera);
-      } else if (this.ctx) {
-        this.draw(this._lastObjects || this.scene.objects || [], this.lastDrawTime || 0, this._lastSim);
+    const prevSelVis = this.selection ? this.selection.visible : false;
+    const prevBrushVis = this.brushPreview ? this.brushPreview.visible : false;
+    const prevPathVis = this.pathGroup ? this.pathGroup.visible : true;
+    const prevGridVis = this.grid ? this.grid.visible : false;
+    const prevShowGrid = this.showGrid;
+    const prevSelected = this.selected;
+    const prevBrushCell = this.brushCell;
+    const prevPath = this.path;
+    const prevLabelHidden = this.selectionLabel ? this.selectionLabel.hidden : true;
+    const prevDatasetSel = (this.canvas && this.canvas.dataset) ? this.canvas.dataset.selectedId : undefined;
+    try {
+      if (this.selection) this.selection.visible = false;
+      if (this.brushPreview) this.brushPreview.visible = false;
+      if (this.pathGroup) this.pathGroup.visible = false;
+      if (this.grid) this.grid.visible = false;
+      this.showGrid = false;
+      this.selected = null;
+      this.brushCell = null;
+      this.path = [];
+      if (this.scene && !this.contextLost) {
+        if (this.renderer && this.world && this.camera) {
+          this.renderer.render(this.world, this.camera);
+        } else if (this.ctx) {
+          this.draw(this._lastObjects || this.scene.objects || [], this.lastDrawTime || 0, this._lastSim);
+        }
       }
+      const out = document.createElement('canvas');
+      out.width = Math.max(1, Math.round(width || this.canvas.width || this.w || 640));
+      out.height = Math.max(1, Math.round(height || this.canvas.height || this.h || 480));
+      const ctx = out.getContext('2d');
+      if (ctx && this.canvas && this.canvas.width > 0 && this.canvas.height > 0) {
+        ctx.drawImage(this.canvas, 0, 0, out.width, out.height);
+      }
+      return out;
+    } finally {
+      if (this.selection) this.selection.visible = prevSelVis;
+      if (this.brushPreview) this.brushPreview.visible = prevBrushVis;
+      if (this.pathGroup) this.pathGroup.visible = prevPathVis;
+      if (this.grid) this.grid.visible = prevGridVis;
+      this.showGrid = prevShowGrid;
+      this.selected = prevSelected;
+      this.brushCell = prevBrushCell;
+      this.path = prevPath;
+      if (this.selectionLabel) this.selectionLabel.hidden = prevLabelHidden;
+      if (this.canvas && this.canvas.dataset) {
+        if (prevDatasetSel !== undefined) this.canvas.dataset.selectedId = prevDatasetSel;
+        else delete this.canvas.dataset.selectedId;
+      }
+      try {
+        if (this.scene && !this.contextLost) {
+          if (this.renderer && this.world && this.camera) {
+            this.renderer.render(this.world, this.camera);
+          } else if (this.ctx) {
+            this.draw(this._lastObjects || this.scene.objects || [], this.lastDrawTime || 0, this._lastSim);
+          }
+        }
+      } catch (e) { /* keep capture return intact */ }
     }
-    const out = document.createElement('canvas');
-    out.width = Math.max(1, Math.round(width || this.canvas.width || this.w || 640));
-    out.height = Math.max(1, Math.round(height || this.canvas.height || this.h || 480));
-    const ctx = out.getContext('2d');
-    if (ctx && this.canvas && this.canvas.width > 0 && this.canvas.height > 0) {
-      ctx.drawImage(this.canvas, 0, 0, out.width, out.height);
-    }
-    return out;
   }
 
   draw(objects, t = 0, simulation = null) {

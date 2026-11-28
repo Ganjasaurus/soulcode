@@ -287,21 +287,34 @@ export function base64ToUint8(b64Str) {
   return out;
 }
 
+async function resolveNativeChunkLimit(mt, field, fallback) {
+  if (mt && typeof mt.getFileStorageInfo === 'function') {
+    try {
+      var info = await mt.getFileStorageInfo();
+      var limit = info && Number(info[field]);
+      if (Number.isFinite(limit) && limit >= 64) {
+        return Math.min(fallback, Math.floor(limit));
+      }
+    } catch (e) {}
+  }
+  return fallback;
+}
+
 export async function writeChunkedNativeFile(filePath, rawPayload, options) {
   var opts = options || {};
   var encoding = opts.encoding || 'utf8';
-  var rawChunkSize = Number(opts.chunkSize) > 0 ? Number(opts.chunkSize) : FILE_CHUNK_BYTES;
-  // Keep Base64 chunks aligned to 4-char boundaries
-  var chunkSize = encoding === 'base64' ? Math.max(4, rawChunkSize - (rawChunkSize % 4)) : Math.max(1, rawChunkSize);
-  var strData = encoding === 'base64' && typeof rawPayload !== 'string'
-    ? uint8ToBase64(rawPayload)
-    : String(rawPayload === undefined || rawPayload === null ? '' : rawPayload);
-
   var xhs = getRawXhs();
   var mt = (opts.miniTool) || (xhs && xhs.miniTool);
   if (!mt || typeof mt.writeFile !== 'function') {
     throw new Error('writeFile unavailable');
   }
+  var requested = Number(opts.chunkSize) > 0 ? Number(opts.chunkSize) : FILE_CHUNK_BYTES;
+  var rawChunkSize = await resolveNativeChunkLimit(mt, 'writeChunkMaxBytes', requested);
+  // Keep Base64 chunks aligned to 4-char boundaries
+  var chunkSize = encoding === 'base64' ? Math.max(4, rawChunkSize - (rawChunkSize % 4)) : Math.max(1, rawChunkSize);
+  var strData = encoding === 'base64' && typeof rawPayload !== 'string'
+    ? uint8ToBase64(rawPayload)
+    : String(rawPayload === undefined || rawPayload === null ? '' : rawPayload);
 
   var totalLen = strData.length;
   if (totalLen === 0) {
@@ -309,6 +322,7 @@ export async function writeChunkedNativeFile(filePath, rawPayload, options) {
       filePath: filePath,
       data: '',
       encoding: encoding,
+      position: 0,
       offset: 0,
       append: false,
       eof: true,
@@ -316,27 +330,37 @@ export async function writeChunkedNativeFile(filePath, rawPayload, options) {
     return { filePath: filePath, chunks: 1, totalLength: 0 };
   }
 
-  var offset = 0;
+  var pos = 0;
   var chunkCount = 0;
-  while (offset < totalLen) {
-    var nextOffset = Math.min(totalLen, offset + chunkSize);
-    var chunk = strData.slice(offset, nextOffset);
-    var isFirst = offset === 0;
-    var isLast = nextOffset >= totalLen;
+  while (pos < totalLen) {
+    var nextPos = Math.min(totalLen, pos + chunkSize);
+    if (encoding !== 'base64' && nextPos > pos + 1 && nextPos < totalLen) {
+      var chCode = strData.charCodeAt(nextPos - 1);
+      if (chCode >= 0xd800 && chCode <= 0xdbff) {
+        nextPos -= 1;
+      }
+    }
+    var chunk = strData.slice(pos, nextPos);
+    var isFirst = pos === 0;
+    var isLast = nextPos >= totalLen;
     var req = {
       filePath: filePath,
       data: chunk,
       encoding: encoding,
-      offset: offset,
+      position: pos,
+      offset: pos,
       append: !isFirst,
       eof: isLast,
     };
-    if (!isFirst && typeof mt.appendFile === 'function') {
+    if (!isFirst) {
+      if (typeof mt.appendFile !== 'function') {
+        throw new Error('appendFile unavailable for multi-chunk write');
+      }
       await mt.appendFile(req);
     } else {
       await mt.writeFile(req);
     }
-    offset = nextOffset;
+    pos = nextPos;
     chunkCount++;
   }
   return { filePath: filePath, chunks: chunkCount, totalLength: totalLen };
@@ -345,23 +369,24 @@ export async function writeChunkedNativeFile(filePath, rawPayload, options) {
 export async function readChunkedNativeFile(filePath, options) {
   var opts = options || {};
   var encoding = opts.encoding || 'utf8';
-  var rawChunkSize = Number(opts.chunkSize) > 0 ? Number(opts.chunkSize) : FILE_CHUNK_BYTES;
-  var chunkSize = encoding === 'base64' ? Math.max(4, rawChunkSize - (rawChunkSize % 4)) : Math.max(1, rawChunkSize);
-
   var xhs = getRawXhs();
   var mt = (opts.miniTool) || (xhs && xhs.miniTool);
   if (!mt || typeof mt.readFile !== 'function') {
     throw new Error('readFile unavailable');
   }
+  var requested = Number(opts.chunkSize) > 0 ? Number(opts.chunkSize) : FILE_CHUNK_BYTES;
+  var rawChunkSize = await resolveNativeChunkLimit(mt, 'readChunkMaxBytes', requested);
+  var chunkSize = encoding === 'base64' ? Math.max(4, rawChunkSize - (rawChunkSize % 4)) : Math.max(1, rawChunkSize);
 
   var parts = [];
-  var offset = 0;
+  var pos = 0;
   var maxLoops = 2048;
   for (var step = 0; step < maxLoops; step++) {
     var res = await mt.readFile({
       filePath: filePath,
       encoding: encoding,
-      offset: offset,
+      position: pos,
+      offset: pos,
       length: chunkSize,
     });
     if (res === null || res === undefined) break;
@@ -371,23 +396,32 @@ export async function readChunkedNativeFile(filePath, options) {
     }
     var chunkStr = typeof chunk === 'string' ? chunk : String(chunk || '');
     parts.push(chunkStr);
-    offset += chunkStr.length;
+    var advanced = 0;
+    if (res && typeof res === 'object' && Number.isFinite(Number(res.bytesRead)) && Number(res.bytesRead) >= 0) {
+      advanced = Number(res.bytesRead);
+    } else if (res && typeof res === 'object' && typeof res.nextOffset === 'number' && res.nextOffset > pos) {
+      advanced = res.nextOffset - pos;
+    } else {
+      advanced = chunkStr.length;
+    }
+    pos += advanced;
 
     if (res && typeof res === 'object') {
       if (res.eof === true) break;
+      if (advanced <= 0) {
+        if (chunkStr.length === 0) break;
+        throw new Error('readFile stalled with zero bytesRead');
+      }
       if (res.eof === false || res.hasMore === true) {
-        if (typeof res.nextOffset === 'number' && res.nextOffset > offset) {
-          offset = res.nextOffset;
-        }
-        if (chunkStr.length === 0 && typeof res.nextOffset !== 'number') break;
         continue;
       }
     }
-    // If the reader did not set eof: false, only continue if chunkStr.length === chunkSize
-    if (chunkStr.length !== chunkSize) {
+    // If reader omitted eof flag, only continue when chunk filled request
+    if (chunkStr.length < chunkSize && advanced < chunkSize) {
       break;
     }
   }
+  if (opts._rawChunks) return parts;
   return parts.join('');
 }
 
@@ -403,9 +437,27 @@ export async function writeBinaryFile(filePath, binaryData, options) {
 }
 
 export async function readBinaryFile(filePath, options) {
-  var opts = Object.assign({}, options || {}, { encoding: 'base64' });
-  var b64 = await readChunkedNativeFile(filePath, opts);
-  return base64ToUint8(b64);
+  var opts = Object.assign({}, options || {}, { encoding: 'base64', _rawChunks: true });
+  var chunks = await readChunkedNativeFile(filePath, opts);
+  if (typeof chunks === 'string') return base64ToUint8(chunks);
+  var list = Array.isArray(chunks) ? chunks : [];
+  if (list.length === 1) return base64ToUint8(list[0]);
+  var decoded = [];
+  var total = 0;
+  for (var i = 0; i < list.length; i++) {
+    var s = list[i];
+    if (!s) continue;
+    var u8 = base64ToUint8(s);
+    decoded.push(u8);
+    total += u8.length;
+  }
+  var out = new Uint8Array(total);
+  var off = 0;
+  for (var j = 0; j < decoded.length; j++) {
+    out.set(decoded[j], off);
+    off += decoded[j].length;
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -773,16 +825,20 @@ export function stopGyro() {
 
 var localScores = {};
 
+var VALID_PERIODS = { day: 1, week: 1, month: 1, all: 1 };
+
 function normalizeBoardAndPeriod(opts) {
   var o = opts || {};
-  var board = o.board !== undefined && Number.isFinite(Number(o.board))
-    ? Math.max(0, Math.round(Number(o.board)))
-    : (o.rankType !== undefined && Number.isFinite(Number(o.rankType))
-      ? Math.max(0, Math.round(Number(o.rankType)))
-      : 1);
-  var period = o.period !== undefined && Number.isFinite(Number(o.period))
-    ? Math.max(0, Math.round(Number(o.period)))
-    : 0;
+  var rawBoard = o.board !== undefined ? Number(o.board) : Number(o.rankType);
+  var board = Number.isFinite(rawBoard)
+    ? Math.max(1, Math.min(5, Math.round(rawBoard)))
+    : 1;
+  var period = 'all';
+  if (typeof o.period === 'string' && VALID_PERIODS[o.period]) {
+    period = o.period;
+  } else if (o.period !== undefined && Number.isFinite(Number(o.period))) {
+    period = Math.max(0, Math.round(Number(o.period)));
+  }
   var rankType = String(o.rankType !== undefined ? o.rankType : 'default');
   return { board: board, period: period, rankType: rankType };
 }
@@ -842,7 +898,9 @@ export async function getRankList(options) {
       }
       if (res && Array.isArray(res.rankList)) return res.rankList;
       return [];
-    } catch (e) {}
+    } catch (e) {
+      return [];
+    }
   }
   var scoreKey = bp.rankType + ':' + bp.board + ':' + bp.period;
   var myBest = localScores[scoreKey] !== undefined ? localScores[scoreKey] : localScores[bp.rankType];
@@ -862,7 +920,9 @@ export async function getMyRank(options) {
         rankType: bp.rankType,
       });
       return res && res.data !== undefined ? res.data : res;
-    } catch (e) {}
+    } catch (e) {
+      return null;
+    }
   }
   var scoreKey = bp.rankType + ':' + bp.board + ':' + bp.period;
   var myBest = localScores[scoreKey] !== undefined ? localScores[scoreKey] : localScores[bp.rankType];
@@ -873,6 +933,23 @@ export async function getMyRank(options) {
 // CloudStorage (v9.53+ addCloudStorage / updateCloudStorage / queryCloudStorage / removeCloudStorage)
 // ---------------------------------------------------------------------------
 
+function checkCloudResultOk(res) {
+  if (!res || typeof res !== 'object') return false;
+  if (res.ok === false || res.success === false) return false;
+  if (typeof res.errMsg === 'string' && /:fail\b/i.test(res.errMsg)) return false;
+  if (res.status !== undefined && res.status !== 0 && res.status !== 'ok' && res.status !== true) return false;
+  var items = (res.data && res.data.items) || res.items;
+  if (Array.isArray(items)) {
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (it && it.status !== undefined && it.status !== 0 && it.status !== 'ok' && it.status !== true) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export async function addCloudStorage(options) {
   var mt = await getMiniToolForClient(9530, ['addCloudStorage']);
   if (!mt) return { ok: false, reason: 'unsupported' };
@@ -881,18 +958,20 @@ export async function addCloudStorage(options) {
   var items = Array.isArray(opts.items)
     ? opts.items
     : (opts.item ? [opts.item] : (opts.data !== undefined ? [opts.data] : []));
-  var firstData = items.length === 1 && typeof items[0] === 'string'
-    ? items[0]
-    : JSON.stringify(items.length === 1 ? items[0] : items);
+  var firstItem = items.length === 1 ? items[0] : items;
+  var firstData = typeof firstItem === 'string' ? firstItem : JSON.stringify(firstItem);
+  var contentObj = items.length === 1 && firstItem && typeof firstItem === 'object' ? firstItem : { value: firstData };
   var res = await mt.addCloudStorage({
     collection: collection,
+    content: contentObj,
     items: items,
     data: firstData,
   });
+  var ok = checkCloudResultOk(res);
   var data = res && res.data !== undefined ? res.data : res;
   var ids = (data && data.ids) || (res && res.ids) || ((data && data.id) ? [data.id] : ((res && res.id) ? [res.id] : []));
   return {
-    ok: true,
+    ok: ok,
     collection: collection,
     id: ids[0] || (data && data.id) || (res && res.id) || null,
     ids: ids,
@@ -913,15 +992,20 @@ export async function updateCloudStorage(options) {
   var serialized = typeof opts.data === 'string'
     ? opts.data
     : JSON.stringify(opts.data !== undefined ? opts.data : (items[0] || {}));
+  var contentVal = typeof opts.content === 'object' && opts.content
+    ? opts.content
+    : (items[0] && typeof items[0] === 'object' ? items[0] : serialized);
   var res = await mt.updateCloudStorage({
     collection: collection,
-    items: items,
     id: id,
+    content: contentVal,
+    items: items,
     data: serialized,
   });
+  var ok = checkCloudResultOk(res);
   var data = res && res.data !== undefined ? res.data : res;
   return {
-    ok: true,
+    ok: ok,
     collection: collection,
     id: id,
     items: (data && data.items) || items,
@@ -1106,11 +1190,6 @@ export async function exportFile(blob, name) {
         return { ok: true, method: 'saveFile', filePath: (res && res.savedFilePath) || tmp.filePath };
       }
     } catch (e) {}
-  }
-
-  if (typeof shareModalHandler === 'function') {
-    shareModalHandler({ filename: filename, blob: blob });
-    return { ok: true, method: 'shareModal' };
   }
 
   return { ok: false, reason: 'unsupported' };

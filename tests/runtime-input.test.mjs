@@ -9,9 +9,14 @@ import {
   pollGamepadState,
   createPadSuppressState,
   readGamepads,
+  selectPrimaryGamepad,
   syncMuteButtonState,
   playerStyles,
 } from '../src/runtime.js';
+import { Simulation } from '../src/simulation.js';
+import { VfxSystem } from '../src/vfx.js';
+import { unlockWebAudio, createSoundPlayer } from '../src/audio-synth.js';
+import { makeProject } from '../src/model.js';
 import {
   readGamepads as ckReadGamepads,
   syncPadState as ckSyncPadState,
@@ -460,5 +465,107 @@ test('Step 4d: per-button suppression blocks Start/Card(A)/Pause(B,Menu) bleed w
   } finally {
     if (origNav) Object.defineProperty(globalThis, 'navigator', origNav);
     globalThis.requestAnimationFrame = origRaf;
+  }
+});
+
+test('Phase 1: key-locked doors emit localized color key hints and mobile play hint clears touch controls', () => {
+  const notes = [];
+  const fakeSession = {
+    destroyed: false,
+    t: (k, p) => renderTranslate('en', k, p),
+    sim: { goalRemaining: () => 4 },
+    project: { rules: { targetScore: 5 } },
+    note: (msg) => notes.push(msg),
+    showStory: () => {},
+    _triggerCreatureAnim: () => {},
+    _haptic: () => {},
+    showCard: () => {},
+    _playEventSfx: () => {},
+    renderer: { vfx: null },
+  };
+  GameSession.prototype.event.call(fakeSession, { type: 'locked', color: 'blue' });
+  GameSession.prototype.event.call(fakeSession, { type: 'locked', value: 4 });
+  assert.equal(notes[0], 'Needs a blue key to open.');
+  assert.equal(notes[1], 'Find 4 more to open the portal.');
+
+  fakeSession.t = (k, p) => renderTranslate('zh-CN', k, p);
+  GameSession.prototype.event.call(fakeSession, { type: 'locked', color: 'gold' });
+  assert.equal(notes[2], '需要金色钥匙才能开门。');
+
+  assert.ok(playerStyles.includes('@media (max-width:899px), (pointer:coarse){.game-hint{bottom:calc(var(--safe-b,0px) + 136px)'));
+  assert.ok(playerStyles.includes('.game-hint.hint-hidden{opacity:0}'));
+});
+
+test('Pass 2: selectPrimaryGamepad, Simulation show/hide/chest/drive, VFX bullet priority & Audio visibility', () => {
+  // 1. selectPrimaryGamepad prefers standard mapping
+  const nonStd = makePad({ connected: true });
+  nonStd.index = 0; nonStd.mapping = '';
+  const std = makePad({ connected: true });
+  std.index = 1; std.mapping = 'standard';
+  assert.equal(selectPrimaryGamepad([nonStd, std]), std);
+
+  // 2. Simulation show/hide visible sync, chest before collect, analog drive
+  const proj = makeProject('quest', 'en');
+  proj.scenes[0].objects = [
+    { id: 'p1', kind: 'car', x: 0, y: 0, z: 0, scale: 1, visible: true, behaviors: [{ type: 'drive', enabled: true, speed: 6 }] },
+    { id: 'c1', kind: 'chest', x: 0, y: 0, z: 0, scale: 1, visible: true, behaviors: [{ type: 'collect', enabled: true }, { type: 'chest', enabled: true, gives: 'score:3' }] },
+    { id: 'g1', kind: 'crate', group: '门', x: 5, y: 0, z: 5, scale: 1, visible: false, behaviors: [] },
+  ];
+  const sim = new Simulation(proj, 0);
+  const doorObj = sim.objects.find(o => o.id === 'g1');
+  sim.act('show', { group: '门' }, {});
+  assert.equal(doorObj.visible, true);
+  sim.act('hide', { group: '门' }, {});
+  assert.equal(doorObj.visible, false);
+
+  sim.update(0.1, { up: false, down: false, left: false, right: false, moveX: 0.6, moveZ: -0.8 });
+  const chestObj = sim.objects.find(o => o.id === 'c1');
+  assert.equal(chestObj.opened, true, 'Chest opens before collect removes object');
+  assert.ok(Math.hypot(sim.player.x, sim.player.z) > 0, 'Analog moveX/moveZ drives vehicle');
+
+  // 3. VFX bullet-first 180 slot budget
+  const vfx = new VfxSystem('3d');
+  const emittedTypes = [];
+  vfx.emit = (_x, _y, _z, _vx, _vy, _vz, _sz, _col, _l, _g, _d, _b, shape) => { emittedTypes.push(shape); };
+  vfx.syncSimItems(new Array(220).fill({ x: 0, y: 0, z: 0 }), new Array(15).fill({ x: 1, y: 1, z: 1, from: 'player' }));
+  assert.equal(emittedTypes.length, 180);
+  assert.equal(emittedTypes.slice(0, 15).every(s => s === emittedTypes[0]), true, 'First 15 slots reserved for bullets');
+
+  // 4. unlockWebAudio running short-circuit & onVisChange pauses htmlMusic even without _sharedCtx
+  const realAC = globalThis.AudioContext;
+  const realAudio = globalThis.Audio;
+  const realDoc = globalThis.document;
+  let silentBuffers = 0;
+  let visCb = null;
+  let pausedHtml = 0;
+  globalThis.document = {
+    hidden: false,
+    addEventListener(ev, fn) { if (ev === 'visibilitychange') visCb = fn; },
+    removeEventListener() {},
+  };
+  globalThis.Audio = function MockAudio() {
+    this.pause = () => { pausedHtml += 1; };
+    this.play = () => Promise.resolve();
+  };
+  const sp = createSoundPlayer({});
+  sp.startMusic('a1', [{ id: 'a1', kind: 'audio', src: '/local.mp3' }]);
+  globalThis.document.hidden = true;
+  if (visCb) visCb();
+  assert.equal(pausedHtml, 1, 'onVisChange pauses htmlMusic even before _sharedCtx exists');
+  sp.destroy();
+
+  globalThis.AudioContext = function MockAC() {
+    this.state = 'running';
+    this.destination = {};
+    this.createBufferSource = () => { silentBuffers += 1; return { connect() {}, start() {} }; };
+    this.createBuffer = () => ({});
+  };
+  try {
+    unlockWebAudio();
+    assert.equal(silentBuffers, 0, 'unlockWebAudio skips dummy buffer creation when already running');
+  } finally {
+    globalThis.AudioContext = realAC;
+    globalThis.Audio = realAudio;
+    globalThis.document = realDoc;
   }
 });

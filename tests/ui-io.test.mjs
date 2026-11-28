@@ -5,7 +5,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {BANNED_MODERATION_TERMS} from '../src/contracts.js';
+import '../src/starters.js';
+import {BANNED_MODERATION_TERMS, registerPlatform} from '../src/contracts.js';
+import {makeProject, validateProject, imageHeaderDims} from '../src/model.js';
+import {decodeShareCode} from '../src/codec.js';
 import {DICT} from '../src/i18n/ui-io.js';
 import * as exp from '../src/ui/export.js';
 import * as imp from '../src/ui/import.js';
@@ -235,4 +238,175 @@ test('importAssets / importProject / handleRfImport guard paths', async () => {
   const rf = fakeApi();
   await imp.createImporter(rf).handleRfImport({name: 'big.png', kind: 'image', bytes: {byteLength: 9 * 1024 * 1024}, blob: null});
   assert.deepEqual(rf.toasts, ['big.png is larger than 8 MB.']);
+});
+
+test('Phase 1: selectedArtPayload / exportAsset exports custom creature thumbnails instead of generic SVG', async () => {
+  const thumbPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=';
+  const saved = [];
+  const loadedSrcs = [];
+  const realCreate = URL.createObjectURL;
+  const realDoc = globalThis.document;
+  const realImg = globalThis.Image;
+  const realTimeout = globalThis.setTimeout;
+  URL.createObjectURL = () => 'blob:creature-thumb';
+  globalThis.setTimeout = () => 0;
+  globalThis.Image = function MockImage() {
+    this.onload = null;
+    this.onerror = null;
+    Object.defineProperty(this, 'src', {
+      set(v) {
+        loadedSrcs.push(v);
+        this.naturalWidth = 96;
+        this.naturalHeight = 96;
+        if (this.onload) this.onload();
+      },
+    });
+  };
+  globalThis.document = {
+    body: null,
+    createElement(tag) {
+      if (tag === 'canvas') {
+        return {
+          width: 0,
+          height: 0,
+          getContext: () => ({ drawImage() {} }),
+          toBlob: (cb) => cb(new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' })),
+        };
+      }
+      return { setAttribute(k, v) { if (k === 'download') saved.push(v); }, click() {}, remove() {} };
+    },
+  };
+  try {
+    const proj = {
+      id: 'p-cr',
+      name: 'Creature World',
+      mode: '3d',
+      scenes: [{ id: 's1', name: 'S1', objects: [{ id: 'o1', kind: 'creature', assetId: 'cr1', name: 'Mochi', color: '#ff94b8' }] }],
+      assets: [{ id: 'cr1', kind: 'creature', name: 'Mochi', thumb: thumbPng }],
+    };
+    const api = fakeApi({
+      getProject: () => proj,
+      getSelected: () => proj.scenes[0].objects[0],
+    });
+    await exp.createExporter(api).exportAsset();
+    assert.deepEqual(loadedSrcs, [thumbPng]);
+    assert.deepEqual(saved, ['mochi.png']);
+    assert.deepEqual(api.toasts, [EN['export.asset.done']]);
+  } finally {
+    URL.createObjectURL = realCreate;
+    globalThis.document = realDoc;
+    globalThis.Image = realImg;
+    globalThis.setTimeout = realTimeout;
+  }
+});
+
+test('Pass 2: imageHeaderDims blocks oversized headers, saveFile surfaces failure, encodeShareCode keeps Village assets & import guards structured bytes/project switch', async () => {
+  // 1. Oversized PNG & WebP intrinsic header bomb check
+  const bigPng = Buffer.alloc(32);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bigPng, 0);
+  bigPng.writeUInt32BE(13, 8);
+  bigPng.write('IHDR', 12, 'ascii');
+  bigPng.writeUInt32BE(5000, 16);
+  bigPng.writeUInt32BE(5000, 20);
+  const bigWebp = Buffer.alloc(32);
+  bigWebp.write('RIFF', 0, 'ascii');
+  bigWebp.write('WEBP', 8, 'ascii');
+  bigWebp.write('VP8X', 12, 'ascii');
+  bigWebp.writeUIntLE(7999, 24, 3);
+  bigWebp.writeUIntLE(7999, 27, 3);
+  const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=';
+
+  assert.deepEqual(imageHeaderDims('data:image/png;base64,' + bigPng.toString('base64')), {w: 5000, h: 5000});
+  assert.deepEqual(imageHeaderDims('data:image/webp;base64,' + bigWebp.toString('base64')), {w: 8000, h: 8000});
+  assert.deepEqual(imageHeaderDims(tinyPng), {w: 1, h: 1});
+
+  const validated = validateProject({
+    format: 'soulcode', id: 'p-dims', version: 2, name: 'Test', mode: '2d',
+    scenes: [{id: 's1', name: 'S1', theme: 'forest', objects: []}],
+    assets: [
+      {id: 'bad1', kind: 'image', name: 'Bomb PNG', src: 'data:image/png;base64,' + bigPng.toString('base64'), width: 32, height: 32},
+      {id: 'bad2', kind: 'image', name: 'Bomb WebP', src: 'data:image/webp;base64,' + bigWebp.toString('base64'), width: 32, height: 32},
+      {id: 'good1', kind: 'image', name: 'Ok', src: tinyPng, width: 1, height: 1},
+    ],
+  });
+  assert.deepEqual(validated.assets.map(a => a.id), ['good1']);
+
+  // 2. Cozy Village showExport emits complete share code with creature + voxel assets & saveFile res.ok===false errors cleanly
+  const village = makeProject('village', 'en');
+  const controls = {};
+  let modalHtml = '';
+  const api = fakeApi({
+    getProject: () => village,
+    getScene: () => village.scenes[0],
+    showModal(_eyebrow, html) { modalHtml = html; },
+    $: sel => controls[sel] || (controls[sel] = {onclick: null, disabled: false}),
+  });
+  registerPlatform({sdk: {isXhsEnv: () => true, exportFile: async () => ({ok: false, error: 'cancelled'})}});
+  try {
+    exp.createExporter(api).showExport();
+    const m = /id="export-share-code"[^>]*>([^<]+)</.exec(modalHtml);
+    assert.ok(m && m[1].startsWith('SOUL1:'), 'Expected populated SOUL1 share code');
+    const roundTripped = validateProject(decodeShareCode(m[1]));
+    assert.ok(roundTripped.assets.some(a => a.kind === 'voxel'), 'Complete share code keeps voxel asset');
+    assert.ok(roundTripped.assets.some(a => a.kind === 'creature'), 'Complete share code keeps creature asset');
+
+    await controls['#export-project'].onclick();
+    await new Promise(r => setTimeout(r, 15));
+    assert.ok(api.toasts.includes(EN['export.err.file']), 'res.ok===false triggers export error toast instead of saved');
+  } finally {
+    registerPlatform({sdk: null});
+  }
+
+  // 3. Importer structured asset byte accounting & async project-switch guard
+  const fullProj = {
+    id: 'p-full', name: 'Full', scenes: [{id: 's1', name: 'S1', objects: [], map: {width: 16, depth: 16, tileset: 'forest', blocks: [], tiles: []}}],
+    camera: {preset: 'iso'},
+    assets: [{id: 'c1', kind: 'creature', src: '', creature: {clay: {data: 'A'.repeat(40 * 1024 * 1024 - 80)}}}],
+  };
+  const apiFull = fakeApi({getProject: () => fullProj, getScene: () => fullProj.scenes[0]});
+  const impFull = imp.createImporter(apiFull);
+  await impFull.handleRfImport({kind: 'audio', name: 'beep.wav', mime: 'audio/wav', bytes: new Uint8Array(200).buffer, blob: new Blob([new Uint8Array(200)])});
+  assert.ok(apiFull.toasts.some(msg => msg.includes('full') || msg.includes('40 MB')), 'Structured creature bytes count toward 40 MB budget');
+
+  let liveProj = {id: 'proj-A', name: 'A', scenes: [{id: 's1', name: 'S1', objects: [], map: {width: 16, depth: 16, tileset: 'forest', blocks: [], tiles: []}}], camera: {preset: 'iso'}, assets: []};
+  let changeCalls = 0;
+  const apiSwitch = fakeApi({
+    getProject: () => liveProj,
+    getScene: () => liveProj.scenes[0],
+    change(fn) { changeCalls += 1; fn(); },
+  });
+  await imp.createImporter(apiSwitch).handleRfImport({
+    kind: 'audio', name: 'late.wav', mime: 'audio/wav', bytes: new Uint8Array(32).buffer,
+    blob: { async text() { return ''; }, async arrayBuffer() { return new Uint8Array(32).buffer; } },
+  });
+  assert.equal(changeCalls, 1);
+
+  liveProj = {id: 'proj-A', name: 'A', scenes: [{id: 's1', name: 'S1', objects: [], map: {width: 16, depth: 16, tileset: 'forest', blocks: [], tiles: []}}], camera: {preset: 'iso'}, assets: []};
+  let lateCalls = 0;
+  const apiSwitch2 = fakeApi({
+    getProject: () => liveProj,
+    getScene: () => liveProj.scenes[0],
+    change(fn) { lateCalls += 1; fn(); },
+  });
+  const realFileReader = globalThis.FileReader;
+  globalThis.FileReader = function MockFR() {
+    this.onload = null;
+    this.readAsDataURL = () => {
+      liveProj = {id: 'proj-B', name: 'B', scenes: [{id: 's2', name: 'S2', objects: [], map: {width: 16, depth: 16, tileset: 'forest', blocks: [], tiles: []}}], camera: {preset: 'iso'}, assets: []};
+      this.result = 'data:image/png;base64,' + 'A'.repeat(20);
+      setTimeout(() => this.onload && this.onload(), 5);
+    };
+  };
+  const realDoc2 = globalThis.document;
+  const realImg2 = globalThis.Image;
+  globalThis.Image = function MockIm() { Object.defineProperty(this, 'src', {set() { this.width = 4; this.height = 4; setTimeout(() => this.onload && this.onload(), 5); }}); };
+  globalThis.document = {createElement: () => ({width: 4, height: 4, getContext: () => ({drawImage() {}}), toDataURL: () => tinyPng})};
+  try {
+    await imp.createImporter(apiSwitch2).handleRfImport({kind: 'image', name: 'pic.png', mime: 'image/png', bytes: new Uint8Array(32).buffer, blob: new Blob([new Uint8Array(32)])});
+    assert.equal(lateCalls, 0, 'Async project switch aborts RF import commit without mutating proj-B');
+  } finally {
+    globalThis.FileReader = realFileReader;
+    globalThis.document = realDoc2;
+    globalThis.Image = realImg2;
+  }
 });

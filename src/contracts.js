@@ -111,7 +111,7 @@ export const MODEL_FORMATS = F(['glb', 'gltf', 'obj', 'clai']);
 export const SCORE_MODES = F(['scene', 'global']);
 
 // ---------------------------------------------------------------------------
-// 3. Object Kinds (42), Keys, Merge Ladder & Terrain Shapes/Tilesets
+// 3. Object Kinds (43), Keys, Merge Ladder & Terrain Shapes/Tilesets
 // ---------------------------------------------------------------------------
 
 // First 15 preserve exact v1 KINDS order; 27 v2 procedural/studio kinds follow.

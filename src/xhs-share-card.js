@@ -122,9 +122,13 @@ export function renderShareCardDataUrl(options) {
   var shareCode = typeof opts.shareCode === 'string' ? opts.shareCode : '';
   if (!shareCode && opts.shareCode === undefined) {
     try {
-      shareCode = encodeShareCodeFallback(project, { stripAssets: true });
+      shareCode = encodeShareCodeFallback(project);
     } catch (e) {
-      shareCode = '';
+      try {
+        shareCode = encodeShareCodeFallback(project, { stripAssets: true });
+      } catch (e2) {
+        shareCode = '';
+      }
     }
   }
 
@@ -161,7 +165,25 @@ export function renderShareCardDataUrl(options) {
   ctx.font = '700 28px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
   ctx.fillText(lang === 'en' ? 'SOULCODE STUDIO' : '灵码工坊 · SOULCODE', 78, 108);
 
-  var modeLabel = String((project.mode || '3d')).toUpperCase() + ' · ' + String(project.genre || 'WORLD').toUpperCase();
+  var XHS_GENRE_ZH = {
+    quest: '冒险',
+    village: '小镇',
+    platformer: '跑酷',
+    racing: '竞速',
+    shooter: '射击',
+    dungeon: '地牢',
+    merge: '合成',
+    duel: '首领战',
+    story: '剧情',
+    sandbox: '沙盒',
+    blank: '空白',
+    world: '世界',
+  };
+  var genreKey = String(project.genre || 'world').toLowerCase();
+  var genreLabel = lang === 'en'
+    ? String(project.genre || 'WORLD').toUpperCase()
+    : (XHS_GENRE_ZH[genreKey] || String(project.genre || '世界').toUpperCase());
+  var modeLabel = String((project.mode || '3d')).toUpperCase() + ' · ' + genreLabel;
   ctx.font = '700 24px system-ui, sans-serif';
   var mWidth = Math.max(160, ctx.measureText(modeLabel).width + 44);
   drawRoundedRect(ctx, 1002 - mWidth, 72, mWidth, 48, 24);
@@ -333,9 +355,13 @@ export function openShareCardModal(ctx) {
 
   var shareCode = '';
   try {
-    shareCode = encodeShareCodeFallback(project, { stripAssets: true });
+    shareCode = encodeShareCodeFallback(project);
   } catch (e) {
-    shareCode = '';
+    try {
+      shareCode = encodeShareCodeFallback(project, { stripAssets: true });
+    } catch (e2) {
+      shareCode = '';
+    }
   }
 
   var posterDataUrl = renderShareCardDataUrl({
@@ -419,10 +445,24 @@ export function openShareCardModal(ctx) {
 
   var closeBtn = dlg.querySelector('#xhs-share-close');
   var closeModal = function () {
-    if (typeof dlg.close === 'function') dlg.close();
-    else dlg.removeAttribute('open');
+    if (typeof dlg.close === 'function' && dlg.open) {
+      try { dlg.close(); } catch (e) {}
+    }
+    dlg.removeAttribute('open');
+    if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
   };
   if (closeBtn) closeBtn.onclick = closeModal;
+  dlg.addEventListener('close', function () {
+    if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+  });
+  dlg.addEventListener('click', function (e) {
+    if (e.target === dlg) {
+      var r = dlg.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) {
+        closeModal();
+      }
+    }
+  });
 
   var postNoteBtn = dlg.querySelector('#xhs-post-note-btn');
   if (postNoteBtn) {
@@ -485,15 +525,17 @@ export function openShareCardModal(ctx) {
   var importBtn = dlg.querySelector('#xhs-import-code-btn');
   var importInput = dlg.querySelector('#xhs-import-code-input');
   if (importBtn && importInput) {
-    importBtn.onclick = function () {
+    importBtn.onclick = async function () {
       try {
         var rawCode = importInput.value.trim();
         var decoded = decodeShareCodeFallback(rawCode);
         if (typeof opts.onImportProject === 'function') {
-          opts.onImportProject(decoded);
+          var ok = await opts.onImportProject(decoded);
+          if (ok !== false) closeModal();
+        } else {
+          toast(tRednote('share.importSuccess', lang));
+          closeModal();
         }
-        toast(tRednote('share.importSuccess', lang));
-        closeModal();
       } catch (e) {
         toast(tRednote('share.importError', lang));
       }

@@ -640,7 +640,7 @@ function createCreatureMaterial(flipTex, totalFrames, hasFlip, onMaterial, frame
   });
   mat.userData.uFlipRect = uFlipRect;
   mat.userData.uFlipMap = uFlipMap;
-  mat.customProgramCacheKey = function () { return 'sc-creature-flip-v1'; };
+  mat.customProgramCacheKey = function () { return 'sc-creature-flip-v2'; };
   mat.onBeforeCompile = function (shader) {
     shader.uniforms.uFlipMap = uFlipMap;
     shader.uniforms.uFlipRect = uFlipRect;
@@ -679,8 +679,9 @@ function createCreatureMaterial(flipTex, totalFrames, hasFlip, onMaterial, frame
         '#include <color_fragment>',
         [
           '#include <color_fragment>',
-          'if ( uFlipRect.z > 0.5 && vFlipMask > 0.01 && vFlipUv.x >= 0.0 && vFlipUv.x <= 1.0 && vFlipUv.y >= 0.0 && vFlipUv.y <= 1.0 ) {',
-          '  vec2 scFlipCoord = vec2( uFlipRect.x + clamp( vFlipUv.x, 0.0, 1.0 ) * uFlipRect.y, clamp( vFlipUv.y, 0.0, 1.0 ) );',
+          'if ( uFlipRect.z > 0.5 && vFlipMask > 0.01 && vFlipUv.x >= 0.0 && vFlipUv.x <= 2.0 && vFlipUv.y >= 0.0 && vFlipUv.y <= 1.0 ) {',
+          '  float scFlipWx = vFlipUv.x > 1.0 ? fract( vFlipUv.x ) : clamp( vFlipUv.x, 0.0, 1.0 );',
+          '  vec2 scFlipCoord = vec2( uFlipRect.x + scFlipWx * uFlipRect.y, clamp( vFlipUv.y, 0.0, 1.0 ) );',
           '  vec4 scFlipCol = texture2D( uFlipMap, scFlipCoord );',
           '  float scFlipA = scFlipCol.a * clamp( vFlipMask, 0.0, 1.0 ) * uFlipRect.w;',
           '  diffuseColor.rgb = mix( diffuseColor.rgb, scFlipCol.rgb, scFlipA );',
@@ -1165,6 +1166,8 @@ export function attachCreatureToGroup(group, obj, asset, opts) {
   // Flipnote texture lease: validate intrinsic header dimensions (<= 128*16 x 128) & charge actual RGBA pixel bytes
   const maxFlipW = FORGE_LIMITS.maxFlipSize * FORGE_LIMITS.maxFlipFrames;
   const maxFlipH = FORGE_LIMITS.maxFlipSize;
+  let mat = null;
+  let oversizedTex = false;
   let texLease = null;
   let flipTex = null;
   let hasFlip = Boolean(flipData && typeof flipData.src === 'string' && flipData.src.length > 0);
@@ -1216,6 +1219,7 @@ export function attachCreatureToGroup(group, obj, asset, opts) {
             const iw = (img && (img.naturalWidth || img.width)) || 0;
             const ih = (img && (img.naturalHeight || img.height)) || 0;
             if (iw > maxFlipW || ih > maxFlipH) {
+              oversizedTex = true;
               loadedTex.image = { data: new Uint8Array(4), width: 1, height: 1 };
               loadedTex.needsUpdate = true;
               if (mat && mat.userData && mat.userData.uFlipRect) {
@@ -1243,9 +1247,21 @@ export function attachCreatureToGroup(group, obj, asset, opts) {
       }
     );
     flipTex = texLease.value;
+    if (flipTex && flipTex.image) {
+      const cachedW = flipTex.image.naturalWidth || flipTex.image.width || 0;
+      const cachedH = flipTex.image.naturalHeight || flipTex.image.height || 0;
+      if (cachedW > maxFlipW || cachedH > maxFlipH) {
+        oversizedTex = true;
+      } else if (cachedW >= flipFrames) {
+        flipMeta.frameWidth = Math.max(1, Math.round(cachedW / flipFrames));
+      }
+    }
   }
 
-  const mat = createCreatureMaterial(flipTex, flipFrames, hasFlip, onMaterial, flipMeta.frameWidth);
+  mat = createCreatureMaterial(flipTex, flipFrames, hasFlip && !oversizedTex, onMaterial, flipMeta.frameWidth);
+  if (oversizedTex && mat && mat.userData && mat.userData.uFlipRect) {
+    mat.userData.uFlipRect.value.z = 0;
+  }
   const skinned = new THREE.SkinnedMesh(geo, mat);
   skinned.castShadow = true;
   skinned.receiveShadow = true;
@@ -1387,25 +1403,28 @@ export function drawCreature2d(ctx, obj, asset, t, x, y, size) {
   let sx = 1;
   let sy = 1;
   let bob = 0;
+  let tilt = 0;
   if (anim.slot === 'walk') {
     bob = -Math.abs(Math.sin(time * 9.5)) * r * 0.16;
     sy = 1 + Math.abs(Math.sin(time * 9.5)) * 0.08;
     sx = 1 / Math.sqrt(sy);
+    tilt = Math.sin(time * 9.5) * 0.08;
   } else if (anim.slot === 'jump') {
     sy = 1.14;
     sx = 0.88;
   } else if (anim.slot === 'emote') {
     bob = -Math.abs(Math.sin(time * 7)) * r * 0.12;
+  } else if (o.animState === 'hurt') {
+    tilt = -0.14;
   } else {
     sy = 1 + Math.sin(time * 2.6) * 0.04;
     sx = 1 - Math.sin(time * 2.6) * 0.02;
   }
 
   ctx.save();
-  ctx.translate(x || 0, (y || 0) + bob);
-  ctx.scale(sx, sy);
-
-  // Soft ground contact shadow
+  // Grounded contact shadow (stays anchored at ground y while body bounces)
+  ctx.save();
+  ctx.translate(x || 0, y || 0);
   ctx.fillStyle = 'rgba(12,20,34,0.28)';
   ctx.beginPath();
   if (typeof ctx.ellipse === 'function') {
@@ -1414,11 +1433,16 @@ export function drawCreature2d(ctx, obj, asset, t, x, y, size) {
     ctx.arc(0, r * 0.72, r * 0.45, 0, Math.PI * 2);
   }
   ctx.fill();
+  ctx.restore();
 
-  // If creature has a pre-rendered thumbnail and no animated flipnote strip, draw thumb
+  ctx.translate(x || 0, (y || 0) + bob);
+  const dirSign = o.facing && o.facing < 0 ? -1 : 1;
+  ctx.scale(dirSign * sx, sy);
+  if (tilt !== 0 && typeof ctx.rotate === 'function') ctx.rotate(tilt);
+
   const flipImg = flip && flip.src ? getCached2dImage(flip.src) : null;
   const flipReady = Boolean(flipImg && flipImg.complete && flipImg.naturalWidth > 0);
-  const thumbImg = !flipReady && asset && asset.thumb ? getCached2dImage(asset.thumb) : null;
+  const thumbImg = asset && asset.thumb ? getCached2dImage(asset.thumb) : null;
   const thumbReady = Boolean(thumbImg && thumbImg.complete && thumbImg.naturalWidth > 0);
 
   if (thumbReady) {

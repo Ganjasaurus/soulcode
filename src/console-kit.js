@@ -108,9 +108,11 @@ export function syncPadState() {
   const pads = list();
   const p = pads.find((g) => g.mapping === 'standard') || pads[0];
   if (!p) {
+    S.padKey = '';
     S.prev.length = 0;
     return;
   }
+  S.padKey = (p.index !== undefined ? p.index : 0) + '|' + (p.id || '');
   for (let i = 0; i < BUTTONS.length; i++) {
     const b = p.buttons && p.buttons[i];
     S.prev[i] = b ? (typeof b === 'object' ? Boolean(b.pressed || b.value > 0.5) : b > 0.5) : false;
@@ -135,7 +137,13 @@ export function onPad(cb) { S.subs.add(cb); return () => S.subs.delete(cb); }
 function read() {
   const pads = list();
   const p = pads.find((g) => g.mapping === 'standard') || pads[0];
-  if (!p) return null;
+  if (!p) {
+    S.padKey = '';
+    S.prev.length = 0;
+    return null;
+  }
+  const nextKey = (p.index !== undefined ? p.index : 0) + '|' + (p.id || '');
+  if (nextKey !== S.padKey) syncPadState();
   const st = { id: p.id, mapping: p.mapping, held: {}, pressed: {}, released: {} };
   BUTTONS.forEach((name, i) => {
     const b = p.buttons && p.buttons[i];

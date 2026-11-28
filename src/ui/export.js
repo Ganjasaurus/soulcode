@@ -2,6 +2,7 @@
 // createExporter(api) -> { showExport, exportGame, exportAsset, slug }. Pure helpers are exported for tests.
 // Files reach the user only through exportFile(blob, name); the player source comes from the lazy pack.
 import {exportGroupToGLB} from '../renderer.js';
+import {renderVoxel2dThumb} from '../models3d.js';
 import {RF_APPS, sendToRfApp} from '../rf-bridge.js';
 import * as artMod from '../art.js';
 import {exportFile} from '../export-file.js';
@@ -134,20 +135,30 @@ export function createExporter(api) {
   const sendPack = api.sendToRfApp || sendToRfApp;
 
   const saveFile = function (blob, name) {
-    return Promise.resolve(exportFile(blob, name));
+    return Promise.resolve(exportFile(blob, name)).then(function (res) {
+      if (res && res.ok === false) {
+        throw new Error((res && res.error) || 'export failed');
+      }
+      return res;
+    });
   };
 
   async function captureScreenshotPayload() {
     const renderer = api.getRenderer(), project = api.getProject();
-    renderer.draw(api.getScene().objects, performance.now() / 1000);
-    const src = renderer.canvas;
+    let src;
+    if (typeof renderer.captureFrame === 'function') {
+      src = renderer.captureFrame();
+    } else {
+      renderer.draw(api.getScene().objects, performance.now() / 1000);
+      src = renderer.canvas;
+    }
     const c = document.createElement('canvas');
-    c.width = Math.max(1, src.width || 800);
-    c.height = Math.max(1, src.height || 600);
+    c.width = Math.max(1, (src && src.width) || 800);
+    c.height = Math.max(1, (src && src.height) || 600);
     const ct = c.getContext('2d');
     ct.fillStyle = '#14222b';
     ct.fillRect(0, 0, c.width, c.height);
-    ct.drawImage(src, 0, 0, c.width, c.height);
+    if (src) ct.drawImage(src, 0, 0, c.width, c.height);
     const blob = await canvasToBlob(c);
     return {blob: blob, mime: 'image/png', name: slug(project.name) + '-screenshot.png'};
   }
@@ -159,8 +170,10 @@ export function createExporter(api) {
     if (o.kind === 'image') {
       const im = await loadImage((asset && asset.src) || '');
       canvas = drawToCanvas(im, im.naturalWidth, im.naturalHeight);
-    } else if (o.kind === 'model' && asset && asset.thumb) {
+    } else if ((o.kind === 'model' || o.kind === 'creature' || o.kind === 'voxel') && asset && asset.thumb) {
       canvas = drawToCanvas(await loadImage(asset.thumb), 512, 512);
+    } else if (o.kind === 'voxel' && asset && asset.voxel) {
+      canvas = renderVoxel2dThumb(asset.voxel, 512) || (await artToCanvas(o.kind, o.color, 512));
     } else {
       canvas = await artToCanvas(o.kind, o.color, 512);
     }
@@ -203,7 +216,12 @@ export function createExporter(api) {
       return '<button class="export-card" id="' + id + '">' + icon(ic) + '<span><strong>' + title + '</strong><small>' + note + '</small></span>' + icon('chevron', 'chev') + '</button>';
     };
     let shareCode = '';
-    try { shareCode = encodeShareCode(project, {stripAssets: true}); } catch (e) { shareCode = ''; }
+    try {
+      shareCode = encodeShareCode(project);
+    } catch (e) {
+      try { shareCode = encodeShareCode(project, {stripAssets: true}); } catch (e2) { shareCode = ''; }
+    }
+    const hasRfApps = Object.keys(RF_APPS).length > 0;
     const html = '<h2>' + esc(t('export.title')) + '</h2><p class="subtitle">' + esc(t('export.subtitle')) + '</p>'
       + card('export-share-card', 'sparkles', esc(t('export.card.poster')), esc(t('export.card.poster.note')))
       + card('export-html', 'gamepad', esc(t('export.card.game')), esc(t('export.card.game.l1')) + '<br>' + esc(t('export.card.game.l2')))
@@ -212,12 +230,15 @@ export function createExporter(api) {
       + '<div class="send-bridge-section"><div class="section-label">' + esc(t('export.code.label')) + '</div>'
       + '<textarea id="export-share-code" class="text-input" rows="2" readonly aria-label="' + esc(t('export.code.label')) + '">' + esc(shareCode) + '</textarea>'
       + '<div class="inline-row" style="margin-top:8px"><input id="import-share-code-input" class="text-input" placeholder="' + esc(t('export.code.placeholder')) + '" aria-label="' + esc(t('export.code.placeholder')) + '"><button type="button" class="button" id="import-share-code-btn">' + esc(t('export.code.load')) + '</button></div></div>'
-      + '<div class="send-bridge-section"><div class="section-label">' + esc(t('export.send.label')) + '</div>'
-      + group(esc(t('export.send.screenshot')), chips('data-send-screenshot', ['fotoe', 'ripperclip', 'littleloop']))
-      + (sel ? group(esc(t('export.send.sprite', {name: sel.name})), chips('data-send-sprite', ['fotoe', 'flipbook', 'zaypen', 'masque', 'ripperclip'])) : '')
-      + (selModelAsset ? group(esc(t('export.send.model', {name: sel.name})), chip('data-send-model', 'masque')) : '')
-      + (activeAudio ? group(esc(t('export.send.audio', {name: activeAudio.name})), chips('data-send-audio', ['ripperclip', 'flipbook', 'glyphnote'])) : '')
-      + '</div><p class="dialog-note">' + esc(t('export.note')) + '</p>';
+      + (hasRfApps
+        ? '<div class="send-bridge-section"><div class="section-label">' + esc(t('export.send.label')) + '</div>'
+          + group(esc(t('export.send.screenshot')), chips('data-send-screenshot', ['fotoe', 'ripperclip', 'littleloop']))
+          + (sel ? group(esc(t('export.send.sprite', {name: sel.name})), chips('data-send-sprite', ['fotoe', 'flipbook', 'zaypen', 'masque', 'ripperclip'])) : '')
+          + (selModelAsset ? group(esc(t('export.send.model', {name: sel.name})), chip('data-send-model', 'masque')) : '')
+          + (activeAudio ? group(esc(t('export.send.audio', {name: activeAudio.name})), chips('data-send-audio', ['ripperclip', 'flipbook', 'glyphnote'])) : '')
+          + '</div>'
+        : '')
+      + '<p class="dialog-note">' + esc(t('export.note')) + '</p>';
     api.showModal(t('export.eyebrow'), html);
     const shareCardBtn = $('#export-share-card');
     if (shareCardBtn) {
