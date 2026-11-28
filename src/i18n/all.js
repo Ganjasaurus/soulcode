@@ -8,6 +8,7 @@ import * as logic from './logic.js';
 import * as render from './render.js';
 import * as studios from './studios.js';
 import * as rednote from './rednote.js';
+import * as forge from './forge.js';
 
-const pick = mod => mod.DICT || mod.default || mod.REDNOTE_I18N || null;
-export const ALL_DICTS = [ui, catalog, logicUi, io, logic, render, studios, rednote].map(pick).filter(Boolean);
+const pick = function (mod) { return mod.DICT || mod.default || mod.REDNOTE_I18N || null; };
+export const ALL_DICTS = [ui, catalog, logicUi, io, logic, render, studios, rednote, forge].map(pick).filter(Boolean);
