@@ -710,7 +710,7 @@ export function openCreatureForge(ctx) {
   if (clayEng && typeof clayEng.createClayVolume === 'function') {
     try {
       if (clayState.data && typeof clayEng.decodeClayVolume === 'function') {
-        clayField = clayEng.decodeClayVolume(clayState.data);
+        clayField = clayEng.decodeClayVolume(initClay && initClay.data ? initClay : clayState);
       } else {
         clayField = clayEng.createClayVolume(clayState.preset, clayState.gridSize, clayState.palette);
         if (clayState.strokes.length && typeof clayEng.applyClayStroke === 'function') {
@@ -1924,7 +1924,7 @@ export function openCreatureForge(ctx) {
       '  <span class="cf-puppet-hint">' + esc(tr('forge.mocap.dragHint', 'Drag to tilt & wave · Double-tap boost', '拖动摆头挥手 · 双击欢呼')) + '</span>',
       '</div>',
       '<div class="cf-mocap-row">',
-      '  <button type="button" id="forge-gyro-toggle" class="toggle" aria-pressed="' + String(gyroEnabled) + '"><i></i>' + esc(tr('forge.mocap.gyro', 'Tilt / Gyroscope', '手机倾斜操控')) + '</button>',
+      '  <button type="button" id="forge-gyro-toggle" class="toggle" aria-pressed="' + String(gyroEnabled) + '"><i></i>' + esc(tr('forge.mocap.gyro', 'Tilt / Gyro', '手机倾斜操控')) + '</button>',
       '  <button type="button" id="forge-puppet-boost" class="cf-chip' + (puppet.boost ? ' active' : '') + '">' + esc(tr('forge.mocap.cheer', 'Cheer!', '欢呼！')) + '</button>',
       '</div>',
       '<div class="cf-sec-label">' + esc(tr('forge.mocap.expressions', 'EXPRESSIONS', '表情切换')) + '</div>',
@@ -2143,7 +2143,11 @@ export function openCreatureForge(ctx) {
     if (clayField && clayEng && typeof clayEng.encodeClayVolume === 'function' && clayState.strokes.length > 0) {
       try {
         const enc = clayEng.encodeClayVolume(clayField);
-        if (typeof enc === 'string' && enc.length < 140 * 1024) clayOut.data = enc;
+        if (enc && typeof enc === 'object' && typeof enc.data === 'string' && enc.data.length < 140 * 1024) {
+          Object.assign(clayOut, enc);
+        } else if (typeof enc === 'string' && enc.length < 140 * 1024) {
+          clayOut.data = enc;
+        }
       } catch (e) { /* keep compact descriptor */ }
     }
 

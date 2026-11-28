@@ -4,21 +4,34 @@
 
 import * as THREE from 'three';
 import { FORGE_LIMITS, FLIP_EXPRESSIONS, CLIP_SLOTS } from './contracts.js';
+import { memoryManager as defaultMemoryManager } from './memory-manager.js';
+import {
+  decodeClayVolume as defaultDecodeClayVolume,
+  createClayVolume as defaultCreateClayVolume,
+  applyClayStroke as defaultApplyClayStroke,
+  buildClayMeshData as defaultBuildClayMeshData,
+} from './forge/clay-engine.js';
+import {
+  buildRigPreset as defaultBuildRigPreset,
+  computeSkinWeights as defaultComputeSkinWeights,
+  evaluateRigPose as defaultEvaluateRigPose,
+  decodeClip as defaultDecodeClip,
+} from './forge/rig-engine.js';
 
 // ---------------------------------------------------------------------------
-// Engine DI Registry (wired in Step 3 integration; works standalone via procedural fallback)
+// Engine DI Registry (wired to core SDF clay, rig & memory engines; overridable in tests)
 // ---------------------------------------------------------------------------
 
 const _engineDeps = {
-  memoryManager: null,
-  decodeClayVolume: null,
-  createClayVolume: null,
-  applyClayStroke: null,
-  buildClayMeshData: null,
-  buildRigPreset: null,
-  computeSkinWeights: null,
-  evaluateRigPose: null,
-  decodeClip: null,
+  memoryManager: defaultMemoryManager,
+  decodeClayVolume: defaultDecodeClayVolume,
+  createClayVolume: defaultCreateClayVolume,
+  applyClayStroke: defaultApplyClayStroke,
+  buildClayMeshData: defaultBuildClayMeshData,
+  buildRigPreset: defaultBuildRigPreset,
+  computeSkinWeights: defaultComputeSkinWeights,
+  evaluateRigPose: defaultEvaluateRigPose,
+  decodeClip: defaultDecodeClip,
 };
 
 export function registerCreatureEngine(deps) {
@@ -466,7 +479,7 @@ function resolveClayMeshData(creature, fallbackColor) {
         field = _engineDeps.decodeClayVolume(clay);
       } else if (clay && typeof clay === 'object') {
         if (clay.data && typeof clay.data === 'string' && _engineDeps.decodeClayVolume) {
-          field = _engineDeps.decodeClayVolume(clay.data);
+          field = _engineDeps.decodeClayVolume(clay);
         } else if (clay.encoded && typeof clay.encoded === 'string' && _engineDeps.decodeClayVolume) {
           field = _engineDeps.decodeClayVolume(clay.encoded);
         } else if (clay.preset && _engineDeps.decodeClayVolume) {
