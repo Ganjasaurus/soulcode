@@ -258,9 +258,11 @@ test('starters.js builds all 10 bilingual starters and preserves all v1 regressi
   assert.equal(story.rules.targetScore, 0);
 
   const village = startersMod.makeProject('village', 'zh-CN');
-  assert.equal(village.assets.length, 1);
+  assert.equal(village.assets.length, 2);
   assert.equal(village.assets[0].kind, 'voxel');
   assert.ok(JSON.stringify(village.assets[0].voxel).length < LIMITS.voxelBytes);
+  assert.equal(village.assets[1].kind, 'creature');
+  assert.equal(village.assets[1].name, '团子精灵');
 
   // Sky Steps platformer traversability check (matches tests/world.test.mjs:21)
   const plat = startersMod.makeProject('platformer', 'en');

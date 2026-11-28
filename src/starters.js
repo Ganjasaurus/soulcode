@@ -12,6 +12,7 @@ import {
 } from './contracts.js';
 import { defaultMap } from './terrain.js';
 import { makeVoxelStamp } from './voxel-studio.js';
+import { makeShowcaseCreature } from './forge/flipnote-canvas.js';
 
 export { STARTER_IDS };
 
@@ -64,6 +65,7 @@ const KIND_DEFAULTS = {
   sparkles: { en: 'Stardust', zh: '星尘', color: '#6beaff', beh: ['particles'] },
   button: { en: 'Story button', zh: '故事按钮', color: '#48d8e8', beh: ['talk'] },
   voxel: { en: 'Voxel toy', zh: '积木模型', color: '#69dfef', beh: ['solid'] },
+  creature: { en: 'Mochi', zh: '团子精灵', color: '#ff9ec4', beh: ['wander', 'talk'] },
 };
 
 function makeBehavior(type, overrides = {}) {
@@ -610,7 +612,7 @@ export function makeProject(type = 'quest', lang = 'en') {
     };
     p.scenes = [a, b, c];
   } else if (genre === 'village') {
-    // Crumpet Cove / Fizzy Business cozy sandbox with built-in <1.4KB Voxel Cottage!
+    // Crumpet Cove / Fizzy Business cozy sandbox with built-in <1.4KB Voxel Cottage + Mochi Creature!
     p.music = 'theme:moonlight';
     p.rules.lives = 5;
     p.rules.targetScore = 4;
@@ -621,11 +623,19 @@ export function makeProject(type = 'quest', lang = 'en') {
       kind: 'voxel',
       voxel: makeVoxelStamp('cottage'),
     });
+    const mochiAsset = makeShowcaseCreature(lang);
+    p.assets.push(mochiAsset);
     const objs = [
       makeObj('hero', -1.5, 2.5, {}, isZh),
       makeObj('puppy', -3.2, 2.8, {
         name: isZh ? '跟屁虫小狗' : 'Pip the Pup',
         behaviors: [makeBehavior('follow', { speed: 2.2 })],
+      }, isZh),
+      makeObj('creature', 1.6, 1.8, {
+        name: mochiAsset.name,
+        assetId: mochiAsset.id,
+        color: '#ff9ec4',
+        behaviors: [makeBehavior('wander', { speed: 1.3 }), makeBehavior('talk')],
       }, isZh),
       makeObj('voxel', 0, -2.6, {
         name: isZh ? '积木茶屋' : 'Voxel Tea House',

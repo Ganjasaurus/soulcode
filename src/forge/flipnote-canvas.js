@@ -1,0 +1,1196 @@
+// Multi-layer Flipnote Animated Texture Studio & Mochi Showcase Creature Factory.
+// Pure Canvas2D + pure-JS PNG strip baker: zero OffscreenCanvas, zero fetch, zero URL literals, Chrome 61 ES2017 safe.
+
+import {
+  FORGE_LIMITS,
+  FLIP_BRUSHES,
+  FLIP_PROJECTIONS,
+  FLIP_EXPRESSIONS,
+} from '../contracts.js';
+import { deflateRaw, crc32 } from '../codec.js';
+import { rgba, rgbaToHex } from '../pixels.js';
+import { icon as defaultIcon, esc as defaultEsc } from '../art.js';
+
+export { FLIP_BRUSHES, FLIP_PROJECTIONS, FLIP_EXPRESSIONS };
+
+const clampNum = function (v, a, b) {
+  return Math.max(a, Math.min(b, v));
+};
+
+const makeUid = function () {
+  return Math.random().toString(36).slice(2, 10);
+};
+
+// Classic 4x4 Bayer ordered dither threshold table (0..15)
+const BAYER_4X4 = [
+  0, 8, 2, 10,
+  12, 4, 14, 6,
+  3, 11, 1, 9,
+  15, 7, 13, 5,
+];
+
+export const FLIP_PALETTE = [
+  '#231c2e', '#ffffff', '#ff5983', '#ff9ec4',
+  '#41d9f2', '#3b7cff', '#ffe066', '#ff9248',
+  '#4cd495', '#a985ff', '#8f5d46', '#94a8b8',
+];
+
+export const LAYER_IDS = ['fill', 'ink', 'fx'];
+
+// Supports both integer levels (0=empty, 1=25%, 2=50%, 3=75%, 4=100% solid) and float [0..1] density.
+export function bayerDitherMask(x, y, level) {
+  const lv = Number(level);
+  if (!Number.isFinite(lv) || lv <= 0) return false;
+  let threshold;
+  if (lv > 0 && lv < 1) {
+    threshold = lv * 16;
+  } else if (lv >= 1 && lv <= 4) {
+    threshold = lv * 4;
+  } else {
+    threshold = clampNum(lv, 0, 16);
+  }
+  if (threshold >= 16) return true;
+  const idx = ((y & 3) << 2) | (x & 3);
+  return BAYER_4X4[idx] < threshold;
+}
+
+function makeEmptyFrame(size) {
+  const byteLen = size * size * 4;
+  return {
+    layers: [
+      new Uint8ClampedArray(byteLen), // 0: fill
+      new Uint8ClampedArray(byteLen), // 1: ink
+      new Uint8ClampedArray(byteLen), // 2: fx
+    ],
+  };
+}
+
+function cloneFrame(frame) {
+  return {
+    layers: [
+      new Uint8ClampedArray(frame.layers[0]),
+      new Uint8ClampedArray(frame.layers[1]),
+      new Uint8ClampedArray(frame.layers[2]),
+    ],
+  };
+}
+
+function cloneExpressions(expr, maxFrameIdx) {
+  const hi = Math.max(0, maxFrameIdx);
+  const src = expr && typeof expr === 'object' ? expr : {};
+  const out = {};
+  for (let i = 0; i < FLIP_EXPRESSIONS.length; i++) {
+    const key = FLIP_EXPRESSIONS[i];
+    const pair = Array.isArray(src[key]) ? src[key] : [0, 0];
+    const a = clampNum(Math.round(Number(pair[0]) || 0), 0, hi);
+    const b = clampNum(Math.round(Number(pair[1] !== undefined ? pair[1] : a) || 0), a, hi);
+    out[key] = [a, b];
+  }
+  return out;
+}
+
+export function createFlipnoteDoc(opts) {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const size = o.size === FORGE_LIMITS.maxFlipSize ? FORGE_LIMITS.maxFlipSize : FORGE_LIMITS.defaultFlipSize;
+  const frameCount = clampNum(Math.round(Number(o.frameCount || o.frames) || 4), 1, FORGE_LIMITS.maxFlipFrames);
+  const fps = clampNum(Math.round(Number(o.fps) || 6), 4, 16);
+  const projection = FLIP_PROJECTIONS.indexOf(o.projection) >= 0 ? o.projection : 'face';
+  const frames = [];
+  for (let i = 0; i < frameCount; i++) {
+    frames.push(makeEmptyFrame(size));
+  }
+  return {
+    size,
+    fps,
+    projection,
+    activeFrame: 0,
+    activeLayer: 1, // default to Ink layer above Fill
+    layerVisible: [true, true, true],
+    onionSkin: true,
+    mirrorX: false,
+    frames,
+    expressions: cloneExpressions(o.expressions, frameCount - 1),
+    undoStack: [],
+    redoStack: [],
+  };
+}
+
+function snapshotDocState(doc) {
+  return {
+    size: doc.size,
+    activeFrame: doc.activeFrame,
+    activeLayer: doc.activeLayer,
+    frames: doc.frames.map(cloneFrame),
+    expressions: cloneExpressions(doc.expressions, doc.frames.length - 1),
+  };
+}
+
+function restoreDocState(doc, snap) {
+  doc.size = snap.size;
+  doc.frames = snap.frames.map(cloneFrame);
+  doc.activeFrame = clampNum(snap.activeFrame, 0, doc.frames.length - 1);
+  doc.activeLayer = clampNum(snap.activeLayer, 0, 2);
+  doc.expressions = cloneExpressions(snap.expressions, doc.frames.length - 1);
+}
+
+export function flipPushHistory(doc) {
+  if (!doc || !Array.isArray(doc.undoStack)) return;
+  doc.undoStack.push(snapshotDocState(doc));
+  if (doc.undoStack.length > FORGE_LIMITS.maxUndoSteps) {
+    doc.undoStack.shift();
+  }
+  doc.redoStack = [];
+}
+
+export function flipUndo(doc) {
+  if (!doc || !doc.undoStack || !doc.undoStack.length) return false;
+  doc.redoStack.push(snapshotDocState(doc));
+  if (doc.redoStack.length > FORGE_LIMITS.maxUndoSteps) doc.redoStack.shift();
+  restoreDocState(doc, doc.undoStack.pop());
+  return true;
+}
+
+export function flipRedo(doc) {
+  if (!doc || !doc.redoStack || !doc.redoStack.length) return false;
+  doc.undoStack.push(snapshotDocState(doc));
+  if (doc.undoStack.length > FORGE_LIMITS.maxUndoSteps) doc.undoStack.shift();
+  restoreDocState(doc, doc.redoStack.pop());
+  return true;
+}
+
+function parseColorRgba(color) {
+  if (Array.isArray(color) && color.length >= 4) {
+    return [color[0] & 255, color[1] & 255, color[2] & 255, color[3] & 255];
+  }
+  if (typeof color === 'string') return rgba(color);
+  return [35, 28, 46, 255];
+}
+
+function stampCircleOnLayer(buf, size, cx, cy, brushSize, col, ditherLevel, isErase) {
+  const r = Math.max(0.5, brushSize / 2);
+  const rSq = brushSize <= 1 ? 0.6 : r * r;
+  const x0 = Math.max(0, Math.floor(cx - r));
+  const x1 = Math.min(size - 1, Math.ceil(cx + r));
+  const y0 = Math.max(0, Math.floor(cy - r));
+  const y1 = Math.min(size - 1, Math.ceil(cy + r));
+
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const dx = x - Math.round(cx);
+      const dy = y - Math.round(cy);
+      if (brushSize > 1 && dx * dx + dy * dy > rSq) continue;
+      if (!isErase && ditherLevel !== undefined && ditherLevel < 4 && !bayerDitherMask(x, y, ditherLevel)) {
+        continue;
+      }
+      const off = (y * size + x) * 4;
+      if (isErase) {
+        buf[off] = 0;
+        buf[off + 1] = 0;
+        buf[off + 2] = 0;
+        buf[off + 3] = 0;
+      } else {
+        buf[off] = col[0];
+        buf[off + 1] = col[1];
+        buf[off + 2] = col[2];
+        buf[off + 3] = col[3];
+      }
+    }
+  }
+}
+
+function drawLineOnLayer(buf, size, x0, y0, x1, y1, brushSize, col, ditherLevel, isErase) {
+  let cx = Math.round(x0);
+  let cy = Math.round(y0);
+  const tx = Math.round(x1);
+  const ty = Math.round(y1);
+  const dx = Math.abs(tx - cx);
+  const sx = cx < tx ? 1 : -1;
+  const dy = -Math.abs(ty - cy);
+  const sy = cy < ty ? 1 : -1;
+  let err = dx + dy;
+  for (;;) {
+    stampCircleOnLayer(buf, size, cx, cy, brushSize, col, ditherLevel, isErase);
+    if (cx === tx && cy === ty) break;
+    const e2 = 2 * err;
+    if (e2 >= dy) { err += dy; cx += sx; }
+    if (e2 <= dx) { err += dx; cy += sy; }
+  }
+}
+
+function drawOvalOnLayer(buf, size, x0, y0, x1, y1, brushSize, col, ditherLevel, filled) {
+  const cx = (x0 + x1) / 2;
+  const cy = (y0 + y1) / 2;
+  const rx = Math.max(0.5, Math.abs(x1 - x0) / 2);
+  const ry = Math.max(0.5, Math.abs(y1 - y0) / 2);
+  const minX = Math.max(0, Math.floor(Math.min(x0, x1) - brushSize));
+  const maxX = Math.min(size - 1, Math.ceil(Math.max(x0, x1) + brushSize));
+  const minY = Math.max(0, Math.floor(Math.min(y0, y1) - brushSize));
+  const maxY = Math.min(size - 1, Math.ceil(Math.max(y0, y1) + brushSize));
+  const innerRx = Math.max(0.1, rx - Math.max(1, brushSize));
+  const innerRy = Math.max(0.1, ry - Math.max(1, brushSize));
+
+  for (let y = minY; y <= maxY; y++) {
+    for (let x = minX; x <= maxX; x++) {
+      const outerD = ((x - cx) / rx) * ((x - cx) / rx) + ((y - cy) / ry) * ((y - cy) / ry);
+      if (outerD > 1.12) continue;
+      if (!filled) {
+        const innerD = ((x - cx) / innerRx) * ((x - cx) / innerRx) + ((y - cy) / innerRy) * ((y - cy) / innerRy);
+        if (innerD < 0.92) continue;
+      }
+      if (ditherLevel !== undefined && ditherLevel < 4 && !bayerDitherMask(x, y, ditherLevel)) continue;
+      const off = (y * size + x) * 4;
+      buf[off] = col[0];
+      buf[off + 1] = col[1];
+      buf[off + 2] = col[2];
+      buf[off + 3] = col[3];
+    }
+  }
+}
+
+// Supports both flipFloodFill(doc, x, y, color, ditherLevel) and flipFloodFill(layerBuf, size, x, y, color, ditherLevel)
+export function flipFloodFill(targetOrDoc, sizeOrX, xOrY, yOrColor, colorOrDither, maybeDither) {
+  let buf;
+  let size;
+  let sx;
+  let sy;
+  let col;
+  let ditherLevel;
+
+  if (targetOrDoc && Array.isArray(targetOrDoc.frames)) {
+    const doc = targetOrDoc;
+    size = doc.size;
+    const fIdx = clampNum(doc.activeFrame || 0, 0, doc.frames.length - 1);
+    const lIdx = clampNum(doc.activeLayer !== undefined ? doc.activeLayer : 1, 0, 2);
+    buf = doc.frames[fIdx].layers[lIdx];
+    sx = Math.round(sizeOrX);
+    sy = Math.round(xOrY);
+    col = parseColorRgba(yOrColor);
+    ditherLevel = colorOrDither !== undefined ? Number(colorOrDither) : 4;
+  } else {
+    buf = targetOrDoc;
+    size = Number(sizeOrX) || 64;
+    sx = Math.round(xOrY);
+    sy = Math.round(yOrColor);
+    col = parseColorRgba(colorOrDither);
+    ditherLevel = maybeDither !== undefined ? Number(maybeDither) : 4;
+  }
+
+  if (!buf || sx < 0 || sy < 0 || sx >= size || sy >= size) return false;
+  const startOff = (sy * size + sx) * 4;
+  const tr = buf[startOff];
+  const tg = buf[startOff + 1];
+  const tb = buf[startOff + 2];
+  const ta = buf[startOff + 3];
+  if (ditherLevel >= 4 && tr === col[0] && tg === col[1] && tb === col[2] && ta === col[3]) {
+    return false;
+  }
+
+  const visited = new Uint8Array(size * size);
+  const stack = [sy * size + sx];
+  while (stack.length > 0) {
+    const idx = stack.pop();
+    if (visited[idx]) continue;
+    visited[idx] = 1;
+    const off = idx * 4;
+    if (buf[off] !== tr || buf[off + 1] !== tg || buf[off + 2] !== tb || buf[off + 3] !== ta) {
+      continue;
+    }
+    const px = idx % size;
+    const py = (idx - px) / size;
+    if (ditherLevel >= 4 || bayerDitherMask(px, py, ditherLevel)) {
+      buf[off] = col[0];
+      buf[off + 1] = col[1];
+      buf[off + 2] = col[2];
+      buf[off + 3] = col[3];
+    }
+    if (px > 0) stack.push(idx - 1);
+    if (px < size - 1) stack.push(idx + 1);
+    if (py > 0) stack.push(idx - size);
+    if (py < size - 1) stack.push(idx + size);
+  }
+  return true;
+}
+
+export function flipDrawBrush(doc, op) {
+  if (!doc || !op) return;
+  const size = doc.size;
+  const fIdx = clampNum(op.frame !== undefined ? op.frame : doc.activeFrame, 0, doc.frames.length - 1);
+  const lIdx = clampNum(op.layer !== undefined ? op.layer : doc.activeLayer, 0, 2);
+  const buf = doc.frames[fIdx].layers[lIdx];
+  const brush = FLIP_BRUSHES.indexOf(op.brush) >= 0 ? op.brush : 'pen';
+  const col = parseColorRgba(op.color || '#231c2e');
+  const brushSize = clampNum(Math.round(Number(op.brushSize || op.size) || 2), 1, 16);
+  const mirror = op.mirrorX !== undefined ? Boolean(op.mirrorX) : Boolean(doc.mirrorX);
+  const ditherLv = brush === 'dither' ? clampNum(Number(op.ditherLevel !== undefined ? op.ditherLevel : 2), 1, 4) : 4;
+  const x0 = op.x0 !== undefined ? op.x0 : op.x;
+  const y0 = op.y0 !== undefined ? op.y0 : op.y;
+  const x1 = op.x1 !== undefined ? op.x1 : x0;
+  const y1 = op.y1 !== undefined ? op.y1 : y0;
+
+  if (brush === 'fill') {
+    flipFloodFill(buf, size, x1, y1, col, op.ditherLevel !== undefined ? op.ditherLevel : 4);
+    if (mirror) flipFloodFill(buf, size, size - 1 - x1, y1, col, op.ditherLevel !== undefined ? op.ditherLevel : 4);
+    return;
+  }
+
+  if (brush === 'oval') {
+    const filled = Boolean(op.filled);
+    drawOvalOnLayer(buf, size, x0, y0, x1, y1, brushSize, col, ditherLv, filled);
+    if (mirror) {
+      drawOvalOnLayer(buf, size, size - 1 - x0, y0, size - 1 - x1, y1, brushSize, col, ditherLv, filled);
+    }
+    return;
+  }
+
+  const isErase = brush === 'eraser';
+  drawLineOnLayer(buf, size, x0, y0, x1, y1, brushSize, col, ditherLv, isErase);
+  if (mirror) {
+    drawLineOnLayer(buf, size, size - 1 - x0, y0, size - 1 - x1, y1, brushSize, col, ditherLv, isErase);
+  }
+}
+
+// Alpha-over composite of visible layers (0 -> 1 -> 2) for a single frame
+export function compositeFlipnoteFrame(doc, frameIndex) {
+  const size = doc.size;
+  const out = new Uint8ClampedArray(size * size * 4);
+  const fIdx = clampNum(frameIndex, 0, doc.frames.length - 1);
+  const frame = doc.frames[fIdx];
+  const vis = doc.layerVisible || [true, true, true];
+
+  for (let l = 0; l < 3; l++) {
+    if (vis[l] === false) continue;
+    const src = frame.layers[l];
+    for (let i = 0; i < out.length; i += 4) {
+      const sa = src[i + 3];
+      if (sa === 0) continue;
+      if (sa === 255 || out[i + 3] === 0) {
+        out[i] = src[i];
+        out[i + 1] = src[i + 1];
+        out[i + 2] = src[i + 2];
+        out[i + 3] = sa;
+      } else {
+        const sA = sa / 255;
+        const dA = out[i + 3] / 255;
+        const outA = sA + dA * (1 - sA);
+        out[i] = Math.round((src[i] * sA + out[i] * dA * (1 - sA)) / outA);
+        out[i + 1] = Math.round((src[i + 1] * sA + out[i + 1] * dA * (1 - sA)) / outA);
+        out[i + 2] = Math.round((src[i + 2] * sA + out[i + 2] * dA * (1 - sA)) / outA);
+        out[i + 3] = Math.round(outA * 255);
+      }
+    }
+  }
+  return out;
+}
+
+// Red/rose previous frame + cyan next frame Flipnote onion-skin composite
+export function compositeFlipnoteOnion(doc, frameIndex) {
+  const size = doc.size;
+  const out = new Uint8ClampedArray(size * size * 4);
+  if (!doc || doc.frames.length < 2) return out;
+
+  const addTint = function (idx, tr, tg, tb, alphaCap) {
+    const comp = compositeFlipnoteFrame(doc, idx);
+    for (let i = 0; i < comp.length; i += 4) {
+      const a = comp[i + 3];
+      if (a > 0) {
+        out[i] = tr;
+        out[i + 1] = tg;
+        out[i + 2] = tb;
+        out[i + 3] = Math.max(out[i + 3], Math.round((a / 255) * alphaCap));
+      }
+    }
+  };
+
+  if (frameIndex > 0) addTint(frameIndex - 1, 255, 78, 108, 76);
+  if (frameIndex + 1 < doc.frames.length) addTint(frameIndex + 1, 56, 224, 248, 64);
+  return out;
+}
+
+export function packFlipnoteStrip(doc) {
+  const size = doc.size;
+  const nFrames = doc.frames.length;
+  const stripW = size * nFrames;
+  const data = new Uint8ClampedArray(stripW * size * 4);
+
+  for (let f = 0; f < nFrames; f++) {
+    const comp = compositeFlipnoteFrame(doc, f);
+    for (let y = 0; y < size; y++) {
+      const srcOff = y * size * 4;
+      const dstOff = (y * stripW + f * size) * 4;
+      data.set(comp.subarray(srcOff, srcOff + size * 4), dstOff);
+    }
+  }
+
+  return {
+    width: stripW,
+    height: size,
+    frameWidth: size,
+    frameHeight: size,
+    frames: nFrames,
+    fps: doc.fps,
+    projection: doc.projection,
+    expressions: cloneExpressions(doc.expressions, nFrames - 1),
+    data,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Pure-JS Spec-Compliant PNG Encoder (IHDR + zlib-wrapped deflateRaw IDAT + IEND)
+// Runs identically in Node.js tests and Chrome 61 without OffscreenCanvas!
+// ---------------------------------------------------------------------------
+
+function adler32(u8) {
+  let a = 1;
+  let b = 0;
+  for (let i = 0; i < u8.length; i++) {
+    a = (a + u8[i]) % 65521;
+    b = (b + a) % 65521;
+  }
+  return ((b << 16) | a) >>> 0;
+}
+
+function makePngChunk(typeAscii, dataBytes) {
+  const len = dataBytes.length;
+  const out = new Uint8Array(12 + len);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, len, false);
+  for (let i = 0; i < 4; i++) out[4 + i] = typeAscii.charCodeAt(i);
+  if (len > 0) out.set(dataBytes, 8);
+  const crcVal = crc32(out.subarray(4, 8 + len));
+  dv.setUint32(8 + len, crcVal, false);
+  return out;
+}
+
+export function encodeRgbaToPngBytes(width, height, rgbaData) {
+  const rowStride = width * 4 + 1;
+  const rawScanlines = new Uint8Array(rowStride * height);
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * rowStride;
+    rawScanlines[rowOff] = 0; // Filter type 0 (None)
+    const srcOff = y * width * 4;
+    rawScanlines.set(rgbaData.subarray(srcOff, srcOff + width * 4), rowOff + 1);
+  }
+
+  const deflated = deflateRaw(rawScanlines, { level: 6 });
+  const adler = adler32(rawScanlines);
+  const zlibStream = new Uint8Array(2 + deflated.length + 4);
+  zlibStream[0] = 0x78;
+  zlibStream[1] = 0x9c;
+  zlibStream.set(deflated, 2);
+  const zdv = new DataView(zlibStream.buffer);
+  zdv.setUint32(2 + deflated.length, adler, false);
+
+  const ihdr = new Uint8Array(13);
+  const idv = new DataView(ihdr.buffer);
+  idv.setUint32(0, width, false);
+  idv.setUint32(4, height, false);
+  ihdr[8] = 8; // 8-bit depth
+  ihdr[9] = 6; // RGBA color type
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const cIhdr = makePngChunk('IHDR', ihdr);
+  const cIdat = makePngChunk('IDAT', zlibStream);
+  const cIend = makePngChunk('IEND', new Uint8Array(0));
+
+  const total = sig.length + cIhdr.length + cIdat.length + cIend.length;
+  const png = new Uint8Array(total);
+  let pos = 0;
+  png.set(sig, pos); pos += sig.length;
+  png.set(cIhdr, pos); pos += cIhdr.length;
+  png.set(cIdat, pos); pos += cIdat.length;
+  png.set(cIend, pos);
+  return png;
+}
+
+function bytesToB64(u8) {
+  let bin = '';
+  const step = 0x4000;
+  for (let i = 0; i < u8.length; i += step) {
+    bin += String.fromCharCode.apply(null, u8.subarray(i, i + step));
+  }
+  return typeof btoa === 'function' ? btoa(bin) : Buffer.from(u8).toString('base64');
+}
+
+export function bakeFlipnoteStrip(doc) {
+  const packed = packFlipnoteStrip(doc);
+  const pngBytes = encodeRgbaToPngBytes(packed.width, packed.height, packed.data);
+  const src = 'data:image/png;base64,' + bytesToB64(pngBytes);
+  return {
+    src,
+    width: packed.width,
+    height: packed.height,
+    frameWidth: packed.frameWidth,
+    frameHeight: packed.frameHeight,
+    frames: packed.frames,
+    fps: packed.fps,
+    projection: packed.projection,
+    expressions: packed.expressions,
+    bytes: pngBytes.byteLength,
+    byteLength: pngBytes.byteLength,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Procedural Crisp 4-Frame Blinking / Smiling Flipnote Face Strip + Mochi Showcase
+// Frame 0: neutral | Frame 1: blink | Frame 2: happy | Frame 3: talk/ouch
+// ---------------------------------------------------------------------------
+
+export function makeDefaultFlipnote(preset, rawSize) {
+  const style = typeof preset === 'string' ? preset : 'mochi';
+  const size = rawSize === 128 ? 128 : 64;
+  const k = size / 64;
+  const doc = createFlipnoteDoc({
+    size,
+    frames: 4,
+    fps: 6,
+    projection: 'face',
+    expressions: {
+      neutral: [0, 0],
+      blink: [1, 1],
+      happy: [2, 2],
+      talk: [3, 3],
+      ouch: [3, 3],
+    },
+  });
+
+  const inkCol = style === 'robot' ? '#41d9f2' : '#231c2e';
+  const cheekCol = style === 'robot' ? '#a985ff' : '#ff5983';
+  const shineCol = '#ffffff';
+  const penW = Math.max(2, Math.round(2.5 * k));
+
+  for (let f = 0; f < 4; f++) {
+    // Layer 0 (Fill): Rosy dithered Flipnote blush cheeks!
+    flipDrawBrush(doc, {
+      frame: f,
+      layer: 0,
+      brush: 'oval',
+      filled: true,
+      ditherLevel: 2,
+      color: cheekCol,
+      brushSize: 1,
+      x0: Math.round(11 * k),
+      y0: Math.round(34 * k),
+      x1: Math.round(21 * k),
+      y1: Math.round(41 * k),
+      mirrorX: true,
+    });
+
+    // Eyes on Layer 1 (Ink) + Eye sparkles on Layer 2 (FX)
+    if (f === 0 || f === 3) {
+      // Big expressive kawaii oval eyes + white specular sparkle
+      flipDrawBrush(doc, {
+        frame: f,
+        layer: 1,
+        brush: 'oval',
+        filled: true,
+        color: inkCol,
+        brushSize: 1,
+        x0: Math.round(17 * k),
+        y0: Math.round(21 * k),
+        x1: Math.round(25 * k),
+        y1: Math.round(32 * k),
+        mirrorX: true,
+      });
+      flipDrawBrush(doc, {
+        frame: f,
+        layer: 2,
+        brush: 'oval',
+        filled: true,
+        color: shineCol,
+        brushSize: 1,
+        x0: Math.round(19 * k),
+        y0: Math.round(23 * k),
+        x1: Math.round(22 * k),
+        y1: Math.round(26 * k),
+        mirrorX: true,
+      });
+    } else if (f === 1) {
+      // Blink closed serene eyes
+      flipDrawBrush(doc, {
+        frame: f,
+        layer: 1,
+        brush: 'line',
+        color: inkCol,
+        brushSize: penW,
+        x0: Math.round(16 * k),
+        y0: Math.round(28 * k),
+        x1: Math.round(25 * k),
+        y1: Math.round(28 * k),
+        mirrorX: true,
+      });
+    } else if (f === 2) {
+      // Happy ^ ^ arched eyes + star sparkle
+      flipDrawBrush(doc, {
+        frame: f,
+        layer: 1,
+        brush: 'line',
+        color: inkCol,
+        brushSize: penW,
+        x0: Math.round(16 * k),
+        y0: Math.round(29 * k),
+        x1: Math.round(21 * k),
+        y1: Math.round(23 * k),
+        mirrorX: true,
+      });
+      flipDrawBrush(doc, {
+        frame: f,
+        layer: 1,
+        brush: 'line',
+        color: inkCol,
+        brushSize: penW,
+        x0: Math.round(21 * k),
+        y0: Math.round(23 * k),
+        x1: Math.round(25 * k),
+        y1: Math.round(29 * k),
+        mirrorX: true,
+      });
+    }
+
+    // Mouth per frame
+    if (f === 0 || f === 1) {
+      // Cute subtle cat-smile
+      flipDrawBrush(doc, {
+        frame: f,
+        layer: 1,
+        brush: 'line',
+        color: inkCol,
+        brushSize: penW,
+        x0: Math.round(28 * k),
+        y0: Math.round(37 * k),
+        x1: Math.round(32 * k),
+        y1: Math.round(40 * k),
+        mirrorX: true,
+      });
+    } else if (f === 2) {
+      // Big cheerful grin
+      flipDrawBrush(doc, {
+        frame: f,
+        layer: 1,
+        brush: 'line',
+        color: inkCol,
+        brushSize: penW,
+        x0: Math.round(25 * k),
+        y0: Math.round(36 * k),
+        x1: Math.round(32 * k),
+        y1: Math.round(42 * k),
+        mirrorX: true,
+      });
+    } else {
+      // Open talking / surprised O-mouth with pink tongue fill
+      flipDrawBrush(doc, {
+        frame: f,
+        layer: 0,
+        brush: 'oval',
+        filled: true,
+        color: '#ff5983',
+        brushSize: 1,
+        x0: Math.round(28 * k),
+        y0: Math.round(36 * k),
+        x1: Math.round(36 * k),
+        y1: Math.round(44 * k),
+      });
+      flipDrawBrush(doc, {
+        frame: f,
+        layer: 1,
+        brush: 'oval',
+        filled: false,
+        color: inkCol,
+        brushSize: penW,
+        x0: Math.round(27 * k),
+        y0: Math.round(35 * k),
+        x1: Math.round(37 * k),
+        y1: Math.round(45 * k),
+      });
+    }
+  }
+
+  return doc;
+}
+
+export function makeShowcaseCreature(lang) {
+  const isZh = typeof lang === 'string' && lang.indexOf('zh') === 0;
+  const doc = makeDefaultFlipnote('mochi', 64);
+  const baked = bakeFlipnoteStrip(doc);
+
+  // Build crisp 64x64 Mochi portrait thumbnail (pink chibi silhouette + frame 0 face)
+  const thumbDoc = createFlipnoteDoc({ size: 64, frames: 1, fps: 6 });
+  flipDrawBrush(thumbDoc, {
+    frame: 0,
+    layer: 0,
+    brush: 'oval',
+    filled: true,
+    color: '#ff9ec4',
+    brushSize: 1,
+    x0: 10,
+    y0: 10,
+    x1: 54,
+    y1: 54,
+  });
+  // Ears
+  flipDrawBrush(thumbDoc, {
+    frame: 0,
+    layer: 0,
+    brush: 'oval',
+    filled: true,
+    color: '#ff9ec4',
+    brushSize: 1,
+    x0: 13,
+    y0: 4,
+    x1: 24,
+    y1: 18,
+    mirrorX: true,
+  });
+  const faceComp = compositeFlipnoteFrame(doc, 0);
+  thumbDoc.frames[0].layers[1].set(faceComp);
+  const thumbPng = encodeRgbaToPngBytes(64, 64, compositeFlipnoteFrame(thumbDoc, 0));
+  const thumb = 'data:image/png;base64,' + bytesToB64(thumbPng);
+
+  const name = isZh ? '团子精灵' : 'Mochi';
+  return {
+    id: makeUid(),
+    name,
+    kind: 'creature',
+    thumb,
+    creature: {
+      v: 1,
+      name,
+      clay: {
+        preset: 'chibi',
+        color: '#ff9ec4',
+        gridSize: 32,
+        palette: ['#ff9ec4', '#ffe5f0', '#ff5983', '#231c2e', '#ffffff'],
+        strokes: [],
+      },
+      flipnote: baked,
+      rig: {
+        preset: 'biped',
+      },
+      clips: {},
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Interactive Flipnote Canvas Studio Mount (Chrome 61 CSS-clean, zero flex gap)
+// ---------------------------------------------------------------------------
+
+export const flipnoteCss = [
+  '.fn-wrap{display:block;color:#eaf8ff;max-width:100%;box-sizing:border-box}',
+  '.fn-row{display:flex;flex-wrap:wrap;align-items:center;margin-bottom:8px}',
+  '.fn-row>*{margin:2px 6px 2px 0}',
+  '.fn-stage-row{display:flex;flex-wrap:wrap;align-items:flex-start}',
+  '.fn-paper{position:relative;width:240px;height:240px;border-radius:12px;overflow:hidden;border:2px solid rgba(110,224,245,0.32);background-color:#fdfaf4;background-image:linear-gradient(45deg,rgba(20,40,56,0.07) 25%,transparent 25%),linear-gradient(-45deg,rgba(20,40,56,0.07) 25%,transparent 25%),linear-gradient(45deg,transparent 75%,rgba(20,40,56,0.07) 75%),linear-gradient(-45deg,transparent 75%,rgba(20,40,56,0.07) 75%);background-size:16px 16px;background-position:0 0,0 8px,8px -8px,-8px 0;touch-action:none;user-select:none;margin:0 12px 10px 0;flex-shrink:0}',
+  '.fn-paper canvas{position:absolute;top:0;left:0;width:100%;height:100%;image-rendering:pixelated}',
+  '.fn-side{flex:1;min-width:180px}',
+  '.fn-btn{min-height:38px;padding:5px 10px;border-radius:9px;border:1px solid rgba(120,220,242,0.28);background:rgba(18,36,50,0.92);color:#dcf5ff;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center}',
+  '.fn-btn svg{width:15px;height:15px;margin-right:4px}',
+  '.fn-btn.active,.fn-btn[aria-pressed="true"]{background:#52dcf0;color:#102b36;border-color:#52dcf0}',
+  '.fn-pal{display:grid;grid-template-columns:repeat(6,1fr);grid-gap:5px;margin:6px 0}',
+  '.fn-swatch{height:30px;border-radius:7px;border:2px solid rgba(255,255,255,0.2);cursor:pointer;padding:0}',
+  '.fn-swatch.active{border-color:#ffffff;transform:scale(1.07)}',
+  '.fn-frames{display:flex;align-items:center;overflow-x:auto;padding:4px 0;margin:6px 0}',
+  '.fn-fbtn{min-width:36px;height:36px;margin-right:5px;border-radius:8px;border:1px solid rgba(120,220,242,0.26);background:rgba(18,36,50,0.88);color:#d8f3ff;font-size:11px;font-weight:700;cursor:pointer;flex-shrink:0}',
+  '.fn-fbtn.active{background:rgba(82,220,240,0.24);border-color:#52dcf0;color:#ffffff}',
+].join('\n');
+
+export function mountFlipnoteCanvas(container, opts) {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const iconFn = typeof o.icon === 'function' ? o.icon : defaultIcon;
+  const escFn = typeof o.esc === 'function' ? o.esc : defaultEsc;
+  const isZh = typeof o.lang === 'string' && o.lang.indexOf('zh') === 0;
+  const tr = function (key, enTxt, zhTxt) {
+    if (typeof o.t === 'function') {
+      const v = o.t(key);
+      if (v && v !== key) return v;
+    }
+    return isZh ? zhTxt : enTxt;
+  };
+
+  let doc = o.doc
+    ? o.doc
+    : makeDefaultFlipnote('mochi', o.initialFlipnote && o.initialFlipnote.frameWidth === 128 ? 128 : 64);
+  if (o.projection && FLIP_PROJECTIONS.indexOf(o.projection) >= 0) {
+    doc.projection = o.projection;
+  }
+
+  let brush = 'pen';
+  let color = FLIP_PALETTE[0];
+  let brushSize = 2;
+  let ditherLevel = 2;
+  let activeExpr = 'neutral';
+  let playing = false;
+  let playTimer = null;
+  let playFrame = 0;
+  let stroke = null;
+
+  if (!container) {
+    return {
+      getDoc: function () { return doc; },
+      bake: function () { return bakeFlipnoteStrip(doc); },
+      setExpression: function () {},
+      refresh: function () {},
+      destroy: function () {},
+    };
+  }
+
+  if (typeof document !== 'undefined' && !document.getElementById('sc-flipnote-css')) {
+    const st = document.createElement('style');
+    st.id = 'sc-flipnote-css';
+    st.textContent = flipnoteCss;
+    if (document.head) document.head.appendChild(st);
+  }
+
+  const renderMarkup = function () {
+    const brushButtons = [
+      ['pen', 'edit', tr('forge.brush.pen', 'Pen', '画笔')],
+      ['dither', 'grid', tr('forge.brush.dither', 'Dither', '网点')],
+      ['fill', 'waves', tr('forge.brush.fill', 'Fill', '填充')],
+      ['eraser', 'close', tr('forge.brush.eraser', 'Erase', '橡皮')],
+      ['line', 'route', tr('forge.brush.line', 'Line', '直线')],
+      ['oval', 'sun', tr('forge.brush.oval', 'Oval', '椭圆')],
+    ].map(function (b) {
+      const cls = b[0] === brush ? ' active' : '';
+      return '<button type="button" class="fn-btn' + cls + '" data-fn-brush="' + b[0] + '">' + iconFn(b[1]) + '<span>' + escFn(b[2]) + '</span></button>';
+    }).join('');
+
+    const layerButtons = [
+      [0, tr('forge.layer.fill', 'Fill', '底色')],
+      [1, tr('forge.layer.ink', 'Ink', '线稿')],
+      [2, tr('forge.layer.fx', 'FX', '高光')],
+    ].map(function (l) {
+      const cls = doc.activeLayer === l[0] ? ' active' : '';
+      return '<button type="button" class="fn-btn' + cls + '" data-fn-layer="' + l[0] + '">' + escFn(l[1]) + '</button>';
+    }).join('');
+
+    const projOptions = FLIP_PROJECTIONS.map(function (p) {
+      const sel = doc.projection === p ? ' selected' : '';
+      return '<option value="' + p + '"' + sel + '>' + escFn(tr('forge.proj.' + p, p, p)) + '</option>';
+    }).join('');
+
+    const exprButtons = FLIP_EXPRESSIONS.map(function (ex) {
+      const cls = activeExpr === ex ? ' active' : '';
+      const range = doc.expressions[ex] || [0, 0];
+      return '<button type="button" class="fn-btn' + cls + '" data-fn-expr="' + ex + '">' + escFn(tr('forge.expr.' + ex, ex, ex)) + ' #' + (range[0] + 1) + '</button>';
+    }).join('');
+
+    container.innerHTML = [
+      '<div class="fn-wrap">',
+      '  <div class="fn-row">' + brushButtons,
+      '    <button type="button" class="fn-btn" id="fn-undo" aria-label="Undo">' + iconFn('undo') + '</button>',
+      '    <button type="button" class="fn-btn" id="fn-redo" aria-label="Redo">' + iconFn('redo') + '</button>',
+      '  </div>',
+      '  <div class="fn-stage-row">',
+      '    <div class="fn-paper">',
+      '      <canvas id="fn-onion-canvas" width="' + doc.size + '" height="' + doc.size + '" aria-hidden="true"></canvas>',
+      '      <canvas id="fn-main-canvas" width="' + doc.size + '" height="' + doc.size + '" aria-label="Flipnote canvas"></canvas>',
+      '    </div>',
+      '    <div class="fn-side">',
+      '      <div class="fn-row">' + layerButtons,
+      '        <button type="button" class="fn-btn" id="fn-mirror" aria-pressed="' + String(doc.mirrorX) + '">' + iconFn('mirror') + '<span>' + escFn(tr('forge.mirror', 'Mirror', '对称')) + '</span></button>',
+      '        <button type="button" class="fn-btn" id="fn-onion" aria-pressed="' + String(doc.onionSkin) + '">' + iconFn('onion') + '<span>' + escFn(tr('forge.onion', 'Onion', '洋葱皮')) + '</span></button>',
+      '      </div>',
+      '      <div class="fn-pal" id="fn-pal">' + FLIP_PALETTE.map(function (c) {
+        return '<button type="button" class="fn-swatch' + (c === color ? ' active' : '') + '" data-fn-color="' + c + '" style="background:' + c + '" aria-label="Color ' + c + '"></button>';
+      }).join('') + '</div>',
+      '      <div class="fn-row">',
+      '        <label style="font-size:11px">' + escFn(tr('forge.dither', 'Dither', '网点密度')) + ' <input id="fn-dither" type="range" min="1" max="4" value="' + ditherLevel + '" style="width:68px;vertical-align:middle"></label>',
+      '        <label style="font-size:11px">' + escFn(tr('create.sprite.brush', 'Size', '粗细')) + ' <input id="fn-size" type="range" min="1" max="10" value="' + brushSize + '" style="width:68px;vertical-align:middle"></label>',
+      '        <select id="fn-proj" class="fn-btn" aria-label="UV Projection">' + projOptions + '</select>',
+      '      </div>',
+      '    </div>',
+      '  </div>',
+      '  <div class="fn-frames" id="fn-frames"></div>',
+      '  <div class="fn-row">',
+      '    <button type="button" class="fn-btn" id="fn-add-frame">' + iconFn('plus') + '<span>' + escFn(tr('forge.addFrame', 'Add Frame', '加帧')) + '</span></button>',
+      '    <button type="button" class="fn-btn" id="fn-dup-frame">' + iconFn('copy') + '<span>' + escFn(tr('forge.dupFrame', 'Copy', '复制')) + '</span></button>',
+      '    <button type="button" class="fn-btn" id="fn-del-frame">' + iconFn('trash') + '</button>',
+      '    <button type="button" class="fn-btn" id="fn-play" aria-pressed="' + String(playing) + '">' + iconFn(playing ? 'pause' : 'play') + '<span>' + doc.fps + ' fps</span></button>',
+      '    <input id="fn-fps" type="range" min="4" max="16" value="' + doc.fps + '" style="width:72px">',
+      '  </div>',
+      '  <div class="fn-row" id="fn-expr-row">' + exprButtons + '</div>',
+      '</div>',
+    ].join('\n');
+  };
+
+  renderMarkup();
+
+  const q = function (sel) { return container.querySelector(sel); };
+  let mainCanvas = q('#fn-main-canvas');
+  let onionCanvas = q('#fn-onion-canvas');
+
+  const emitChange = function () {
+    if (typeof o.onChange === 'function') {
+      o.onChange(bakeFlipnoteStrip(doc), doc);
+    }
+  };
+
+  const stopPlay = function () {
+    if (playTimer !== null) {
+      clearInterval(playTimer);
+      playTimer = null;
+    }
+    playing = false;
+  };
+
+  const paintCanvases = function (displayFrameIndex) {
+    if (!mainCanvas || !onionCanvas) return;
+    const fIdx = displayFrameIndex !== undefined ? displayFrameIndex : doc.activeFrame;
+    const sz = doc.size;
+    if (mainCanvas.width !== sz) { mainCanvas.width = sz; mainCanvas.height = sz; }
+    if (onionCanvas.width !== sz) { onionCanvas.width = sz; onionCanvas.height = sz; }
+
+    const mCtx = mainCanvas.getContext('2d');
+    const oCtx = onionCanvas.getContext('2d');
+    const comp = compositeFlipnoteFrame(doc, fIdx);
+    mCtx.putImageData(new ImageData(comp, sz, sz), 0, 0);
+
+    if (doc.onionSkin && !playing && doc.frames.length > 1) {
+      const onion = compositeFlipnoteOnion(doc, fIdx);
+      oCtx.putImageData(new ImageData(onion, sz, sz), 0, 0);
+    } else {
+      oCtx.clearRect(0, 0, sz, sz);
+    }
+
+    const framesEl = q('#fn-frames');
+    if (framesEl) {
+      framesEl.innerHTML = doc.frames.map(function (_, idx) {
+        const cls = idx === doc.activeFrame ? ' active' : '';
+        return '<button type="button" class="fn-fbtn' + cls + '" data-fn-fidx="' + idx + '">#' + (idx + 1) + '</button>';
+      }).join('');
+      framesEl.querySelectorAll('[data-fn-fidx]').forEach(function (btn) {
+        btn.onclick = function () {
+          doc.activeFrame = Number(btn.getAttribute('data-fn-fidx')) || 0;
+          paintCanvases();
+        };
+      });
+    }
+    const undoBtn = q('#fn-undo');
+    const redoBtn = q('#fn-redo');
+    if (undoBtn) undoBtn.disabled = doc.undoStack.length === 0;
+    if (redoBtn) redoBtn.disabled = doc.redoStack.length === 0;
+  };
+
+  const bindEvents = function () {
+    mainCanvas = q('#fn-main-canvas');
+    onionCanvas = q('#fn-onion-canvas');
+    if (!mainCanvas) return;
+
+    const getPt = function (e) {
+      const r = mainCanvas.getBoundingClientRect();
+      return {
+        x: clampNum(Math.floor(((e.clientX - r.left) / Math.max(1, r.width)) * doc.size), 0, doc.size - 1),
+        y: clampNum(Math.floor(((e.clientY - r.top) / Math.max(1, r.height)) * doc.size), 0, doc.size - 1),
+      };
+    };
+
+    mainCanvas.onpointerdown = function (e) {
+      e.preventDefault();
+      if (typeof mainCanvas.setPointerCapture === 'function') {
+        try { mainCanvas.setPointerCapture(e.pointerId); } catch (err) {}
+      }
+      flipPushHistory(doc);
+      const p = getPt(e);
+      if (brush === 'fill') {
+        flipDrawBrush(doc, { brush: 'fill', x: p.x, y: p.y, color, ditherLevel: ditherLevel });
+        paintCanvases();
+        emitChange();
+        return;
+      }
+      const curLayer = doc.frames[doc.activeFrame].layers[doc.activeLayer];
+      stroke = {
+        start: p,
+        last: p,
+        beforeLayer: new Uint8ClampedArray(curLayer),
+      };
+      flipDrawBrush(doc, {
+        brush,
+        x0: p.x,
+        y0: p.y,
+        x1: p.x,
+        y1: p.y,
+        color,
+        brushSize,
+        ditherLevel,
+      });
+      paintCanvases();
+    };
+
+    mainCanvas.onpointermove = function (e) {
+      if (!stroke) return;
+      const p = getPt(e);
+      if (brush === 'line' || brush === 'oval') {
+        doc.frames[doc.activeFrame].layers[doc.activeLayer].set(stroke.beforeLayer);
+        flipDrawBrush(doc, {
+          brush,
+          x0: stroke.start.x,
+          y0: stroke.start.y,
+          x1: p.x,
+          y1: p.y,
+          color,
+          brushSize,
+          ditherLevel,
+          filled: false,
+        });
+      } else {
+        flipDrawBrush(doc, {
+          brush,
+          x0: stroke.last.x,
+          y0: stroke.last.y,
+          x1: p.x,
+          y1: p.y,
+          color,
+          brushSize,
+          ditherLevel,
+        });
+      }
+      stroke.last = p;
+      paintCanvases();
+    };
+
+    const finishStroke = function () {
+      if (!stroke) return;
+      stroke = null;
+      emitChange();
+    };
+    mainCanvas.onpointerup = finishStroke;
+    mainCanvas.onpointercancel = finishStroke;
+
+    container.querySelectorAll('[data-fn-brush]').forEach(function (b) {
+      b.onclick = function () {
+        brush = b.getAttribute('data-fn-brush');
+        container.querySelectorAll('[data-fn-brush]').forEach(function (x) {
+          x.classList.toggle('active', x === b);
+        });
+      };
+    });
+
+    container.querySelectorAll('[data-fn-layer]').forEach(function (b) {
+      b.onclick = function () {
+        doc.activeLayer = Number(b.getAttribute('data-fn-layer')) || 0;
+        container.querySelectorAll('[data-fn-layer]').forEach(function (x) {
+          x.classList.toggle('active', x === b);
+        });
+      };
+    });
+
+    container.querySelectorAll('[data-fn-color]').forEach(function (b) {
+      b.onclick = function () {
+        color = b.getAttribute('data-fn-color');
+        container.querySelectorAll('[data-fn-color]').forEach(function (x) {
+          x.classList.toggle('active', x === b);
+        });
+      };
+    });
+
+    q('#fn-mirror').onclick = function () {
+      doc.mirrorX = !doc.mirrorX;
+      q('#fn-mirror').setAttribute('aria-pressed', String(doc.mirrorX));
+    };
+    q('#fn-onion').onclick = function () {
+      doc.onionSkin = !doc.onionSkin;
+      q('#fn-onion').setAttribute('aria-pressed', String(doc.onionSkin));
+      paintCanvases();
+    };
+    q('#fn-dither').oninput = function (e) { ditherLevel = Number(e.target.value) || 2; };
+    q('#fn-size').oninput = function (e) { brushSize = Number(e.target.value) || 2; };
+    q('#fn-proj').onchange = function (e) {
+      doc.projection = e.target.value;
+      if (typeof o.onProjectionChange === 'function') o.onProjectionChange(doc.projection);
+      emitChange();
+    };
+    q('#fn-undo').onclick = function () {
+      if (flipUndo(doc)) { paintCanvases(); emitChange(); }
+    };
+    q('#fn-redo').onclick = function () {
+      if (flipRedo(doc)) { paintCanvases(); emitChange(); }
+    };
+    q('#fn-add-frame').onclick = function () {
+      if (doc.frames.length >= FORGE_LIMITS.maxFlipFrames) return;
+      flipPushHistory(doc);
+      doc.frames.splice(doc.activeFrame + 1, 0, makeEmptyFrame(doc.size));
+      doc.activeFrame += 1;
+      paintCanvases();
+      emitChange();
+    };
+    q('#fn-dup-frame').onclick = function () {
+      if (doc.frames.length >= FORGE_LIMITS.maxFlipFrames) return;
+      flipPushHistory(doc);
+      doc.frames.splice(doc.activeFrame + 1, 0, cloneFrame(doc.frames[doc.activeFrame]));
+      doc.activeFrame += 1;
+      paintCanvases();
+      emitChange();
+    };
+    q('#fn-del-frame').onclick = function () {
+      if (doc.frames.length <= 1) return;
+      flipPushHistory(doc);
+      doc.frames.splice(doc.activeFrame, 1);
+      doc.activeFrame = clampNum(doc.activeFrame, 0, doc.frames.length - 1);
+      doc.expressions = cloneExpressions(doc.expressions, doc.frames.length - 1);
+      paintCanvases();
+      emitChange();
+    };
+    q('#fn-play').onclick = function () {
+      if (playing) {
+        stopPlay();
+        q('#fn-play').setAttribute('aria-pressed', 'false');
+        paintCanvases();
+      } else {
+        playing = true;
+        playFrame = doc.activeFrame;
+        q('#fn-play').setAttribute('aria-pressed', 'true');
+        playTimer = setInterval(function () {
+          if (!mainCanvas.isConnected) { stopPlay(); return; }
+          playFrame = (playFrame + 1) % doc.frames.length;
+          paintCanvases(playFrame);
+        }, Math.round(1000 / Math.max(4, doc.fps)));
+      }
+    };
+    q('#fn-fps').oninput = function (e) {
+      doc.fps = clampNum(Number(e.target.value) || 6, 4, 16);
+      if (playing) { stopPlay(); }
+      q('#fn-play').innerHTML = iconFn('play') + '<span>' + doc.fps + ' fps</span>';
+      emitChange();
+    };
+    container.querySelectorAll('[data-fn-expr]').forEach(function (b) {
+      b.onclick = function () {
+        const ex = b.getAttribute('data-fn-expr');
+        activeExpr = ex;
+        doc.expressions[ex] = [doc.activeFrame, doc.activeFrame];
+        renderMarkup();
+        bindEvents();
+        paintCanvases();
+        emitChange();
+      };
+    });
+  };
+
+  bindEvents();
+  paintCanvases();
+
+  return {
+    getDoc: function () { return doc; },
+    bake: function () { return bakeFlipnoteStrip(doc); },
+    setExpression: function (expr) {
+      if (FLIP_EXPRESSIONS.indexOf(expr) >= 0) {
+        activeExpr = expr;
+        const pair = doc.expressions[expr] || [0, 0];
+        doc.activeFrame = clampNum(pair[0], 0, doc.frames.length - 1);
+        paintCanvases();
+      }
+    },
+    refresh: function () {
+      renderMarkup();
+      bindEvents();
+      paintCanvases();
+    },
+    destroy: function () {
+      stopPlay();
+    },
+  };
+}
+
+export const openFlipnoteCanvas = mountFlipnoteCanvas;
+export { rgbaToHex };
