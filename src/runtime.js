@@ -1,42 +1,1124 @@
-import {Simulation} from './simulation.js';
-import {has,clamp} from './model.js';
-import {Renderer} from './renderer.js';
-import {esc,icon} from './art.js';
-export const playerStyles=`.game-hud{position:absolute;inset:20px 20px auto;display:flex;gap:10px;pointer-events:none;z-index:8;align-items:center;font:600 13px system-ui;color:#ecfbff}.hud-pill{padding:10px 15px;border:1px solid #5bbcc52b;border-radius:12px;background:#101e2bd9;backdrop-filter:blur(10px)}.hud-spacer{flex:1}.game-hint{position:absolute;bottom:20px;left:50%;transform:translateX(-50%);padding:10px 18px;color:#d5eaf0;font:12px system-ui;background:#12202bd9;border:1px solid #ffffff15;border-radius:10px;white-space:nowrap;z-index:8}.game-overlay{position:absolute;inset:0;display:grid;place-items:center;z-index:12;background:#0b132c75;backdrop-filter:blur(6px)}.game-overlay[hidden]{display:none}.game-card{width:min(440px,90%);padding:32px;background:#15222ef2;border:1px solid #6de0ef55;border-radius:22px;box-shadow:0 25px 100px #0008;text-align:center;color:#f0fbff;font:14px system-ui}.game-card h2{font-size:28px;letter-spacing:-1px;margin:12px 0}.game-card p{line-height:1.7;color:#adc3ce}.game-card .game-big{font-size:42px}.game-card button{display:block;background:#4cdef1;border:0;border-radius:10px;padding:13px 18px;width:100%;color:#10313b;font:700 14px system-ui;cursor:pointer;margin-top:10px}.game-card button.secondary{background:#263847;color:#d4eff6}.touch-controls{position:absolute;bottom:30px;left:24px;right:24px;display:flex;justify-content:space-between;pointer-events:none;z-index:10}.touch-controls .dpad{display:grid;grid-template-columns:repeat(3,42px);grid-template-rows:repeat(2,40px);gap:4px}.touch-controls button{pointer-events:auto;background:#223848c9;border:1px solid #88d9e85c;color:#effaff;font:700 20px system-ui;border-radius:10px;touch-action:none;user-select:none}.touch-controls .touch-action{height:62px;width:62px;align-self:flex-end}.touch-controls .touch-interact{height:42px;width:42px;align-self:flex-end;margin-right:8px}.touch-controls .up{grid-column:2}.touch-controls .left{grid-row:2}.touch-controls .down{grid-row:2}.touch-controls .right{grid-row:2}.touch-controls .actions{display:flex}.game-note{position:absolute;left:50%;top:80px;transform:translateX(-50%);background:#172d3e;color:#c1f5ff;padding:12px 18px;border:1px solid #54cddb66;border-radius:12px;z-index:11;font:13px system-ui;text-align:center}.touch-controls{opacity:.55}.touch-controls:hover{opacity:1}@media(pointer:fine) and (min-width:900px){.touch-controls{display:none}}@media(max-width:600px){.game-hint{bottom:8px;font-size:10px}.game-hud{inset:12px 12px auto}.hud-pill{padding:8px}}`;
-export class GameSession{
- constructor({host,project,sceneIndex=0,renderer=null,onStop=()=>{}}){
- this.host=host;this.project=project;this.startIndex=sceneIndex;this.onStop=onStop;this.ownsRenderer=!renderer;if(renderer)this.renderer=renderer;else{try{this.renderer=new Renderer(host,project.mode);}catch{host.querySelectorAll('canvas').forEach(c=>c.remove());this.renderer=new Renderer(host,'2d');}}this.renderer.configure(project.camera);this.input={};this.paused=false;this.muted=!project.sound;this.audioCtx=null;this.activeAudio=new Set();this.destroyed=false;
- this.ui=document.createElement('div');this.ui.className='player-ui';this.ui.innerHTML=`<div class="game-hud"><div class="hud-pill hud-title"></div><div class="hud-spacer"></div><div class="hud-pill hud-score"></div><div class="hud-pill hud-hearts"></div><div class="hud-pill hud-time"></div></div><div class="game-hint">${project.genre==='racing'?'↑ Accelerate &nbsp; ← → Steer &nbsp; ↓ Brake':project.genre==='shooter'?'Arrow keys / WASD to move &nbsp; · &nbsp; Space to shoot':'Arrow keys / WASD to move &nbsp; · &nbsp; Space to jump &nbsp; · &nbsp; E to talk'}</div><div class="touch-controls"><div class="dpad"><button class="up" data-key="up" aria-label="Move up">↑</button><button class="left" data-key="left" aria-label="Move left">←</button><button class="down" data-key="down" aria-label="Move down">↓</button><button class="right" data-key="right" aria-label="Move right">→</button></div><div class="actions"><button class="touch-interact" data-key="interact" aria-label="Talk">E</button><button class="touch-action" data-key="action" aria-label="Jump or shoot">✦</button></div></div><div class="game-overlay" hidden></div><div class="game-note" hidden></div>`;
- host.append(this.ui);this.overlay=this.ui.querySelector('.game-overlay');const preset=project.camera?.preset;if(preset==='side')this.ui.querySelector('.game-hint').textContent='← → / A D to run · Space to jump · E to talk';else if(preset==='first'||preset==='third')this.ui.querySelector('.game-hint').textContent='WASD / arrows to move · Drag to look · Q / R turn · Space · E talk';
- this.keymap={q:'turnLeft',Q:'turnLeft',r:'turnRight',R:'turnRight',ArrowUp:'up',w:'up',W:'up',ArrowDown:'down',s:'down',S:'down',ArrowLeft:'left',a:'left',A:'left',ArrowRight:'right',d:'right',D:'right',' ':'action',e:'interact',E:'interact'};
- this.keydown=e=>{if(e.key==='Escape'){this.onStop();return;}const key=this.keymap[e.key];if(key){e.preventDefault();this.input[key]=true;}};this.keyup=e=>{const key=this.keymap[e.key];if(key){e.preventDefault();this.input[key]=false;}};this.blur=()=>{this.input={};};window.addEventListener('keydown',this.keydown);window.addEventListener('keyup',this.keyup);window.addEventListener('blur',this.blur);
- this.ui.querySelectorAll('[data-key]').forEach(b=>{b.onpointerdown=e=>{e.preventDefault();b.setPointerCapture(e.pointerId);this.input[b.dataset.key]=true;};b.onpointerup=b.onpointercancel=()=>{this.input[b.dataset.key]=false;};});
- this.worldClick=e=>{if(this.paused||!this.sim||this.lookMoved||e.target!==this.renderer.canvas)return;const id=this.renderer.hit(e.clientX,e.clientY,this.sim.objects),o=this.sim.objects.find(o=>o.id===id);if(o&&has(o,'talk')&&(o.kind==='button'||(this.sim.player&&Math.hypot(o.x-this.sim.player.x,o.z-this.sim.player.z)<2))){this.playSound(o.soundId);this.showStory();}};host.addEventListener('pointerup',this.worldClick);
- this.lookDown=e=>{if(this.paused||!['first','third'].includes(this.project.camera?.preset)||e.target!==this.renderer.canvas)return;this.lookDrag={id:e.pointerId,x:e.clientX,y:e.clientY};this.lookMoved=false;this.host.setPointerCapture(e.pointerId);};
- this.lookMove=e=>{if(!this.lookDrag||this.lookDrag.id!==e.pointerId)return;const dx=e.clientX-this.lookDrag.x,dy=e.clientY-this.lookDrag.y;if(Math.abs(dx)+Math.abs(dy)>2)this.lookMoved=true;this.renderer.cameraYaw-=dx*.005;this.renderer.cameraPitch=clamp(this.renderer.cameraPitch+dy*.004,-1.2,1.2);this.lookDrag.x=e.clientX;this.lookDrag.y=e.clientY;};this.lookUp=()=>{this.lookDrag=null;};host.addEventListener('pointerdown',this.lookDown);host.addEventListener('pointermove',this.lookMove);host.addEventListener('pointerup',this.lookUp);host.addEventListener('pointercancel',this.lookUp);
- this.reset();this.playMusic();this.last=performance.now();this.frame=requestAnimationFrame(t=>this.loop(t));
- }
- reset(){this.paused=false;this.overlay.hidden=true;this.input={};this.sim=new Simulation(this.project,this.startIndex,e=>this.event(e));this.renderer.selected=null;this.renderer.path=[];this.renderer.setScene(this.sim.scene,this.project.assets,this.project.world);this.renderer.beginPlay(this.project.camera,this.sim.player);this.hudCache=null;this.updateHud();if(this.project.genre==='story')this.showStory();}
- event(e){
- if(e.type==='scene'){const scene=this.project.scenes[e.index];this.renderer.setScene(scene,this.project.assets,this.project.world);this.ui.querySelector('.hud-title').textContent=scene.name;
- if(this.sim){this.renderer.followPoint.set(this.sim.player?.x||0,this.sim.player?.y||0,this.sim.player?.z||0);this.renderer.cameraReady=false;this.host.classList.remove('scene-fade','scene-slide');void this.host.offsetWidth;if(scene.transition!=='none')this.host.classList.add('scene-'+scene.transition);if(this.project.genre==='story')queueMicrotask(()=>this.showStory());}}
- if(e.type==='collect'){this.tone(660,.13,'sine');setTimeout(()=>this.tone(990,.15,'sine'),70);this.playSound(e.object?.soundId);}
- if(e.type==='shoot')this.tone(300,.07,'triangle',100);
- if(e.type==='hurt')this.tone(140,.18,'triangle',80);
- if(e.type==='locked')this.note(`Find ${Math.max(0,this.project.rules.targetScore-this.sim.score)} more crystals to open the portal.`);
- if(e.type==='talk'){this.playSound(e.object?.soundId);this.showStory();}
- if(e.type==='win'){this.tone(880,.3);this.showCard('✦','You made it!',`${this.sim.score} points. A whole world of possibilities.`,[{label:'Play again',action:()=>this.reset()},{label:'Back to creating',action:this.onStop,secondary:true}]);}
- if(e.type==='lose')this.showCard('♡','One more adventure?',`Every great game takes a little practice.`,[{label:'Try again',action:()=>this.reset()},{label:'Back to creating',action:this.onStop,secondary:true}]);
- }
- showCard(mark,title,text,buttons){this.paused=true;this.input={};this.overlay.hidden=false;this.overlay.innerHTML=`<div class="game-card"><span class="game-big">${esc(mark)}</span><h2>${esc(title)}</h2><p>${esc(text)}</p>${buttons.map((b,i)=>`<button class="${b.secondary?'secondary':''}" data-choice="${i}">${esc(b.label)}</button>`).join('')}</div>`;this.overlay.querySelectorAll('button').forEach(b=>b.onclick=()=>{this.overlay.hidden=true;this.paused=false;buttons[Number(b.dataset.choice)].action();});}
- showStory(){const s=this.sim.scene.story;this.showCard('☾',s.title,s.text,s.choices.map(c=>({label:c.text,action:()=>{this.sim.next(c.target);}})));}
- note(msg){const n=this.ui.querySelector('.game-note');n.textContent=msg;n.hidden=false;clearTimeout(this.noteTimer);this.noteTimer=setTimeout(()=>n.hidden=true,2400);}
- updateHud(){if(!this.sim)return;const key=[this.sim.sceneIndex,this.sim.score,this.sim.lives,Math.ceil(this.sim.time)].join(':');if(key===this.hudCache)return;this.hudCache=key;this.ui.querySelector('.hud-title').textContent=this.sim.scene.name;this.ui.querySelector('.hud-score').textContent=`◆ ${this.sim.score}${this.project.rules.targetScore?' / '+this.project.rules.targetScore:''}`;this.ui.querySelector('.hud-hearts').textContent='♥ '.repeat(Math.max(0,this.sim.lives));const time=this.ui.querySelector('.hud-time');time.hidden=!this.project.rules.timeLimit;time.textContent=`◷ ${Math.max(0,Math.ceil(this.project.rules.timeLimit-this.sim.time))}s`;}
- togglePause(){if(!this.overlay.hidden)return;this.paused=!this.paused;this.input={};this.note(this.paused?'Paused. Take your time.':'Let’s play!');return this.paused;}
- loop(t){if(this.destroyed)return;const dt=Math.min((t-this.last)/1000,.05);this.last=t;const gp=Array.from(navigator.getGamepads?.()||[]).find(p=>p&&p.connected);if(gp){const ax0=gp.axes[0]||0,ax1=gp.axes[1]||0,ax2=gp.axes[2]||0;this.input.left=ax0<-.25||Boolean(gp.buttons[14]?.pressed);this.input.right=ax0>.25||Boolean(gp.buttons[15]?.pressed);this.input.up=ax1<-.25||Boolean(gp.buttons[12]?.pressed);this.input.down=ax1>.25||Boolean(gp.buttons[13]?.pressed);this.input.turnLeft=ax2<-.25||Boolean(gp.buttons[4]?.pressed);this.input.turnRight=ax2>.25||Boolean(gp.buttons[5]?.pressed);this.input.action=Boolean(gp.buttons[0]?.pressed||gp.buttons[7]?.pressed);this.input.interact=Boolean(gp.buttons[2]?.pressed||gp.buttons[3]?.pressed);}if(!this.paused){if(['first','third'].includes(this.project.camera?.preset)){this.renderer.cameraYaw+=((this.input.turnLeft?1:0)-(this.input.turnRight?1:0))*dt*1.7;this.input.moveYaw=this.renderer.cameraYaw;this.input.lookPitch=this.renderer.cameraPitch;}this.sim.update(dt,this.input);}this.renderer.draw(this.sim.objects,t/1000,this.sim);this.updateHud();this.frame=requestAnimationFrame(t=>this.loop(t));}
- tone(freq,duration=.1,type='sine',end=freq){if(this.muted||this.destroyed)return;try{this.audioCtx??=new (window.AudioContext||window.webkitAudioContext)();this.audioCtx.resume();const o=this.audioCtx.createOscillator(),g=this.audioCtx.createGain(),t=this.audioCtx.currentTime;o.type=type;o.frequency.setValueAtTime(freq,t);o.frequency.exponentialRampToValueAtTime(end,t+duration);g.gain.setValueAtTime(.065,t);g.gain.exponentialRampToValueAtTime(.001,t+duration);o.connect(g);g.connect(this.audioCtx.destination);o.start(t);o.stop(t+duration);}catch{}}
- playSound(id){if(this.muted||!id)return;const a=this.project.assets.find(a=>a.id===id&&a.kind==='audio');if(!a)return;const au=new Audio(a.src);au.volume=.4;this.activeAudio.add(au);au.onended=()=>this.activeAudio.delete(au);au.play().catch(()=>{});}
- playMusic(){const a=this.project.assets.find(a=>a.id===this.project.music&&a.kind==='audio');if(a){this.music=new Audio(a.src);this.music.loop=true;this.music.volume=.2;this.music.muted=this.muted;this.music.play().catch(()=>{});}}
- setMuted(v){this.muted=v;if(this.music)this.music.muted=v;for(const a of this.activeAudio)a.muted=v;}
- destroy(){this.destroyed=true;cancelAnimationFrame(this.frame);clearTimeout(this.noteTimer);window.removeEventListener('keydown',this.keydown);window.removeEventListener('keyup',this.keyup);window.removeEventListener('blur',this.blur);this.host.removeEventListener('pointerup',this.worldClick);this.host.removeEventListener('pointerdown',this.lookDown);this.host.removeEventListener('pointermove',this.lookMove);this.host.removeEventListener('pointerup',this.lookUp);this.host.removeEventListener('pointercancel',this.lookUp);this.renderer.endPlay();this.music?.pause();for(const a of this.activeAudio)a.pause();this.audioCtx?.close();this.ui.remove();if(this.ownsRenderer)this.renderer.destroy();}
+// SoulCode v2.0 GameSession Runtime & Input Architecture
+// - P0 Fix: 4 isolated input channels (keyboard, touch, gamepad, gyro) merged per frame (idle pad never wipes keys/touch!)
+// - P1 Fix: Gamepad card navigation (auto-focus, D-pad/stick, A confirm, B back), Menu pause card, right-stick vertical pitch
+// - Chrome 61 safe: zero queueMicrotask, zero replaceAll, zero globalThis, zero #RRGGBBAA/inset/flex-gap/min() in playerStyles
+// - RedNote safe: HUD clears --cap-b / --safe-t / --safe-b, integrates xhsSdk haptics/gyro/wakelock/leaderboard via getPlatform()
+
+import { Simulation } from './simulation.js';
+import { has, clamp } from './model.js';
+import { Renderer } from './renderer.js';
+import { esc } from './art.js';
+import {
+  EVENT_SFX,
+  KEY_COLORS,
+  getPlatform,
+  createRegisteredSoundPlayer,
+} from './contracts.js';
+import { audio as registerConsoleAudio } from './console-kit.js';
+import { renderTranslate } from './i18n/render.js';
+
+export const playerStyles = [
+  '.game-hud{position:absolute;top:var(--cap-b,calc(var(--safe-t,0px) + 16px));left:16px;right:16px;display:flex;pointer-events:none;z-index:8;align-items:center;font:600 13px system-ui,sans-serif;color:#ecfbff}',
+  '.game-hud > * + *{margin-left:8px}',
+  '.hud-pill{padding:9px 14px;border:1px solid rgba(91,188,197,0.22);border-radius:12px;background:rgba(16,30,43,0.86);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);white-space:nowrap}',
+  '.hud-pill[hidden]{display:none}',
+  '.hud-spacer{flex:1}',
+  '.hud-boss{position:absolute;top:calc(var(--cap-b,calc(var(--safe-t,0px) + 16px)) + 48px);left:50%;transform:translateX(-50%);width:86%;max-width:340px;padding:7px 12px;border-radius:12px;background:rgba(20,16,34,0.88);border:1px solid rgba(255,112,140,0.45);color:#ffeef2;font:600 12px system-ui,sans-serif;z-index:8;pointer-events:none}',
+  '.hud-boss[hidden]{display:none}',
+  '.hud-boss-bar{height:8px;margin-top:5px;border-radius:6px;background:rgba(255,255,255,0.14);overflow:hidden}',
+  '.hud-boss-fill{height:100%;background:#ff5c7c;transition:width 0.14s ease}',
+  '.game-hint{position:absolute;bottom:calc(var(--safe-b,0px) + 16px);left:50%;transform:translateX(-50%);padding:9px 16px;color:#d5eaf0;font:12px system-ui,sans-serif;background:rgba(18,32,43,0.85);border:1px solid rgba(255,255,255,0.1);border-radius:10px;white-space:nowrap;z-index:8;max-width:92%;overflow:hidden;text-overflow:ellipsis}',
+  '.game-overlay{position:absolute;top:0;right:0;bottom:0;left:0;display:flex;align-items:center;justify-content:center;z-index:12;background:rgba(11,19,44,0.52);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}',
+  '.game-overlay[hidden]{display:none}',
+  '.game-card{width:90%;max-width:440px;padding:28px;background:rgba(21,34,46,0.95);border:1px solid rgba(109,224,239,0.35);border-radius:22px;box-shadow:0 24px 80px rgba(0,0,0,0.55);text-align:center;color:#f0fbff;font:14px system-ui,sans-serif}',
+  '.game-card h2{font-size:26px;letter-spacing:-0.6px;margin:10px 0}',
+  '.game-card p{line-height:1.65;color:#adc3ce;margin:0 0 14px}',
+  '.game-card .game-big{font-size:40px;display:block}',
+  '.game-card button{display:block;background:#4cdef1;border:2px solid transparent;border-radius:12px;padding:13px 18px;width:100%;min-height:46px;color:#10313b;font:700 14px system-ui,sans-serif;cursor:pointer;margin-top:10px;outline:none}',
+  '.game-card button.secondary{background:#263847;color:#d4eff6}',
+  '.game-card button.pad-focus,.game-card button:focus{border-color:#ffd54a;box-shadow:0 0 0 3px rgba(255,213,74,0.35)}',
+  '.touch-controls{position:absolute;bottom:calc(var(--safe-b,0px) + 28px);left:20px;right:20px;display:flex;justify-content:space-between;align-items:flex-end;pointer-events:none;z-index:10;opacity:0.62}',
+  '.touch-controls:hover{opacity:1}',
+  '.touch-controls .dpad{display:grid;grid-template-columns:repeat(3,46px);grid-template-rows:repeat(2,44px);grid-gap:5px}',
+  '.touch-controls button{pointer-events:auto;background:rgba(34,56,72,0.82);border:1px solid rgba(136,217,232,0.38);color:#effaff;font:700 19px system-ui,sans-serif;border-radius:12px;touch-action:none;-webkit-user-select:none;user-select:none;min-width:44px;min-height:44px}',
+  '.touch-controls .touch-action{height:60px;width:60px}',
+  '.touch-controls .touch-interact{height:46px;width:46px;margin-right:8px}',
+  '.touch-controls .touch-dash{height:46px;width:46px;margin-right:8px}',
+  '.touch-controls .touch-dash[hidden]{display:none}',
+  '.touch-controls .up{grid-column:2}',
+  '.touch-controls .left{grid-row:2}',
+  '.touch-controls .down{grid-row:2}',
+  '.touch-controls .right{grid-row:2}',
+  '.touch-controls .actions{display:flex;align-items:flex-end}',
+  '.game-note{position:absolute;left:50%;top:calc(var(--cap-b,calc(var(--safe-t,0px) + 16px)) + 52px);transform:translateX(-50%);background:#172d3e;color:#c1f5ff;padding:11px 16px;border:1px solid rgba(84,205,219,0.42);border-radius:12px;z-index:11;font:13px system-ui,sans-serif;text-align:center;max-width:88%}',
+  '.game-note[hidden]{display:none}',
+  '.game-flash{position:absolute;top:0;right:0;bottom:0;left:0;pointer-events:none;z-index:9;opacity:0;transition:opacity 0.06s linear}',
+  '.game-floats{position:absolute;top:0;right:0;bottom:0;left:0;pointer-events:none;z-index:10;overflow:hidden}',
+  '.game-float-num{position:absolute;font:800 15px system-ui,sans-serif;text-shadow:0 2px 6px rgba(0,0,0,0.75);white-space:nowrap;transform:translate(-50%,-50%)}',
+  '@media (pointer:fine) and (min-width:900px){.touch-controls{display:none}}',
+  '@media (max-width:600px){.game-hint{bottom:calc(var(--safe-b,0px) + 8px);font-size:10px}.hud-pill{padding:7px 10px;font-size:12px}}',
+].join('');
+
+// ---------------------------------------------------------------------------
+// Pure, Unit-Testable 4-Channel Input Merger & Gamepad Poller (P0 + P1 Fixes)
+// ---------------------------------------------------------------------------
+
+const BOOL_KEYS = [
+  'up',
+  'down',
+  'left',
+  'right',
+  'turnLeft',
+  'turnRight',
+  'action',
+  'jump',
+  'attack',
+  'dash',
+  'parry',
+  'interact',
+];
+
+function emptyChannel() {
+  return {
+    up: false,
+    down: false,
+    left: false,
+    right: false,
+    turnLeft: false,
+    turnRight: false,
+    action: false,
+    jump: false,
+    attack: false,
+    dash: false,
+    parry: false,
+    interact: false,
+    moveX: 0,
+    moveZ: 0,
+    lookX: 0,
+    lookY: 0,
+    gyroX: 0,
+    gyroY: 0,
+  };
+}
+
+export function createInputChannels() {
+  return {
+    keyboard: emptyChannel(),
+    touch: emptyChannel(),
+    gamepad: emptyChannel(),
+    gyro: emptyChannel(),
+  };
+}
+
+export function clearChannel(ch) {
+  if (!ch) return;
+  for (let i = 0; i < BOOL_KEYS.length; i++) ch[BOOL_KEYS[i]] = false;
+  ch.moveX = 0;
+  ch.moveZ = 0;
+  ch.lookX = 0;
+  ch.lookY = 0;
+  ch.gyroX = 0;
+  ch.gyroY = 0;
+}
+
+/**
+ * Merges 4 isolated input sources cleanly.
+ * An idle gamepad NEVER clears held keyboard, touch, or gyro inputs (P0 fix!).
+ */
+export function mergeInputChannels(channels) {
+  const k = channels.keyboard || emptyChannel();
+  const t = channels.touch || emptyChannel();
+  const p = channels.gamepad || emptyChannel();
+  const g = channels.gyro || emptyChannel();
+
+  const out = {
+    up: Boolean(k.up || t.up || p.up || g.up),
+    down: Boolean(k.down || t.down || p.down || g.down),
+    left: Boolean(k.left || t.left || p.left || g.left),
+    right: Boolean(k.right || t.right || p.right || g.right),
+    turnLeft: Boolean(k.turnLeft || t.turnLeft || p.turnLeft),
+    turnRight: Boolean(k.turnRight || t.turnRight || p.turnRight),
+    action: Boolean(k.action || t.action || p.action),
+    jump: Boolean(k.jump || t.jump || p.jump || k.action || t.action || p.action),
+    attack: Boolean(k.attack || t.attack || p.attack),
+    dash: Boolean(k.dash || t.dash || p.dash),
+    parry: Boolean(k.parry || t.parry || p.parry),
+    interact: Boolean(k.interact || t.interact || p.interact),
+    moveX: 0,
+    moveZ: 0,
+    moveYaw: 0,
+    lookPitch: 0,
+    gyroX: clamp(g.gyroX || 0, -1, 1),
+    gyroY: clamp(g.gyroY || 0, -1, 1),
+    lookX: clamp((p.lookX || 0) + (t.lookX || 0), -1, 1),
+    lookY: clamp((p.lookY || 0) + (t.lookY || 0), -1, 1),
+  };
+
+  // Combine discrete + analog horizontal movement smoothly
+  const discX = (out.right ? 1 : 0) - (out.left ? 1 : 0);
+  const discZ = (out.down ? 1 : 0) - (out.up ? 1 : 0);
+  const analogX = (p.moveX || 0) + (t.moveX || 0) + (g.gyroX || 0);
+  const analogZ = (p.moveZ || 0) + (t.moveZ || 0) + (g.gyroY || 0);
+  let mx = discX !== 0 ? discX : analogX;
+  let mz = discZ !== 0 ? discZ : analogZ;
+  const mag = Math.hypot(mx, mz);
+  if (mag > 1) {
+    mx /= mag;
+    mz /= mag;
+  }
+  out.moveX = mx;
+  out.moveZ = mz;
+  return out;
+}
+
+function btnPressed(gp, idx) {
+  const b = gp && gp.buttons && gp.buttons[idx];
+  if (!b) return false;
+  return typeof b === 'object' ? Boolean(b.pressed || b.value > 0.5) : b > 0.5;
+}
+
+function deadzoneAxis(val, dz) {
+  const v = Number(val) || 0;
+  if (Math.abs(v) < dz) return 0;
+  const sign = v < 0 ? -1 : 1;
+  return sign * ((Math.abs(v) - dz) / (1 - dz));
+}
+
+/**
+ * Reads a standard Gamepad into the isolated `padChannel` and computes rising edges
+ * for Menu pause, card navigation (D-pad / Left Stick / A / B), and Right Stick lookX/lookY.
+ */
+export function pollGamepadState(gp, padChannel, prevState, dz = 0.25) {
+  const prev = prevState || { a: false, b: false, menu: false, up: false, down: false, left: false, right: false };
+  const edges = { a: false, b: false, menu: false, navUp: false, navDown: false, active: false };
+
+  if (!gp || gp.connected === false) {
+    clearChannel(padChannel);
+    prev.a = prev.b = prev.menu = prev.up = prev.down = prev.left = prev.right = false;
+    return edges;
+  }
+
+  const lx = deadzoneAxis(gp.axes && gp.axes[0], dz);
+  const ly = deadzoneAxis(gp.axes && gp.axes[1], dz);
+  const rx = deadzoneAxis(gp.axes && gp.axes[2], 0.2);
+  const ry = deadzoneAxis(gp.axes && gp.axes[3], 0.2);
+
+  const dUp = btnPressed(gp, 12);
+  const dDown = btnPressed(gp, 13);
+  const dLeft = btnPressed(gp, 14);
+  const dRight = btnPressed(gp, 15);
+  const btnA = btnPressed(gp, 0);
+  const btnB = btnPressed(gp, 1);
+  const btnX = btnPressed(gp, 2);
+  const btnY = btnPressed(gp, 3);
+  const btnLB = btnPressed(gp, 4);
+  const btnRB = btnPressed(gp, 5);
+  const btnLT = btnPressed(gp, 6);
+  const btnRT = btnPressed(gp, 7);
+  const btnMenu = btnPressed(gp, 9);
+
+  padChannel.left = lx < 0 || dLeft;
+  padChannel.right = lx > 0 || dRight;
+  padChannel.up = ly < 0 || dUp;
+  padChannel.down = ly > 0 || dDown;
+  padChannel.turnLeft = rx < 0 || btnLB;
+  padChannel.turnRight = rx > 0 || btnRB;
+  padChannel.action = btnA || btnRT;
+  padChannel.jump = btnA;
+  padChannel.attack = btnX || btnRT;
+  padChannel.dash = btnB || btnRB;
+  padChannel.parry = btnLT || btnLB;
+  padChannel.interact = btnY || btnX;
+  padChannel.moveX = lx || (dRight ? 1 : 0) - (dLeft ? 1 : 0);
+  padChannel.moveZ = ly || (dDown ? 1 : 0) - (dUp ? 1 : 0);
+  padChannel.lookX = rx;
+  padChannel.lookY = ry;
+
+  const navUpNow = dUp || ly < -0.5;
+  const navDownNow = dDown || ly > 0.5;
+
+  edges.a = btnA && !prev.a;
+  edges.b = btnB && !prev.b;
+  edges.menu = btnMenu && !prev.menu;
+  edges.navUp = navUpNow && !prev.up;
+  edges.navDown = navDownNow && !prev.down;
+  edges.active = Boolean(
+    lx || ly || rx || ry || dUp || dDown || dLeft || dRight || btnA || btnB || btnX || btnY || btnLB || btnRB || btnLT || btnRT || btnMenu
+  );
+
+  prev.a = btnA;
+  prev.b = btnB;
+  prev.menu = btnMenu;
+  prev.up = navUpNow;
+  prev.down = navDownNow;
+  prev.left = dLeft || lx < -0.5;
+  prev.right = dRight || lx > 0.5;
+  return edges;
+}
+
+export function syncMuteButtonState(btn, muted, tFn) {
+  if (!btn) return;
+  const tr = typeof tFn === 'function' ? tFn : (k) => renderTranslate('en', k);
+  btn.textContent = tr(muted ? 'play.soundOff' : 'play.soundOn');
+  btn.setAttribute('aria-pressed', muted ? 'true' : 'false');
+}
+
+// ---------------------------------------------------------------------------
+// GameSession Class
+// ---------------------------------------------------------------------------
+
+export class GameSession {
+  constructor({
+    host,
+    project,
+    sceneIndex = 0,
+    renderer = null,
+    muted = undefined,
+    lang = undefined,
+    t = null,
+    soundPlayer = null,
+    platform = null,
+    onStop = () => {},
+  }) {
+    this.host = host;
+    this.project = project;
+    this.startIndex = sceneIndex;
+    this.onStop = onStop;
+    this.ownsRenderer = !renderer;
+    this.lang = lang || project.lang || (typeof document !== 'undefined' && /^zh/i.test(document.documentElement.lang || '') ? 'zh-CN' : 'en');
+    this.t = typeof t === 'function' ? t : (key, params) => renderTranslate(this.lang, key, params);
+    this.platform = platform || getPlatform().sdk;
+
+    if (renderer) {
+      this.renderer = renderer;
+    } else {
+      try {
+        this.renderer = new Renderer(host, project.mode, {
+          onContextChange: (status) => this._handleContextChange(status),
+        });
+      } catch (e) {
+        host.querySelectorAll('canvas').forEach((c) => c.remove());
+        this.renderer = new Renderer(host, '2d');
+      }
+    }
+    this.renderer.configure(project.camera);
+
+    this.channels = createInputChannels();
+    this.input = mergeInputChannels(this.channels);
+    this.lastInputSource = 'keyboard';
+    this._padPrev = { a: false, b: false, menu: false, up: false, down: false, left: false, right: false };
+    this._cardButtons = [];
+    this._cardActions = [];
+    this._cardIndex = 0;
+    this._isPauseCard = false;
+
+    this.paused = false;
+    this.muted = muted !== undefined ? Boolean(muted) : !project.sound;
+    this.audioCtx = null;
+    this.activeAudio = new Set();
+    this.soundPlayer = soundPlayer || createRegisteredSoundPlayer();
+    if (this.soundPlayer && typeof this.soundPlayer.setMuted === 'function') {
+      this.soundPlayer.setMuted(this.muted);
+    }
+    this.destroyed = false;
+
+    const showDash = this._projectHasBehavior('dash');
+    this.ui = document.createElement('div');
+    this.ui.className = 'player-ui';
+    this.ui.innerHTML = [
+      '<div class="game-hud">',
+      '<div class="hud-pill hud-title"></div>',
+      '<div class="hud-spacer"></div>',
+      '<div class="hud-pill hud-keys" hidden></div>',
+      '<div class="hud-pill hud-score"></div>',
+      '<div class="hud-pill hud-hearts"></div>',
+      '<div class="hud-pill hud-time" hidden></div>',
+      '</div>',
+      '<div class="hud-boss" hidden><div class="hud-boss-name"></div><div class="hud-boss-bar"><div class="hud-boss-fill" style="width:100%"></div></div></div>',
+      '<div class="game-hint">' + esc(this._hintText()) + '</div>',
+      '<div class="touch-controls">',
+      '<div class="dpad">',
+      '<button type="button" class="up" data-key="up" aria-label="' + esc(this.t('hud.moveUp')) + '">↑</button>',
+      '<button type="button" class="left" data-key="left" aria-label="' + esc(this.t('hud.moveLeft')) + '">←</button>',
+      '<button type="button" class="down" data-key="down" aria-label="' + esc(this.t('hud.moveDown')) + '">↓</button>',
+      '<button type="button" class="right" data-key="right" aria-label="' + esc(this.t('hud.moveRight')) + '">→</button>',
+      '</div>',
+      '<div class="actions">',
+      '<button type="button" class="touch-dash" data-key="dash"' + (showDash ? '' : ' hidden') + ' aria-label="' + esc(this.t('hud.dash')) + '">»</button>',
+      '<button type="button" class="touch-interact" data-key="interact" aria-label="' + esc(this.t('hud.talk')) + '">E</button>',
+      '<button type="button" class="touch-action" data-key="action" aria-label="' + esc(this.t('hud.action')) + '">✦</button>',
+      '</div>',
+      '</div>',
+      '<div class="game-flash"></div>',
+      '<div class="game-floats"></div>',
+      '<div class="game-overlay" hidden></div>',
+      '<div class="game-note" hidden></div>',
+    ].join('');
+    host.append(this.ui);
+
+    this.overlay = this.ui.querySelector('.game-overlay');
+    this.flashEl = this.ui.querySelector('.game-flash');
+    this.floatsEl = this.ui.querySelector('.game-floats');
+    this._floatPool = [];
+
+    this.keymap = {
+      q: 'turnLeft', Q: 'turnLeft',
+      r: 'turnRight', R: 'turnRight',
+      ArrowUp: 'up', w: 'up', W: 'up',
+      ArrowDown: 'down', s: 'down', S: 'down',
+      ArrowLeft: 'left', a: 'left', A: 'left',
+      ArrowRight: 'right', d: 'right', D: 'right',
+      ' ': 'action',
+      e: 'interact', E: 'interact', f: 'interact', F: 'interact',
+      Shift: 'dash', k: 'dash', K: 'dash', x: 'dash', X: 'dash',
+      j: 'attack', J: 'attack', z: 'attack', Z: 'attack',
+      c: 'parry', C: 'parry', l: 'parry', L: 'parry',
+    };
+
+    this.keydown = (e) => {
+      this._unlockAudio();
+      if (e.key === 'Escape') {
+        if (this._isPauseCard && !this.overlay.hidden) {
+          this._closePauseCard();
+          return;
+        }
+        this.onStop();
+        return;
+      }
+      if ((e.key === 'p' || e.key === 'P') && (this.overlay.hidden || this._isPauseCard)) {
+        e.preventDefault();
+        this.togglePauseMenu();
+        return;
+      }
+      if (!this.overlay.hidden && this._cardButtons.length) {
+        if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
+          e.preventDefault();
+          this._moveCardFocus(-1);
+          return;
+        }
+        if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
+          e.preventDefault();
+          this._moveCardFocus(1);
+          return;
+        }
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          this._activateCardIndex(this._cardIndex);
+          return;
+        }
+      }
+      const key = this.keymap[e.key];
+      if (key) {
+        e.preventDefault();
+        this.channels.keyboard[key] = true;
+        this.lastInputSource = 'keyboard';
+      }
+    };
+
+    this.keyup = (e) => {
+      const key = this.keymap[e.key];
+      if (key) {
+        e.preventDefault();
+        this.channels.keyboard[key] = false;
+      }
+    };
+
+    this.blur = () => {
+      clearChannel(this.channels.keyboard);
+      clearChannel(this.channels.touch);
+    };
+
+    window.addEventListener('keydown', this.keydown);
+    window.addEventListener('keyup', this.keyup);
+    window.addEventListener('blur', this.blur);
+
+    const touchBtns = this.ui.querySelectorAll('[data-key]');
+    for (let i = 0; i < touchBtns.length; i++) {
+      const b = touchBtns[i];
+      b.onpointerdown = (e) => {
+        e.preventDefault();
+        this._unlockAudio();
+        try { b.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+        this.channels.touch[b.dataset.key] = true;
+        this.lastInputSource = 'touch';
+      };
+      b.onpointerup = b.onpointercancel = () => {
+        this.channels.touch[b.dataset.key] = false;
+      };
+    }
+
+    this.worldClick = (e) => {
+      this._unlockAudio();
+      if (this.paused || !this.sim || this.lookMoved || e.target !== this.renderer.canvas) return;
+      const id = this.renderer.hit(e.clientX, e.clientY, this.sim.objects);
+      const o = this.sim.objects.find((obj) => obj.id === id);
+      if (o && has(o, 'talk') && (o.kind === 'button' || (this.sim.player && Math.hypot(o.x - this.sim.player.x, o.z - this.sim.player.z) < 2))) {
+        this.playSound(o.soundId);
+        this.showStory();
+      }
+    };
+    host.addEventListener('pointerup', this.worldClick);
+
+    this.lookDown = (e) => {
+      this._unlockAudio();
+      const preset = this.project.camera && this.project.camera.preset;
+      if (this.paused || (preset !== 'first' && preset !== 'third') || e.target !== this.renderer.canvas) return;
+      this.lookDrag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      this.lookMoved = false;
+      try { this.host.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    };
+    this.lookMove = (e) => {
+      if (!this.lookDrag || this.lookDrag.id !== e.pointerId) return;
+      const dx = e.clientX - this.lookDrag.x;
+      const dy = e.clientY - this.lookDrag.y;
+      if (Math.abs(dx) + Math.abs(dy) > 2) this.lookMoved = true;
+      this.renderer.cameraYaw -= dx * 0.005;
+      this.renderer.cameraPitch = clamp(this.renderer.cameraPitch + dy * 0.004, -1.2, 1.2);
+      this.lookDrag.x = e.clientX;
+      this.lookDrag.y = e.clientY;
+    };
+    this.lookUp = () => { this.lookDrag = null; };
+
+    host.addEventListener('pointerdown', this.lookDown);
+    host.addEventListener('pointermove', this.lookMove);
+    host.addEventListener('pointerup', this.lookUp);
+    host.addEventListener('pointercancel', this.lookUp);
+
+    // Optional RedNote v9.55 wake-lock & gyroscope hooks
+    if (this.platform && typeof this.platform.setKeepScreenOn === 'function') {
+      try { this.platform.setKeepScreenOn({ keepScreenOn: true }); } catch (e) { /* noop */ }
+    }
+    this._stopGyro = null;
+    if (project.world && project.world.gyro && this.platform && typeof this.platform.startGyro === 'function') {
+      try {
+        this._stopGyro = this.platform.startGyro((g) => {
+          if (!g || this.destroyed) return;
+          this.channels.gyro.gyroX = clamp(Number(g.gyroX) || 0, -1, 1);
+          this.channels.gyro.gyroY = clamp(Number(g.gyroY) || 0, -1, 1);
+        });
+      } catch (e) { /* noop */ }
+    }
+
+    this.reset();
+    this.playMusic();
+    this.last = performance.now();
+    this.frame = requestAnimationFrame((ts) => this.loop(ts));
+  }
+
+  _projectHasBehavior(type) {
+    const scenes = (this.project && this.project.scenes) || [];
+    for (let i = 0; i < scenes.length; i++) {
+      const objs = scenes[i].objects || [];
+      for (let j = 0; j < objs.length; j++) {
+        if (has(objs[j], type)) return true;
+      }
+    }
+    return false;
+  }
+
+  _hintText() {
+    const preset = this.project.camera && this.project.camera.preset;
+    if (preset === 'side') return this.t('play.hint.side');
+    if (preset === 'first' || preset === 'third') return this.t('play.hint.fps');
+    if (this.project.genre === 'racing') return this.t('play.hint.racing');
+    if (this.project.genre === 'shooter') return this.t('play.hint.shooter');
+    return this.t('play.hint.default');
+  }
+
+  _handleContextChange(status) {
+    if (status === 'lost') this.note(this.t('play.contextLost'));
+    else if (status === 'restored') this.note(this.t('play.contextRestored'));
+    else if (status === 'fallback2d') this.note(this.t('play.contextFallback'));
+  }
+
+  _unlockAudio() {
+    if (this.soundPlayer && typeof this.soundPlayer.unlock === 'function') {
+      this.soundPlayer.unlock();
+    }
+    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+      this.audioCtx.resume().catch(() => {});
+    }
+  }
+
+  _haptic(type) {
+    if (this.platform && typeof this.platform.vibrateShort === 'function') {
+      try { this.platform.vibrateShort({ type: type || 'light' }); } catch (e) { /* noop */ }
+    }
+  }
+
+  reset() {
+    this.paused = false;
+    this._isPauseCard = false;
+    this.overlay.hidden = true;
+    this._cardButtons = [];
+    this._cardActions = [];
+    clearChannel(this.channels.keyboard);
+    clearChannel(this.channels.touch);
+    clearChannel(this.channels.gamepad);
+    this.input = mergeInputChannels(this.channels);
+
+    this.sim = new Simulation(this.project, this.startIndex, (e) => this.event(e));
+    this.renderer.selected = null;
+    this.renderer.path = [];
+    this.renderer.setScene(this.sim.scene, this.project.assets, this.project.world);
+    this.renderer.beginPlay(this.project.camera, this.sim.player);
+    this.hudCache = null;
+    this.updateHud();
+    if (this.project.genre === 'story') this.showStory();
+  }
+
+  event(e) {
+    if (!e || this.destroyed) return;
+    const vfx = this.renderer && this.renderer.vfx;
+    const obj = e.object || (this.sim && this.sim.player);
+    const ox = obj ? obj.x : 0;
+    const oy = obj ? (obj.y || 0) + 0.5 : 0.5;
+    const oz = obj ? obj.z : 0;
+
+    // Trigger semantic procedural SFX (audio-synth.js) or fallback tone
+    this._playEventSfx(e);
+
+    if (e.type === 'scene') {
+      const scene = this.project.scenes[e.index];
+      if (!scene) return;
+      this.renderer.setScene(scene, this.project.assets, this.project.world);
+      const titleEl = this.ui.querySelector('.hud-title');
+      if (titleEl) titleEl.textContent = scene.name;
+      if (this.sim) {
+        this.renderer.followPoint.set(
+          (this.sim.player && this.sim.player.x) || 0,
+          (this.sim.player && this.sim.player.y) || 0,
+          (this.sim.player && this.sim.player.z) || 0
+        );
+        this.renderer.cameraReady = false;
+        this.host.classList.remove('scene-fade', 'scene-slide');
+        void this.host.offsetWidth;
+        if (scene.transition && scene.transition !== 'none') this.host.classList.add('scene-' + scene.transition);
+        if (this.project.genre === 'story') {
+          // Chrome 61 safe replacement for queueMicrotask!
+          Promise.resolve().then(() => {
+            if (!this.destroyed) this.showStory();
+          });
+        }
+      }
+      return;
+    }
+
+    if (e.type === 'collect') {
+      if (vfx) {
+        vfx.burst('collect', ox, oy, oz, (obj && obj.color) || '#68edff', 14);
+        vfx.floatText('+' + (e.value || 1), ox, oy, oz, '#8effe0');
+      }
+      this._haptic('light');
+    } else if (e.type === 'jump' || e.type === 'doubleJump' || e.type === 'wallJump' || e.type === 'dash') {
+      if (vfx) vfx.burst(e.type === 'wallJump' ? 'jump' : e.type, ox, Math.max(0.1, oy - 0.3), oz, '#d8f6ff', 8);
+    } else if (e.type === 'hurt') {
+      if (vfx) {
+        vfx.burst('hurt', ox, oy, oz, '#ff687c', 16);
+        vfx.shake(0.55, 0.3);
+        vfx.flash('#ff385c', 0.36, 0.24);
+        vfx.triggerHitstop(0.045);
+        vfx.floatText('-1', ox, oy, oz, '#ff8095');
+      }
+      this._haptic('heavy');
+    } else if (e.type === 'enemyDefeat' || e.type === 'hit') {
+      if (vfx) {
+        vfx.burst('explode', ox, oy, oz, (obj && obj.color) || '#ffbe66', e.type === 'enemyDefeat' ? 22 : 10);
+        vfx.shake(e.type === 'enemyDefeat' ? 0.45 : 0.25, 0.22);
+        vfx.triggerHitstop(e.type === 'enemyDefeat' ? 0.05 : 0.03);
+        if (e.type === 'enemyDefeat') vfx.floatText('+' + (e.value || 1), ox, oy, oz, '#ffe378');
+      }
+      this._haptic('medium');
+    } else if (e.type === 'parry') {
+      if (vfx) {
+        vfx.burst('parry', ox, oy, oz, '#fff4a6', 18);
+        vfx.flash('#ffffff', 0.28, 0.14);
+        vfx.triggerHitstop(0.06);
+        vfx.floatText('PARRY!', ox, oy, oz, '#fff280');
+      }
+      this._haptic('medium');
+    } else if (e.type === 'merge') {
+      if (vfx) {
+        vfx.burst('merge', ox, oy, oz, (obj && obj.color) || '#ffd666', 20);
+        vfx.shake(0.32, 0.2);
+        vfx.floatText('★' + (e.tier || ''), ox, oy, oz, '#ffe875');
+      }
+      this._haptic('medium');
+    } else if (e.type === 'keyPickup') {
+      if (vfx) {
+        vfx.burst('collect', ox, oy, oz, '#ffd24d', 14);
+        vfx.floatText('🔑', ox, oy, oz, '#ffd24d');
+      }
+      this.note(this.t('play.keyGot'));
+      this._haptic('light');
+    } else if (e.type === 'doorOpen') {
+      if (vfx) vfx.burst('unlock', ox, oy, oz, '#95f5c8', 16);
+      this.note(this.t('play.doorUnlocked'));
+      this._haptic('medium');
+    } else if (e.type === 'checkpoint') {
+      if (vfx) vfx.burst('sparkle', ox, oy, oz, '#82f5ce', 16);
+      this.note(this.t('play.checkpoint'));
+    } else if (e.type === 'splash') {
+      if (vfx) vfx.burst('splash', ox, oy, oz, '#98ecff', 10);
+    } else if (e.type === 'shake') {
+      if (vfx) vfx.shake(e.value || 0.4, 0.28);
+    } else if (e.type === 'hitstop') {
+      if (vfx) vfx.triggerHitstop(e.value || 0.045);
+    } else if (e.type === 'vfx' && vfx) {
+      vfx.burst(e.kind || 'sparkle', e.x !== undefined ? e.x : ox, e.y !== undefined ? e.y : oy, e.z !== undefined ? e.z : oz, e.color || '#78f0ff', e.count || 12);
+      if (e.text) vfx.floatText(e.text, e.x !== undefined ? e.x : ox, e.y !== undefined ? e.y : oy, e.z !== undefined ? e.z : oz, e.color || '#fff494');
+    } else if (e.type === 'message' && e.text) {
+      this.note(e.text);
+    } else if (e.type === 'locked') {
+      const rem = typeof this.sim.goalRemaining === 'function'
+        ? this.sim.goalRemaining()
+        : Math.max(0, (this.project.rules.targetScore || 0) - this.sim.score);
+      this.note(this.t('play.locked', { n: rem }));
+    } else if (e.type === 'talk') {
+      this.showStory(e.story);
+    } else if (e.type === 'win') {
+      if (vfx) vfx.burst('sparkle', ox, oy + 0.4, oz, '#ffe878', 28);
+      this._haptic('medium');
+      if (this.platform && typeof this.platform.submitScore === 'function') {
+        try { this.platform.submitScore({ rankType: this.project.genre || 'default', score: this.sim.score }); } catch (err) { /* noop */ }
+      }
+      this.showCard(
+        '✦',
+        this.t('play.winTitle'),
+        this.t('play.winBody', { score: this.sim.score }),
+        [
+          { label: this.t('play.playAgain'), action: () => this.reset() },
+          { label: this.t('play.backToStudio'), action: this.onStop, secondary: true },
+        ]
+      );
+    } else if (e.type === 'lose') {
+      this.showCard(
+        '♡',
+        this.t('play.loseTitle'),
+        this.t('play.loseBody'),
+        [
+          { label: this.t('play.tryAgain'), action: () => this.reset() },
+          { label: this.t('play.backToStudio'), action: this.onStop, secondary: true },
+        ]
+      );
+    }
+  }
+
+  _playEventSfx(e) {
+    if (this.muted || this.destroyed) return;
+    const customId = (e.object && e.object.soundId) || e.soundId;
+    const preset = e.type === 'sfx' ? e.preset : EVENT_SFX[e.type];
+
+    if (this.soundPlayer && typeof this.soundPlayer.playSfx === 'function') {
+      if (customId) {
+        this.soundPlayer.playSfx(customId, { tier: e.tier }, this.project.assets);
+        return;
+      }
+      if (preset) {
+        this.soundPlayer.playSfx('sfx:' + preset, { tier: e.tier }, this.project.assets);
+        return;
+      }
+    }
+
+    // Lightweight built-in Web Audio fallback (when audio-synth.js isn't registered)
+    if (customId) {
+      this.playSound(customId);
+      return;
+    }
+    if (e.type === 'collect' || e.type === 'keyPickup') {
+      this.tone(660, 0.13, 'sine');
+      setTimeout(() => this.tone(990, 0.15, 'sine'), 70);
+    } else if (e.type === 'shoot') {
+      this.tone(300, 0.07, 'triangle', 100);
+    } else if (e.type === 'hurt') {
+      this.tone(140, 0.18, 'triangle', 80);
+    } else if (e.type === 'jump' || e.type === 'doubleJump') {
+      this.tone(320, 0.1, 'sine', 540);
+    } else if (e.type === 'merge') {
+      const f = 440 * Math.pow(2, ((e.tier || 1) - 1) / 12);
+      this.tone(f, 0.16, 'sine', f * 1.25);
+    } else if (e.type === 'win') {
+      this.tone(880, 0.3, 'sine');
+    }
+  }
+
+  showCard(mark, title, text, buttons, opts = {}) {
+    this.paused = true;
+    this._isPauseCard = Boolean(opts.isPause);
+    clearChannel(this.channels.keyboard);
+    clearChannel(this.channels.touch);
+    clearChannel(this.channels.gamepad);
+    this.overlay.hidden = false;
+    const list = Array.isArray(buttons) && buttons.length ? buttons : [{ label: this.t('play.resume'), action: () => {} }];
+    this._cardActions = list;
+    this.overlay.innerHTML = [
+      '<div class="game-card" role="dialog" aria-modal="true">',
+      '<span class="game-big">' + esc(mark) + '</span>',
+      '<h2>' + esc(title) + '</h2>',
+      '<p>' + esc(text) + '</p>',
+      list.map((b, i) => '<button type="button" class="' + (b.secondary ? 'secondary' : '') + '" data-choice="' + i + '">' + esc(b.label) + '</button>').join(''),
+      '</div>',
+    ].join('');
+
+    this._cardButtons = Array.from(this.overlay.querySelectorAll('button'));
+    this._cardIndex = 0;
+    for (let i = 0; i < this._cardButtons.length; i++) {
+      const btn = this._cardButtons[i];
+      btn.onclick = () => this._activateCardIndex(i);
+    }
+    this._applyCardFocus();
+  }
+
+  _applyCardFocus() {
+    for (let i = 0; i < this._cardButtons.length; i++) {
+      const b = this._cardButtons[i];
+      b.classList.toggle('pad-focus', i === this._cardIndex);
+    }
+    const target = this._cardButtons[this._cardIndex];
+    if (target && typeof target.focus === 'function') {
+      try { target.focus({ preventScroll: true }); } catch (e) { target.focus(); }
+    }
+  }
+
+  _moveCardFocus(delta) {
+    if (!this._cardButtons.length) return;
+    const n = this._cardButtons.length;
+    this._cardIndex = (this._cardIndex + delta + n) % n;
+    this._applyCardFocus();
+  }
+
+  _activateCardIndex(index) {
+    const entry = this._cardActions[index];
+    this.overlay.hidden = true;
+    this.paused = false;
+    this._isPauseCard = false;
+    this._cardButtons = [];
+    this._cardActions = [];
+    if (entry && typeof entry.action === 'function') entry.action();
+  }
+
+  _closePauseCard() {
+    if (!this._isPauseCard) return;
+    this.overlay.hidden = true;
+    this.paused = false;
+    this._isPauseCard = false;
+    this._cardButtons = [];
+    this._cardActions = [];
+    this.note(this.t('play.resumed'));
+  }
+
+  togglePauseMenu() {
+    if (!this.overlay.hidden) {
+      if (this._isPauseCard) this._closePauseCard();
+      return;
+    }
+    this.showCard(
+      '❚❚',
+      this.t('play.pauseTitle'),
+      this.t('play.pauseBody'),
+      [
+        { label: this.t('play.resume'), action: () => this.note(this.t('play.resumed')) },
+        { label: this.t('play.restart'), action: () => this.reset(), secondary: true },
+        { label: this.t('play.backToStudio'), action: this.onStop, secondary: true },
+      ],
+      { isPause: true }
+    );
+  }
+
+  showStory(customStory) {
+    const s = customStory || (this.sim && this.sim.scene && this.sim.scene.story);
+    if (!s) return;
+    const choices = Array.isArray(s.choices) && s.choices.length ? s.choices : [{ text: this.t('play.resume'), target: 'close' }];
+    this.showCard(
+      '☾',
+      s.title,
+      s.text,
+      choices.map((c) => ({
+        label: c.text,
+        action: () => { if (this.sim) this.sim.next(c.target); },
+      }))
+    );
+  }
+
+  note(msg) {
+    const n = this.ui.querySelector('.game-note');
+    if (!n) return;
+    n.textContent = msg;
+    n.hidden = false;
+    clearTimeout(this.noteTimer);
+    this.noteTimer = setTimeout(() => { n.hidden = true; }, 2400);
+  }
+
+  updateHud() {
+    if (!this.sim) return;
+    const boss = this.sim.boss || null;
+    const invKeys = this.sim.inventory && this.sim.inventory.keys ? this.sim.inventory.keys : null;
+    let keySig = '';
+    if (invKeys) {
+      for (let i = 0; i < KEY_COLORS.length; i++) {
+        const kc = KEY_COLORS[i];
+        if (invKeys[kc] > 0) keySig += kc + ':' + invKeys[kc] + ',';
+      }
+    }
+    const goal = typeof this.sim.sceneGoal === 'number' ? this.sim.sceneGoal : this.project.rules.targetScore;
+    const dispScore = typeof this.sim.sceneScore === 'number' && this.project.rules.scoreMode !== 'global' && goal > 0
+      ? this.sim.sceneScore
+      : this.sim.score;
+
+    const key = [
+      this.sim.sceneIndex,
+      this.sim.score,
+      dispScore,
+      goal,
+      this.sim.lives,
+      Math.ceil(this.sim.time),
+      boss ? boss.hp + '/' + boss.max : '',
+      keySig,
+    ].join(':');
+    if (key === this.hudCache) return;
+    this.hudCache = key;
+
+    this.ui.querySelector('.hud-title').textContent = this.sim.scene.name;
+    this.ui.querySelector('.hud-score').textContent = '◆ ' + this.sim.score + (goal ? ' / ' + goal : '');
+    this.ui.querySelector('.hud-hearts').textContent = '♥ '.repeat(Math.max(0, this.sim.lives)).trim();
+
+    const timeEl = this.ui.querySelector('.hud-time');
+    timeEl.hidden = !this.project.rules.timeLimit;
+    timeEl.textContent = '◷ ' + Math.max(0, Math.ceil(this.project.rules.timeLimit - this.sim.time)) + 's';
+
+    const keysEl = this.ui.querySelector('.hud-keys');
+    if (keysEl) {
+      let totalKeys = 0;
+      if (invKeys) {
+        for (let i = 0; i < KEY_COLORS.length; i++) totalKeys += invKeys[KEY_COLORS[i]] || 0;
+      }
+      keysEl.hidden = totalKeys <= 0;
+      if (totalKeys > 0) keysEl.textContent = '🔑 ' + totalKeys;
+    }
+
+    const bossEl = this.ui.querySelector('.hud-boss');
+    if (bossEl) {
+      bossEl.hidden = !boss || boss.hp <= 0;
+      if (boss && boss.hp > 0) {
+        bossEl.querySelector('.hud-boss-name').textContent = (boss.name || this.t('hud.boss')) + ' · ' + boss.hp + '/' + boss.max;
+        const pct = clamp((boss.hp / Math.max(1, boss.max)) * 100, 0, 100);
+        bossEl.querySelector('.hud-boss-fill').style.width = pct.toFixed(1) + '%';
+      }
+    }
+  }
+
+  _updateOverlays() {
+    const vfx = this.renderer && this.renderer.vfx;
+    if (!vfx) return;
+
+    // Flash overlay
+    const fl = vfx.getFlashState();
+    if (this.flashEl) {
+      if (fl) {
+        this.flashEl.style.background = fl.color;
+        this.flashEl.style.opacity = fl.alpha.toFixed(3);
+      } else if (this.flashEl.style.opacity !== '0') {
+        this.flashEl.style.opacity = '0';
+      }
+    }
+
+    // Pooled floating numbers
+    if (this.floatsEl) {
+      const list = vfx.floats;
+      while (this._floatPool.length < list.length) {
+        const span = document.createElement('span');
+        span.className = 'game-float-num';
+        this.floatsEl.append(span);
+        this._floatPool.push(span);
+      }
+      for (let i = 0; i < this._floatPool.length; i++) {
+        const span = this._floatPool[i];
+        if (i < list.length) {
+          const f = list[i];
+          const pt = this.renderer.projectToScreen(f.x, f.y, f.z);
+          if (pt) {
+            span.hidden = false;
+            span.textContent = f.text;
+            span.style.color = f.color;
+            span.style.left = pt.x.toFixed(1) + 'px';
+            span.style.top = pt.y.toFixed(1) + 'px';
+            span.style.opacity = Math.min(1, (f.life / f.maxLife) * 1.4).toFixed(2);
+          } else {
+            span.hidden = true;
+          }
+        } else {
+          span.hidden = true;
+        }
+      }
+    }
+  }
+
+  togglePause() {
+    if (!this.overlay.hidden && !this._isPauseCard) return this.paused;
+    if (this._isPauseCard && !this.overlay.hidden) {
+      this._closePauseCard();
+      return false;
+    }
+    this.paused = !this.paused;
+    clearChannel(this.channels.keyboard);
+    clearChannel(this.channels.touch);
+    clearChannel(this.channels.gamepad);
+    this.note(this.paused ? this.t('play.paused') : this.t('play.resumed'));
+    return this.paused;
+  }
+
+  loop(t) {
+    if (this.destroyed) return;
+    const dt = Math.min((t - this.last) / 1000, 0.05);
+    this.last = t;
+
+    const pads = navigator.getGamepads ? Array.from(navigator.getGamepads()) : [];
+    const gp = pads.find((p) => p && p.connected !== false) || null;
+    const padEdges = pollGamepadState(gp, this.channels.gamepad, this._padPrev, 0.25);
+    if (padEdges.active) {
+      this._unlockAudio();
+      this.lastInputSource = 'gamepad';
+    }
+
+    // P1 Fix: Gamepad Menu toggles Pause Card; D-pad/stick + A/B navigate cards cleanly
+    if (padEdges.menu) {
+      this.togglePauseMenu();
+    } else if (!this.overlay.hidden && this._cardButtons.length) {
+      if (padEdges.navUp) this._moveCardFocus(-1);
+      else if (padEdges.navDown) this._moveCardFocus(1);
+      else if (padEdges.a) this._activateCardIndex(this._cardIndex);
+      else if (padEdges.b) {
+        if (this._isPauseCard) this._closePauseCard();
+        else if (this._cardButtons.length > 1) this._activateCardIndex(this._cardButtons.length - 1);
+      }
+    }
+
+    // P0 Fix: Merge isolated channels cleanly every frame
+    const merged = mergeInputChannels(this.channels);
+    this.input = merged;
+
+    const hitstopped = this.renderer && this.renderer.vfx && this.renderer.vfx.consumeHitstop(dt);
+
+    if (!this.paused && !hitstopped) {
+      const preset = this.project.camera && this.project.camera.preset;
+      if (preset === 'first' || preset === 'third') {
+        const yawTurn = (merged.turnLeft ? 1 : 0) - (merged.turnRight ? 1 : 0);
+        const rx = merged.lookX || 0;
+        const ry = merged.lookY || 0;
+        this.renderer.cameraYaw += (rx !== 0 ? -rx * 2.0 : yawTurn * 1.7) * dt;
+        if (ry !== 0) {
+          this.renderer.cameraPitch = clamp(this.renderer.cameraPitch + ry * 1.6 * dt, -1.2, 1.2);
+        }
+        merged.moveYaw = this.renderer.cameraYaw;
+        merged.lookPitch = this.renderer.cameraPitch;
+      }
+      this.sim.update(dt, merged);
+    }
+
+    this.renderer.draw(this.sim.objects, t / 1000, this.sim);
+    this._updateOverlays();
+    this.updateHud();
+    this.frame = requestAnimationFrame((ts) => this.loop(ts));
+  }
+
+  tone(freq, duration = 0.1, type = 'sine', end = freq) {
+    if (this.muted || this.destroyed) return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!this.audioCtx) {
+        this.audioCtx = new AC();
+        registerConsoleAudio(this.audioCtx);
+      }
+      if (this.audioCtx.state === 'suspended') this.audioCtx.resume().catch(() => {});
+      const o = this.audioCtx.createOscillator();
+      const g = this.audioCtx.createGain();
+      const now = this.audioCtx.currentTime;
+      o.type = type;
+      o.frequency.setValueAtTime(freq, now);
+      o.frequency.exponentialRampToValueAtTime(Math.max(20, end), now + duration);
+      g.gain.setValueAtTime(0.065, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + duration);
+      o.connect(g);
+      g.connect(this.audioCtx.destination);
+      o.start(now);
+      o.stop(now + duration);
+    } catch (e) { /* audio blocked */ }
+  }
+
+  playSound(id) {
+    if (this.muted || !id) return;
+    if (this.soundPlayer && typeof this.soundPlayer.playSfx === 'function') {
+      this.soundPlayer.playSfx(id, {}, this.project.assets);
+      return;
+    }
+    const a = this.project.assets.find((item) => item.id === id && item.kind === 'audio');
+    if (!a) return;
+    const au = new Audio(a.src);
+    au.volume = 0.4;
+    this.activeAudio.add(au);
+    au.onended = () => this.activeAudio.delete(au);
+    au.play().catch(() => {});
+  }
+
+  playMusic() {
+    if (!this.project.music) return;
+    if (this.soundPlayer && typeof this.soundPlayer.startMusic === 'function') {
+      this.soundPlayer.startMusic(this.project.music, this.project.assets);
+      this.soundPlayer.setMuted(this.muted);
+      return;
+    }
+    const a = this.project.assets.find((item) => item.id === this.project.music && item.kind === 'audio');
+    if (a) {
+      this.music = new Audio(a.src);
+      this.music.loop = true;
+      this.music.volume = 0.2;
+      this.music.muted = this.muted;
+      this.music.play().catch(() => {});
+    }
+  }
+
+  setMuted(v) {
+    this.muted = Boolean(v);
+    if (this.soundPlayer && typeof this.soundPlayer.setMuted === 'function') {
+      this.soundPlayer.setMuted(this.muted);
+    }
+    if (this.music) this.music.muted = this.muted;
+    this.activeAudio.forEach((a) => { a.muted = this.muted; });
+  }
+
+  destroy() {
+    this.destroyed = true;
+    cancelAnimationFrame(this.frame);
+    clearTimeout(this.noteTimer);
+    window.removeEventListener('keydown', this.keydown);
+    window.removeEventListener('keyup', this.keyup);
+    window.removeEventListener('blur', this.blur);
+    this.host.removeEventListener('pointerup', this.worldClick);
+    this.host.removeEventListener('pointerdown', this.lookDown);
+    this.host.removeEventListener('pointermove', this.lookMove);
+    this.host.removeEventListener('pointerup', this.lookUp);
+    this.host.removeEventListener('pointercancel', this.lookUp);
+
+    if (typeof this._stopGyro === 'function') {
+      try { this._stopGyro(); } catch (e) { /* noop */ }
+    } else if (this.platform && typeof this.platform.stopGyro === 'function') {
+      try { this.platform.stopGyro(); } catch (e) { /* noop */ }
+    }
+    if (this.platform && typeof this.platform.setKeepScreenOn === 'function') {
+      try { this.platform.setKeepScreenOn({ keepScreenOn: false }); } catch (e) { /* noop */ }
+    }
+
+    this.renderer.endPlay();
+    if (this.soundPlayer && typeof this.soundPlayer.destroy === 'function') {
+      this.soundPlayer.destroy();
+    }
+    if (this.music) this.music.pause();
+    this.activeAudio.forEach((a) => a.pause());
+    if (this.audioCtx && typeof this.audioCtx.close === 'function') {
+      try { this.audioCtx.close(); } catch (e) { /* noop */ }
+    }
+    this.ui.remove();
+    if (this.ownsRenderer) this.renderer.destroy();
+  }
 }
