@@ -100,7 +100,7 @@ test('ui-catalog: DICT has en + zh-CN and covers every catalog id', { skip: !cat
   }
   fail('catalog coverage', problems);
   const ids = catalog.catalogIds();
-  assert.equal(ids.kind.length, 42);
+  assert.equal(ids.kind.length, 43);
   assert.equal(ids.beh.length, 42);
   for (const g of ['kind', 'beh', 'tile', 'shape', 'theme', 'weather', 'cam', 'keycolor', 'cat']) assert.ok(ids[g] && ids[g].length > 0, 'catalogIds().' + g);
 });

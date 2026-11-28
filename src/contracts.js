@@ -106,7 +106,7 @@ export const TRANSITIONS = F(['fade', 'slide', 'none']);
 export const VIEW_MODES = F(['2d', '3d']);
 export const CAMERA_PRESET_IDS = F(['flat', 'side', 'iso', 'first', 'third']);
 export const BILLBOARDS = F(['screen', 'upright', 'flat', 'wall']);
-export const ASSET_KINDS = F(['image', 'audio', 'model', 'voxel', 'song']);
+export const ASSET_KINDS = F(['image', 'audio', 'model', 'voxel', 'song', 'creature']);
 export const MODEL_FORMATS = F(['glb', 'gltf', 'obj', 'clai']);
 export const SCORE_MODES = F(['scene', 'global']);
 
@@ -158,6 +158,7 @@ export const KINDS = F([
   'barrel',
   'sword',
   'shield',
+  'creature',
 ]);
 
 export const OCCLUDER_KINDS = F(['tree', 'house', 'rock', 'door', 'crate', 'barrel']);
@@ -689,3 +690,38 @@ export function registerStarters(provider) {
 export function getRegisteredStarters() {
   return _startersProvider;
 }
+
+// ---------------------------------------------------------------------------
+// 7. Creature & Animation Forge Contracts (CLAI + Flipnote + MASQUE + RAM)
+// ---------------------------------------------------------------------------
+
+export const FORGE_LIMITS = F({
+  maxCreatureBytes: 384 * 1024,
+  maxClayGrid: 48,
+  defaultClayGrid: 32,
+  minClayGrid: 24,
+  maxClayVertices: 6000,
+  maxClayTriangles: 12000,
+  maxClayPalette: 16,
+  maxFlipFrames: 16,
+  defaultFlipSize: 64,
+  maxFlipSize: 128,
+  maxFlipLayers: 3,
+  maxFlipBytes: 192 * 1024,
+  minBones: 2,
+  maxBones: 12,
+  maxClipSeconds: 4,
+  clipFps: 15,
+  maxClipFrames: 60,
+  maxUndoSteps: 8,
+  ramBudgetsMiB: F({ low: 24, standard: 48, high: 96 }),
+});
+
+export const CLAY_STARTERS = F(['orb', 'blob', 'chibi', 'pet', 'robot', 'ghost']);
+export const CLAY_TOOLS = F(['add', 'carve', 'smooth', 'inflate', 'pinch', 'paint', 'stamp', 'hole']);
+export const CLAY_STAMPS = F(['ear', 'horn', 'tail', 'wing', 'snout', 'paw']);
+export const FLIP_BRUSHES = F(['pen', 'dither', 'fill', 'eraser', 'line', 'oval']);
+export const FLIP_PROJECTIONS = F(['face', 'wrap', 'triplanar']);
+export const FLIP_EXPRESSIONS = F(['neutral', 'happy', 'blink', 'talk', 'ouch']);
+export const RIG_PRESETS = F(['biped', 'quadruped', 'blob', 'flier', 'custom']);
+export const CLIP_SLOTS = F(['idle', 'walk', 'jump', 'emote']);

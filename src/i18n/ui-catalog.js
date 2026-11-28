@@ -19,7 +19,8 @@ const KIND_ROWS = [
   ['boss', 'Boss', '大魔王'], ['fruit', 'Fruit', '水果'], ['house', 'House', '小房子'],
   ['platform', 'Platform', '平台'], ['ball', 'Ball', '皮球'], ['star', 'Star', '星星'],
   ['voxel', 'Voxel art', '像素方块'], ['puppy', 'Puppy', '小狗'], ['knight', 'Knight', '骑士'],
-  ['barrel', 'Barrel', '木桶'], ['sword', 'Sword', '宝剑'], ['shield', 'Shield', '盾牌']
+  ['barrel', 'Barrel', '木桶'], ['sword', 'Sword', '宝剑'], ['shield', 'Shield', '盾牌'],
+  ['creature', 'Creature', '生物']
 ];
 
 // [id, en name, en hint, zh name, zh hint]  (hints <= 40 chars)

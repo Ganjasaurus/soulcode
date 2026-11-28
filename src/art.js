@@ -418,6 +418,18 @@ function kindShapes(kind, color = '#5cdeed') {
         : [{ t: 'circle', cx: 40, cy: 25, r: 5, fill: '#ffffff', op: 0.55 }]),
     ];
   }
+  if (kind === 'creature') {
+    return [
+      { t: 'ellipse', cx: 40, cy: 69, rx: 21, ry: 5, fill: '#000000', op: 0.22 },
+      { t: 'circle', cx: 24, cy: 23, r: 9, fill: color },
+      { t: 'circle', cx: 56, cy: 23, r: 9, fill: color },
+      { t: 'circle', cx: 40, cy: 44, r: 22, fill: color },
+      { t: 'circle', cx: 33, cy: 42, r: 3.5, fill: '#172836' },
+      { t: 'circle', cx: 47, cy: 42, r: 3.5, fill: '#172836' },
+      { t: 'circle', cx: 27, cy: 48, r: 3, fill: '#ff8da8', op: 0.65 },
+      { t: 'circle', cx: 53, cy: 48, r: 3, fill: '#ff8da8', op: 0.65 },
+    ];
+  }
   if (kind === 'image') {
     return [
       { t: 'rect', x: 14, y: 14, w: 52, h: 52, rx: 10, fill: '#1d3444', stroke: color, sw: 4 },

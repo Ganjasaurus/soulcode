@@ -96,7 +96,7 @@ export function makeBehavior(type,extra){
  return Object.assign(out,extra||{});
 }
 export function object(kind,x=0,z=0,extra={}) {
- const asset=ASSETS.find(a=>a.kind===kind)||(kind==='model'?{name:'3D model',color:'#69dfef'}:kind==='voxel'?{name:'Voxel toy',color:'#69dfef'}:{name:'My image',color:'#69dfef'});
+ const asset=ASSETS.find(a=>a.kind===kind)||(kind==='model'?{name:'3D model',color:'#69dfef'}:kind==='voxel'?{name:'Voxel toy',color:'#69dfef'}:kind==='creature'?{name:'Creature',color:'#ff9ec4'}:{name:'My image',color:'#69dfef'});
  const params=KIND_PARAMS[kind]||{};
  return Object.assign({id:uid(),kind,name:asset.name,x,z,y:0,scale:1,rotation:0,color:asset.color,visible:true,billboard:'upright',behaviors:(KIND_DEFAULTS[kind]||[]).map(type=>makeBehavior(type,params[type]))},extra);
 }

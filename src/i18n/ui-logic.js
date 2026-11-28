@@ -193,6 +193,7 @@ export const DICT = {
     'ui.logic.kind.barrel': 'Barrel',
     'ui.logic.kind.sword': 'Sword',
     'ui.logic.kind.shield': 'Shield',
+    'ui.logic.kind.creature': 'Creature',
 
     'ui.logic.sfx.jump': 'Jump',
     'ui.logic.sfx.doubleJump': 'Double jump',
@@ -408,6 +409,7 @@ export const DICT = {
     'ui.logic.kind.barrel': '木桶',
     'ui.logic.kind.sword': '宝剑',
     'ui.logic.kind.shield': '盾牌',
+    'ui.logic.kind.creature': '生物',
 
     'ui.logic.sfx.jump': '跳跃',
     'ui.logic.sfx.doubleJump': '二段跳',

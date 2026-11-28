@@ -54,8 +54,8 @@ test('SLICE_APIS.studios exports and DI registries match contracts.js', () => {
   assert.ok(regStarters && regStarters.TEMPLATES.length === 10 && typeof regStarters.makeProject === 'function');
 });
 
-test('art.js covers all 42 KINDS with zero URL literals and valid SVG/Canvas output', () => {
-  assert.equal(KINDS.length, 42);
+test('art.js covers all 43 KINDS with zero URL literals and valid SVG/Canvas output', () => {
+  assert.equal(KINDS.length, 43);
   for (const kind of KINDS) {
     const svg = artMod.art(kind, '#45d9f2');
     assert.ok(svg.startsWith('<svg viewBox="0 0 80 80"'), `invalid svg start for ${kind}`);

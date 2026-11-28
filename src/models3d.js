@@ -729,6 +729,13 @@ function buildMergedToyGeometry(kind, c, extraKey) {
     b.extrude(sh, { depth: 0.12, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.04, bevelSegments: 1, steps: 1 }, c, 0, 0.74, -0.06);
     b.box(0.14, 0.66, 0.22, '#ffd75e', 0, 0.76, 0);
     b.box(0.58, 0.14, 0.22, '#ffd75e', 0, 0.88, 0);
+  } else if (kind === 'creature') {
+    b.ball(0.46, c, 0, 0.48, 0, 1.05, 0.95, 1.0, 12, 9);
+    b.ball(0.32, c, 0, 1.02, 0.02, 1.08, 0.96, 1.0, 11, 8);
+    b.ball(0.14, light, -0.24, 1.32, 0, 0.85, 1.25, 0.8, 8, 6);
+    b.ball(0.14, light, 0.24, 1.32, 0, 0.85, 1.25, 0.8, 8, 6);
+    b.ball(0.055, '#182433', -0.12, 1.05, 0.31, 1, 1.1, 0.7, 6, 5);
+    b.ball(0.055, '#182433', 0.12, 1.05, 0.31, 1, 1.1, 0.7, 6, 5);
   } else {
     // Unknown fallback
     b.box(0.75, 0.75, 0.75, c, 0, 0.375, 0);
