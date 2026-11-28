@@ -1,9 +1,78 @@
-import {GameSession,playerStyles} from './runtime.js';
-import {validateProject} from './model.js';
-const project=validateProject(JSON.parse(document.getElementById('soulcode-project').textContent));
-const style=document.createElement('style');style.textContent=playerStyles;document.head.append(style);
-const host=document.getElementById('game');let session;
-const start=()=>{session?.destroy();document.getElementById('start-screen').hidden=true;session=new GameSession({host,project,onStop:()=>{session.destroy();session=null;document.getElementById('start-screen').hidden=false;}});};
-document.getElementById('start-play').addEventListener('click',start);
-document.getElementById('game-name').textContent=project.name;
-document.getElementById('mute-game').onclick=()=>{if(session){session.setMuted(!session.muted);document.getElementById('mute-game').textContent=session.muted?'Sound off':'Sound on';}};
+// Standalone self-contained HTML Game Player entry point (bundled into dist/player.js & dist/assets/player-pack.js).
+// - P3 Fix: persists mute state across game restarts and keeps #mute-game label & aria-pressed synced.
+// - Xbox One ready: wires console-kit start() + menu() on #start-screen so A launches the game with a controller.
+// - Chrome 61 / ES2017 & RedNote safe: zero fetch(), zero globalThis, zero external URLs.
+
+import { GameSession, playerStyles, syncMuteButtonState } from './runtime.js';
+import { validateProject } from './model.js';
+import { start as startConsoleKit, menu as registerConsoleMenu } from './console-kit.js';
+import { renderTranslate } from './i18n/render.js';
+
+const projectNode = document.getElementById('soulcode-project');
+const project = validateProject(JSON.parse(projectNode ? projectNode.textContent : '{}'));
+
+const docLang = (document.documentElement && document.documentElement.lang) || '';
+const navLang = (typeof navigator !== 'undefined' && navigator.language) || '';
+const lang = project.lang || (/^zh/i.test(docLang) || /^zh/i.test(navLang) ? 'zh-CN' : 'en');
+const t = (key, params) => renderTranslate(lang, key, params);
+
+const style = document.createElement('style');
+style.textContent = playerStyles;
+document.head.append(style);
+
+const host = document.getElementById('game');
+const startScreen = document.getElementById('start-screen');
+const startPlayBtn = document.getElementById('start-play');
+const gameNameEl = document.getElementById('game-name');
+const muteBtn = document.getElementById('mute-game');
+
+// P3 Fix: lift muted state outside start() so restarting preserves the user's mute toggle!
+let muted = !project.sound;
+let session = null;
+
+function syncMuteUi() {
+  syncMuteButtonState(muteBtn, muted, t);
+}
+
+function start() {
+  if (session) session.destroy();
+  if (startScreen) startScreen.hidden = true;
+  session = new GameSession({
+    host,
+    project,
+    muted,
+    lang,
+    t,
+    onStop: () => {
+      if (session) {
+        session.destroy();
+        session = null;
+      }
+      if (startScreen) startScreen.hidden = false;
+      if (startPlayBtn && typeof startPlayBtn.focus === 'function') {
+        try { startPlayBtn.focus({ preventScroll: true }); } catch (e) { startPlayBtn.focus(); }
+      }
+    },
+  });
+  syncMuteUi();
+}
+
+if (startPlayBtn) startPlayBtn.addEventListener('click', start);
+if (gameNameEl) gameNameEl.textContent = project.name;
+if (muteBtn) {
+  muteBtn.onclick = () => {
+    muted = !muted;
+    if (session) session.setMuted(muted);
+    syncMuteUi();
+  };
+}
+syncMuteUi();
+
+// Wire Xbox One / gamepad support on standalone title screen
+startConsoleKit();
+if (startScreen) {
+  registerConsoleMenu({
+    root: () => startScreen,
+    enabled: () => !startScreen.hidden,
+  });
+}
