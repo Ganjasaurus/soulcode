@@ -13,6 +13,7 @@ import { clamp, cameraDefaults } from './model.js';
 import { defaultMap, TILESETS, SHAPES as TERRAIN_SHAPES, tileCanvas, bounds, TerrainIndex } from './terrain.js';
 import { LIMITS, SHAPES as CONTRACT_SHAPES, TILE_IDS } from './contracts.js';
 import { makeToyMesh, exportGroupToGLB } from './models3d.js';
+import { drawCreature2d } from './creature-runtime.js';
 import { SkyDome, drawSky2D } from './sky.js';
 import { VfxSystem } from './vfx.js';
 
@@ -441,6 +442,9 @@ export class Renderer {
       onLost: (losses) => {
         this.contextLost = true;
         clearTimeout(this._contextTimer);
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof Event === 'function') {
+          try { window.dispatchEvent(new Event('soulcode:memory-trim')); } catch (err) { /* noop */ }
+        }
         if (this.onContextChange) this.onContextChange('lost', losses);
         if (losses >= 2) {
           this.fallbackTo2D();
@@ -717,6 +721,10 @@ export class Renderer {
     const textures = new Set();
     root.traverse((o) => {
       o.userData.disposed = true;
+      if (o.userData.creatureCtrl && o.userData.creatureCtrl.dispose) {
+        o.userData.creatureCtrl.dispose();
+        o.userData.creatureCtrl = null;
+      }
       if (o.userData.mixer && o.userData.mixer.stopAllAction) o.userData.mixer.stopAllAction();
       if (o.geometry && !o.geometry.userData.sharedToyGeo) geometries.add(o.geometry);
       const mats = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : [];
@@ -1235,8 +1243,12 @@ export class Renderer {
       for (let i = 0; i < objects.length; i++) {
         const o = objects[i];
         let g = this.meshes.get(o.id);
-        // Rebuild dynamically spawned objects OR fruit whose mergeTier upgraded
-        if (!g || (o.kind === 'fruit' && Number.isFinite(o.mergeTier) && g.userData.fruitTier !== o.mergeTier)) {
+        // Rebuild dynamically spawned objects, fruit whose mergeTier upgraded, or creatures whose assetId changed
+        if (
+          !g ||
+          (o.kind === 'fruit' && Number.isFinite(o.mergeTier) && g.userData.fruitTier !== o.mergeTier) ||
+          (o.kind === 'creature' && (g.userData.creatureAssetId || '') !== (o.assetId || ''))
+        ) {
           if (g) {
             this.content.remove(g);
             this.disposeTree(g);
@@ -1284,6 +1296,7 @@ export class Renderer {
         }
 
         if (g.userData.mixer) g.userData.mixer.update(dt);
+        if (g.userData.creatureCtrl && g.userData.creatureCtrl.update) g.userData.creatureCtrl.update(dt, t, o);
 
         if (o.kind === 'image') {
           for (let j = 0; j < g.children.length; j++) {
@@ -1448,8 +1461,13 @@ export class Renderer {
     for (let i = 0; i < sorted.length; i++) {
       const o = sorted[i];
       if (o.removed || o.visible === false) continue;
-      const im = this.getImage(o);
       const size = k * 1.8 * o.scale;
+      if (o.kind === 'creature') {
+        const creatureAsset = o.assetId ? this.assets.find((a) => a.id === o.assetId && a.kind === 'creature') : null;
+        drawCreature2d(c, o, creatureAsset, t, o.x * k, (this.side ? -o.y - 0.8 * o.scale : o.z - o.y) * k, size);
+        continue;
+      }
+      const im = this.getImage(o);
       const asset = o.kind === 'image' && o.assetId ? this.assets.find((a) => a.id === o.assetId) : null;
       const frames = clamp(Math.round(Number(asset && asset.frames) || 1), 1, 8);
       const fps = clamp(Number(asset && asset.fps) || 6, 1, 24);
