@@ -1,5 +1,5 @@
 import {defaultMap,normalizeMap,bounds} from './terrain.js';
-import {KINDS as KIND_IDS,BEHAVIOR_PARAMS,STARTER_IDS,SCENE_THEMES,WEATHER,TRANSITIONS,BILLBOARDS,LIMITS,KEY_COLORS,MODEL_FORMATS,SCORE_MODES,LANGS,VAR_NAME_RE,SONG_INSTRUMENTS,SONG_SCALES,PHYSICS,getRegisteredStarters} from './contracts.js';
+import {KINDS as KIND_IDS,BEHAVIOR_PARAMS,STARTER_IDS,SCENE_THEMES,WEATHER,TRANSITIONS,BILLBOARDS,LIMITS,KEY_COLORS,MODEL_FORMATS,SCORE_MODES,LANGS,VAR_NAME_RE,SONG_INSTRUMENTS,SONG_SCALES,PHYSICS,FORGE_LIMITS,CLAY_STARTERS,CLAY_TOOLS,CLAY_STAMPS,FLIP_PROJECTIONS,FLIP_EXPRESSIONS,RIG_PRESETS,CLIP_SLOTS,getRegisteredStarters} from './contracts.js';
 import {validateRules,GROUP_RE} from './logic.js';
 export const clone = v => JSON.parse(JSON.stringify(v));
 export const uid = () => Math.random().toString(36).slice(2, 10);
@@ -180,12 +180,145 @@ function validateSong(g){
  const lane=a=>{const r=[];for(let i=0;i<16;i++)r.push(Math.round(num(Array.isArray(a)?a[i]:0,0,0,255)));return r;};
  return {v:1,bpm:Math.round(num(g.bpm,120,72,160)),inst:SONG_INSTRUMENTS.indexOf(g.inst)>=0?g.inst:SONG_INSTRUMENTS[0],scale:SONG_SCALES.indexOf(g.scale)>=0?g.scale:SONG_SCALES[0],notes:lane(g.notes),drums:lane(g.drums)};
 }
+function cleanVec3(v,lo,hi){
+ if(!Array.isArray(v)||v.length<3)return [0,0,0];
+ return [num(v[0],0,lo,hi),num(v[1],0,lo,hi),num(v[2],0,lo,hi)];
+}
+function validateClayStroke(s){
+ if(!s||typeof s!=='object')return null;
+ const out={tool:CLAY_TOOLS.indexOf(s.tool)>=0?s.tool:'add',pos:Array.isArray(s.pos)?cleanVec3(s.pos,-4,4):[num(s.x,0,-4,4),num(s.y,0,-4,4),num(s.z,0,-4,4)],radius:num(s.radius,.36,.06,1.2),strength:num(s.strength,.65,.05,1)};
+ if(typeof s.color==='string'&&/^#[0-9a-f]{6}$/i.test(s.color))out.color=s.color.toLowerCase();
+ if(s.mirrorX===true)out.mirrorX=true;
+ if(out.tool==='stamp'&&CLAY_STAMPS.indexOf(s.stamp)>=0)out.stamp=s.stamp;
+ if(Array.isArray(s.dir)&&s.dir.length>=3)out.dir=cleanVec3(s.dir,-1,1);
+ return out;
+}
+function validateClay(clay){
+ if(!clay||typeof clay!=='object')return null;
+ const gridSize=Math.round(num(clay.gridSize,FORGE_LIMITS.defaultClayGrid,FORGE_LIMITS.minClayGrid,FORGE_LIMITS.maxClayGrid));
+ const palette=(Array.isArray(clay.palette)?clay.palette:[]).filter(c=>typeof c==='string'&&/^#[0-9a-f]{6}$/i.test(c)).slice(0,FORGE_LIMITS.maxClayPalette).map(c=>c.toLowerCase());
+ if(typeof clay.data==='string'&&clay.data.length>0){
+  if(!B64_RE.test(clay.data)||clay.data.length>FORGE_LIMITS.maxCreatureBytes)return null;
+  const out={v:1,gridSize,palette,data:clay.data};
+  if(clay.extent!==undefined)out.extent=num(clay.extent,1.6,.2,8);
+  if(clay.sdfScale!==undefined)out.sdfScale=num(clay.sdfScale,2,.2,8);
+  if(typeof clay.preset==='string'&&CLAY_STARTERS.indexOf(clay.preset)>=0)out.preset=clay.preset;
+  return out;
+ }
+ if(typeof clay.preset==='string'&&CLAY_STARTERS.indexOf(clay.preset)>=0){
+  const out={preset:clay.preset,gridSize};
+  if(typeof clay.color==='string'&&/^#[0-9a-f]{6}$/i.test(clay.color))out.color=clay.color.toLowerCase();
+  if(palette.length)out.palette=palette;
+  if(Array.isArray(clay.strokes)){
+   const strokes=[];
+   for(let i=0;i<clay.strokes.length&&strokes.length<64;i++){const st=validateClayStroke(clay.strokes[i]);if(st)strokes.push(st);}
+   out.strokes=strokes;
+  }
+  return out;
+ }
+ return null;
+}
+function validateFlipnote(f){
+ if(!f||typeof f!=='object')return null;
+ const frames=Math.round(num(f.frames,1,1,FORGE_LIMITS.maxFlipFrames));
+ const fps=Math.round(num(f.fps,6,1,24));
+ const size=Math.round(num(f.size,FORGE_LIMITS.defaultFlipSize,16,FORGE_LIMITS.maxFlipSize));
+ const out={frames,fps,size,projection:FLIP_PROJECTIONS.indexOf(f.projection)>=0?f.projection:'face'};
+ const rawSrc=typeof f.src==='string'&&f.src?f.src:(typeof f.strip==='string'&&f.strip?f.strip:'');
+ if(rawSrc){
+  const comma=rawSrc.indexOf(',');
+  if(comma<0||!/^data:image\/(png|webp);base64,/i.test(rawSrc)||/[^A-Za-z0-9+/=\s]/.test(rawSrc.slice(comma+1)))return false;
+  const bytes=dataUrlBytes(rawSrc);
+  if(bytes<=0||bytes>FORGE_LIMITS.maxFlipBytes)return false;
+  out.src=rawSrc;
+ }
+ if(f.width!==undefined)out.width=Math.round(num(f.width,size*frames,16,FORGE_LIMITS.maxFlipSize*FORGE_LIMITS.maxFlipFrames));
+ if(f.height!==undefined)out.height=Math.round(num(f.height,size,16,FORGE_LIMITS.maxFlipSize));
+ if(f.frameWidth!==undefined)out.frameWidth=Math.round(num(f.frameWidth,size,16,FORGE_LIMITS.maxFlipSize));
+ if(f.frameHeight!==undefined)out.frameHeight=Math.round(num(f.frameHeight,size,16,FORGE_LIMITS.maxFlipSize));
+ if(f.expressions&&typeof f.expressions==='object'){
+  const exprs={};let any=false;
+  for(let i=0;i<FLIP_EXPRESSIONS.length;i++){
+   const k=FLIP_EXPRESSIONS[i],ev=f.expressions[k];if(ev===undefined||ev===null)continue;
+   if(Array.isArray(ev)&&ev.length>=2){exprs[k]=[Math.round(num(ev[0],0,0,frames-1)),Math.round(num(ev[1],0,0,frames-1))];any=true;}
+   else if(typeof ev==='object'){exprs[k]={start:Math.round(num(ev.start,0,0,frames-1)),end:Math.round(num(ev.end,0,0,frames-1))};any=true;}
+   else if(Number.isFinite(Number(ev))){const idx=Math.round(num(ev,0,0,frames-1));exprs[k]=[idx,idx];any=true;}
+  }
+  if(any)out.expressions=exprs;
+ }
+ return out;
+}
+function validateRig(rig){
+ if(!rig||typeof rig!=='object')return {preset:'biped'};
+ const out={preset:RIG_PRESETS.indexOf(rig.preset)>=0?rig.preset:'biped'};
+ if(Array.isArray(rig.bones)&&rig.bones.length){
+  const bones=[];
+  for(let i=0;i<rig.bones.length&&bones.length<FORGE_LIMITS.maxBones;i++){
+   const b=rig.bones[i];if(!b||typeof b!=='object')continue;
+   const entry={id:String(b.id||('bone_'+i)).slice(0,24),name:String(b.name||b.id||('bone_'+i)).slice(0,24),role:String(b.role||b.id||'other').slice(0,24),parent:i===0?-1:Math.round(num(b.parent,0,0,i-1)),pos:cleanVec3(b.pos,-8,8)};
+   if(Array.isArray(b.tip)&&b.tip.length>=3)entry.tip=cleanVec3(b.tip,-8,8);
+   if(Array.isArray(b.localPos)&&b.localPos.length>=3)entry.localPos=cleanVec3(b.localPos,-8,8);
+   if(b.radius!==undefined)entry.radius=num(b.radius,.25,.02,4);
+   bones.push(entry);
+  }
+  if(bones.length>=FORGE_LIMITS.minBones)out.bones=bones;
+ }
+ return out;
+}
+function validateClips(clips){
+ const out={};
+ if(!clips||typeof clips!=='object')return out;
+ for(let i=0;i<CLIP_SLOTS.length;i++){
+  const slot=CLIP_SLOTS[i],val=clips[slot];
+  if(!val)continue;
+  if(typeof val==='string'){
+   if(val.length<=8192&&B64_RE.test(val))out[slot]=val;
+  }else if(typeof val==='object'&&Array.isArray(val.frames)){
+   const fps=Math.round(num(val.fps,FORGE_LIMITS.clipFps,1,60));
+   const frames=[];
+   for(let f=0;f<val.frames.length&&frames.length<FORGE_LIMITS.maxClipFrames;f++){
+    if(!Array.isArray(val.frames[f]))continue;
+    const fr=[];
+    for(let b=0;b<val.frames[f].length&&b<FORGE_LIMITS.maxBones;b++){
+     const item=val.frames[f][b],rot=Array.isArray(item)?item:(item&&Array.isArray(item.rot)?item.rot:[0,0,0]);
+     fr.push([num(rot[0],0,-Math.PI,Math.PI),num(rot[1],0,-Math.PI,Math.PI),num(rot[2],0,-Math.PI,Math.PI)]);
+    }
+    frames.push(fr);
+   }
+   if(frames.length)out[slot]={v:1,fps,frames};
+  }
+ }
+ return out;
+}
+export function validateCreature(c){
+ if(!c||typeof c!=='object')return null;
+ const clay=validateClay(c.clay);
+ if(!clay)return null;
+ const out={v:1,clay,rig:validateRig(c.rig),clips:validateClips(c.clips)};
+ if(c.flipnote!==undefined&&c.flipnote!==null){
+  const flip=validateFlipnote(c.flipnote);
+  if(flip===false)return null;
+  if(flip)out.flipnote=flip;
+ }
+ if(JSON.stringify(out).length>FORGE_LIMITS.maxCreatureBytes)return null;
+ return out;
+}
 function validateAssets(list){
  let totalAssetBytes=0;const validAssets=[];
  for(const a of (Array.isArray(list)?list:[])){
   if(validAssets.length>=LIMITS.assets||!a)continue;
   if(a.kind==='voxel'){const voxel=validateVoxel(a.voxel);if(!voxel)continue;const e={id:String(a.id||uid()),name:String(a.name||'Voxel toy').slice(0,60),kind:'voxel',voxel};if(typeof a.thumb==='string'&&/^data:image\/png;base64,/i.test(a.thumb)&&dataUrlBytes(a.thumb)<=LIMITS.thumbBytes)e.thumb=a.thumb;validAssets.push(e);continue;}
   if(a.kind==='song'){const song=validateSong(a.song);if(!song)continue;validAssets.push({id:String(a.id||uid()),name:String(a.name||'My song').slice(0,60),kind:'song',song});continue;}
+  if(a.kind==='creature'){
+   const creature=validateCreature(a.creature);if(!creature)continue;
+   const thumb=typeof a.thumb==='string'&&/^data:image\/(png|webp);base64,/i.test(a.thumb)&&dataUrlBytes(a.thumb)<=LIMITS.thumbBytes?a.thumb:null;
+   const cBytes=JSON.stringify(creature).length+(thumb?dataUrlBytes(thumb):0);
+   if(cBytes<=0||cBytes>FORGE_LIMITS.maxCreatureBytes+LIMITS.thumbBytes||totalAssetBytes+cBytes>MAX_TOTAL_ASSET_BYTES)continue;
+   totalAssetBytes+=cBytes;
+   const e={id:String(a.id||uid()),name:String(a.name||'Creature').slice(0,60),kind:'creature',creature};
+   if(thumb)e.thumb=thumb;
+   validAssets.push(e);continue;
+  }
   if(typeof a.src!=='string')continue;
   const comma=a.src.indexOf(',');if(comma<0||/[^A-Za-z0-9+/=\s]/.test(a.src.slice(comma+1)))continue;
   const isImage=/^data:image\/(png|jpeg|webp|gif);base64,/i.test(a.src);
