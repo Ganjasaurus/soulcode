@@ -3,6 +3,7 @@
 // - Xbox One ready: wires console-kit start() + menu() on #start-screen so A launches the game with a controller.
 // - Chrome 61 / ES2017 & RedNote safe: zero fetch(), zero globalThis, zero external URLs.
 
+import './audio-synth.js';
 import { GameSession, playerStyles, syncMuteButtonState } from './runtime.js';
 import { validateProject } from './model.js';
 import { start as startConsoleKit, menu as registerConsoleMenu } from './console-kit.js';
@@ -31,6 +32,14 @@ let muted = !project.sound;
 let session = null;
 
 function syncMuteUi() {
+  if (muteBtn && muteBtn.dataset && (muteBtn.dataset.on || muteBtn.dataset.off)) {
+    const customLabel = muted ? muteBtn.dataset.off : muteBtn.dataset.on;
+    if (customLabel) {
+      muteBtn.textContent = customLabel;
+      muteBtn.setAttribute('aria-pressed', muted ? 'true' : 'false');
+      return;
+    }
+  }
   syncMuteButtonState(muteBtn, muted, t);
 }
 

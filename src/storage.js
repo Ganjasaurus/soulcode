@@ -25,8 +25,11 @@ function deadline(promise, ms, label) {
 
 function platformStore() {
   try {
-    const s = getPlatform().storage;
-    return s && typeof s.getItem === 'function' && typeof s.setItem === 'function' ? s : null;
+    const p = getPlatform();
+    const s = p.storage;
+    if (!s || typeof s.getItem !== 'function' || typeof s.setItem !== 'function') return null;
+    if (typeof s.isAvailable === 'function' && !s.isAvailable()) return null;
+    return s;
   } catch (e) { return null; }
 }
 

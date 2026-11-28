@@ -67,7 +67,7 @@ export const BEHAVIORS={};
 for(const id of Object.keys(BEHAVIOR_PARAMS)){
  const entry=Object.assign({},CATALOG[id]||B(id,'sparkles','','fx',id,''),{params:BEHAVIOR_PARAMS[id]});
  const ps=BEHAVIOR_PARAMS[id];for(const k of Object.keys(ps))if(ps[k][0])entry[k]=ps[k][0];
- if(STRING_DEFAULTS[id])Object.assign(entry,STRING_DEFAULTS[id]);
+ if(STRING_DEFAULTS[id]){for(const k of Object.keys(STRING_DEFAULTS[id]))if(k!=='name')entry[k]=STRING_DEFAULTS[id][k];}
  BEHAVIORS[id]=entry;
 }
 const A=(kind,name,category,color,zh)=>({kind,name,category,color,title:{en:name,'zh-CN':zh}});

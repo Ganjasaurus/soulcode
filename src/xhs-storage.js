@@ -479,6 +479,7 @@ export function getStorageStatus() {
 
 export var xhsStorage = {
   KEYS: XHS_STORAGE_KEYS,
+  isAvailable: function () { return Boolean(getRawXhs()); },
   hydrate: hydrate,
   hydrateStorage: hydrate,
   getCached: getCached,

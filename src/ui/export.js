@@ -6,6 +6,9 @@ import {RF_APPS, sendToRfApp} from '../rf-bridge.js';
 import * as artMod from '../art.js';
 import {exportFile} from '../export-file.js';
 import {loadPlayerPack} from './pack-loader.js';
+import {encodeShareCode, decodeShareCode} from '../codec.js';
+import {validateProject} from '../model.js';
+import {getPlatform} from '../contracts.js';
 
 const ART_CANVAS_KEY = 'artCanvas';
 
@@ -74,7 +77,7 @@ export function buildGameHtml(opts) {
     + '<button id="start-play">' + esc(t('export.html.play')) + '</button>'
     + '<p>' + esc(t('export.html.keys')) + '<br>' + esc(t('export.html.touch')) + '</p></div></div>'
     + '<span class="credit">' + esc(t('export.html.credit')) + '</span>'
-    + '<button id="mute-game">' + esc(t(project.sound ? 'export.html.sound.on' : 'export.html.sound.off')) + '</button>'
+    + '<button id="mute-game" data-on="' + esc(t('export.html.sound.on')) + '" data-off="' + esc(t('export.html.sound.off')) + '">' + esc(t(project.sound ? 'export.html.sound.on' : 'export.html.sound.off')) + '</button>'
     + '<script type="application/json" id="soulcode-project">' + data + '</script>'
     + '<script>' + code + '</script></body></html>';
 }
@@ -199,10 +202,16 @@ export function createExporter(api) {
     const card = function (id, ic, title, note) {
       return '<button class="export-card" id="' + id + '">' + icon(ic) + '<span><strong>' + title + '</strong><small>' + note + '</small></span>' + icon('chevron', 'chev') + '</button>';
     };
+    let shareCode = '';
+    try { shareCode = encodeShareCode(project, {stripAssets: true}); } catch (e) { shareCode = ''; }
     const html = '<h2>' + esc(t('export.title')) + '</h2><p class="subtitle">' + esc(t('export.subtitle')) + '</p>'
+      + card('export-share-card', 'sparkles', esc(t('export.card.poster')), esc(t('export.card.poster.note')))
       + card('export-html', 'gamepad', esc(t('export.card.game')), esc(t('export.card.game.l1')) + '<br>' + esc(t('export.card.game.l2')))
       + card('export-project', 'folder', esc(t('export.card.project')), esc(t('export.card.project.note')))
       + (sel ? card('export-asset', 'image', esc(t('export.card.asset', {name: sel.name})), esc(t('export.card.asset.note'))) : '')
+      + '<div class="send-bridge-section"><div class="section-label">' + esc(t('export.code.label')) + '</div>'
+      + '<textarea id="export-share-code" class="text-input" rows="2" readonly aria-label="' + esc(t('export.code.label')) + '">' + esc(shareCode) + '</textarea>'
+      + '<div class="inline-row" style="margin-top:8px"><input id="import-share-code-input" class="text-input" placeholder="' + esc(t('export.code.placeholder')) + '" aria-label="' + esc(t('export.code.placeholder')) + '"><button type="button" class="button" id="import-share-code-btn">' + esc(t('export.code.load')) + '</button></div></div>'
       + '<div class="send-bridge-section"><div class="section-label">' + esc(t('export.send.label')) + '</div>'
       + group(esc(t('export.send.screenshot')), chips('data-send-screenshot', ['fotoe', 'ripperclip', 'littleloop']))
       + (sel ? group(esc(t('export.send.sprite', {name: sel.name})), chips('data-send-sprite', ['fotoe', 'flipbook', 'zaypen', 'masque', 'ripperclip'])) : '')
@@ -210,6 +219,47 @@ export function createExporter(api) {
       + (activeAudio ? group(esc(t('export.send.audio', {name: activeAudio.name})), chips('data-send-audio', ['ripperclip', 'flipbook', 'glyphnote'])) : '')
       + '</div><p class="dialog-note">' + esc(t('export.note')) + '</p>';
     api.showModal(t('export.eyebrow'), html);
+    const shareCardBtn = $('#export-share-card');
+    if (shareCardBtn) {
+      shareCardBtn.onclick = function () {
+        const sdk = getPlatform().sdk;
+        if (sdk && typeof sdk.openShareCardModal === 'function') {
+          if (api.closeModal) api.closeModal();
+          const curScene = api.getScene();
+          const sIdx = Math.max(0, project.scenes.indexOf(curScene));
+          sdk.openShareCardModal({
+            project: project,
+            renderer: api.getRenderer(),
+            sceneIndex: sIdx,
+            lang: t('export.html.lang'),
+            toast: toast,
+            onImportProject: function (raw) {
+              if (api.activateProject) api.activateProject(validateProject(raw));
+            },
+          });
+        }
+      };
+    }
+    const shareCodeEl = $('#export-share-code');
+    if (shareCodeEl) {
+      shareCodeEl.onclick = function () { try { shareCodeEl.select(); } catch (e) {} };
+    }
+    const loadCodeBtn = $('#import-share-code-btn');
+    if (loadCodeBtn) {
+      loadCodeBtn.onclick = function () {
+        const inp = $('#import-share-code-input');
+        const raw = inp ? inp.value.trim() : '';
+        if (!raw) return;
+        try {
+          const decoded = decodeShareCode(raw);
+          if (api.activateProject) api.activateProject(decoded);
+          if (api.closeModal) api.closeModal();
+          toast(t('import.project.ok'));
+        } catch (e) {
+          toast(t('export.code.invalid'));
+        }
+      };
+    }
     $('#export-project').onclick = function () {
       const p = api.getProject();
       saveFile(new Blob([JSON.stringify(p, null, 2)], {type: 'application/json'}), slug(p.name) + '.soulcode')

@@ -4,7 +4,10 @@ import * as ui from './ui.js';
 import * as catalog from './ui-catalog.js';
 import * as logicUi from './ui-logic.js';
 import * as io from './ui-io.js';
-// Merge-time (carbon-lead): add `import * as logic from './logic.js'`, studios.js, render.js, rednote.js here and in ALL_DICTS.
+import * as logic from './logic.js';
+import * as render from './render.js';
+import * as studios from './studios.js';
+import * as rednote from './rednote.js';
 
-const pick = mod => mod.DICT || mod.default || null;
-export const ALL_DICTS = [ui, catalog, logicUi, io].map(pick).filter(Boolean);
+const pick = mod => mod.DICT || mod.default || mod.REDNOTE_I18N || null;
+export const ALL_DICTS = [ui, catalog, logicUi, io, logic, render, studios, rednote].map(pick).filter(Boolean);

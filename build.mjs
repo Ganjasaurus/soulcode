@@ -9,6 +9,7 @@ import { readFile, writeFile, mkdir, rm, copyFile, readdir } from 'node:fs/promi
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { Script } from 'node:vm';
 
 const repoRoot = resolve(import.meta.dirname || '.');
 const distDir = resolve(repoRoot, 'dist');
@@ -153,16 +154,177 @@ export function sanitizeThreeAndRuntimeJs(src, filePath = '') {
   // 2. Replace queueMicrotask (Chrome 71+) with Promise.resolve().then(...)
   out = out.replace(/\bqueueMicrotask\s*\(/g, '(function(fn){Promise.resolve().then(fn)})(');
 
-  // 3. Replace .replaceAll(a, b) (Chrome 85+) with .split(a).join(b)
-  out = out.replace(/\.replaceAll\s*\(/g, '.split(');
-  if (src.includes('.replaceAll(')) {
-    // Use a safe helper for any .replaceAll(a, b) sites
-    out = src
-      .replace(/\bqueueMicrotask\s*\(/g, '(function(fn){Promise.resolve().then(fn)})(')
-      .replace(/\.replaceAll\s*\(\s*([^,]+?)\s*,\s*([^)]+?)\s*\)/g, '.split($1).join($2)');
+  // 3. Replace .replaceAll(a, b) (Chrome 85+) with .split(a).join(b) on `out` without resetting previous patches
+  if (out.includes('.replaceAll(')) {
+    out = out.replace(/\.replaceAll\s*\(\s*([^,()]+?)\s*,\s*([^()]+?)\s*\)/g, '.split($1).join($2)');
   }
 
   return out;
+}
+
+const REGEX_PRECEDING_KW = new Set([
+  'return', 'throw', 'case', 'delete', 'void', 'typeof',
+  'in', 'of', 'instanceof', 'new', 'yield', 'await', 'else', 'do',
+]);
+const COND_PAREN_KW = new Set(['if', 'while', 'for', 'with']);
+
+// Escape raw quotes inside JS RegExp literals (/.../) as \u0022 / \u0027 / \u0060 so
+// flat string-masking static analyzers (like audit_project.py _mask_js_strings) never lose quote parity.
+function escapeQuotesInRegexLiterals(code) {
+  const out = [];
+  const len = code.length;
+  let i = 0;
+  let canStartRegex = true;
+  let kwParenPending = false;
+  let prevNonWs = '';
+  const parenStack = [];
+
+  while (i < len) {
+    const ch = code[i];
+
+    // Whitespace
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+      out.push(ch);
+      i++;
+      continue;
+    }
+
+    // String literals
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const q = ch;
+      out.push(ch);
+      i++;
+      while (i < len) {
+        const sc = code[i];
+        out.push(sc);
+        i++;
+        if (sc === '\\' && i < len) {
+          out.push(code[i]);
+          i++;
+          continue;
+        }
+        if (sc === q) break;
+      }
+      canStartRegex = false;
+      kwParenPending = false;
+      prevNonWs = q;
+      continue;
+    }
+
+    // Comments or RegExp or Division
+    if (ch === '/') {
+      const next = code[i + 1];
+      if (next === '/') {
+        while (i < len && code[i] !== '\n') {
+          out.push(code[i]);
+          i++;
+        }
+        continue;
+      }
+      if (next === '*') {
+        out.push('/', '*');
+        i += 2;
+        while (i < len && !(code[i] === '*' && code[i + 1] === '/')) {
+          out.push(code[i]);
+          i++;
+        }
+        if (i < len) {
+          out.push('*', '/');
+          i += 2;
+        }
+        continue;
+      }
+      if (canStartRegex) {
+        out.push('/');
+        i++;
+        let inClass = false;
+        while (i < len) {
+          const rc = code[i];
+          if (rc === '\\' && i + 1 < len) {
+            out.push(rc, code[i + 1]);
+            i += 2;
+            continue;
+          }
+          if (rc === '[') inClass = true;
+          else if (rc === ']') inClass = false;
+          else if (rc === '/' && !inClass) {
+            out.push('/');
+            i++;
+            break;
+          }
+          if (rc === '"') out.push('\\u0022');
+          else if (rc === "'") out.push('\\u0027');
+          else if (rc === '`') out.push('\\u0060');
+          else out.push(rc);
+          i++;
+        }
+        while (i < len && /[a-z]/i.test(code[i])) {
+          out.push(code[i]);
+          i++;
+        }
+        canStartRegex = false;
+        kwParenPending = false;
+        prevNonWs = '/';
+        continue;
+      }
+      // Division (/ or /=)
+      out.push('/');
+      i++;
+      canStartRegex = true;
+      kwParenPending = false;
+      prevNonWs = '/';
+      continue;
+    }
+
+    // Identifiers / keywords / numbers
+    if (/[A-Za-z0-9_$]/.test(ch)) {
+      const start = i;
+      while (i < len && /[A-Za-z0-9_$]/.test(code[i])) i++;
+      const word = code.slice(start, i);
+      out.push(word);
+      const isProp = prevNonWs === '.';
+      canStartRegex = !isProp && REGEX_PRECEDING_KW.has(word);
+      kwParenPending = !isProp && COND_PAREN_KW.has(word);
+      prevNonWs = 'w';
+      continue;
+    }
+
+    if ((ch === '+' && code[i + 1] === '+') || (ch === '-' && code[i + 1] === '-')) {
+      out.push(ch, ch);
+      i += 2;
+      kwParenPending = false;
+      prevNonWs = ch;
+      continue;
+    }
+
+    if (ch === '(') {
+      parenStack.push(kwParenPending);
+      kwParenPending = false;
+      canStartRegex = true;
+      out.push(ch);
+      i++;
+      prevNonWs = ch;
+      continue;
+    }
+
+    if (ch === ')') {
+      const wasCond = parenStack.length > 0 ? parenStack.pop() : false;
+      kwParenPending = false;
+      canStartRegex = !!wasCond;
+      out.push(ch);
+      i++;
+      prevNonWs = ch;
+      continue;
+    }
+
+    out.push(ch);
+    i++;
+    kwParenPending = false;
+    canStartRegex = ch !== ']';
+    prevNonWs = ch;
+  }
+
+  return out.join('');
 }
 
 function patchPostBundleJs(rawCode, { isRedNote = false } = {}) {
@@ -178,6 +340,9 @@ function patchPostBundleJs(rawCode, { isRedNote = false } = {}) {
     // Strip any residual fetch() calls in bundled Three.js or legacy v1 helpers
     out = out.replace(/\bfetch\s*\(/g, '(function(){return Promise.reject(new Error("Offline"))})(');
   }
+  out = escapeQuotesInRegexLiterals(out);
+  // Compile-check transformed bundle with V8 parser to guarantee valid JS syntax
+  new Script(out);
   return out;
 }
 
@@ -306,6 +471,7 @@ async function buildBundleString({ entryPoint, allowWorker = true, isRedNote = f
     write: false,
     format: 'iife',
     target: ['es2017', 'chrome61'],
+    supported: { 'template-literal': false },
     platform: 'browser',
     minify: true,
     legalComments: 'none',

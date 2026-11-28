@@ -21,9 +21,9 @@ const SWATCHES = [
 ];
 
 const SPRITE_V2_CSS = `
-.sc-sprite-paper-stack{position:relative;display:inline-flex;align-items:center;justify-content:center;max-width:100%}
-#pixel-onion-canvas{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;image-rendering:pixelated}
-#pixel-canvas{position:relative;z-index:1;image-rendering:pixelated}
+.sc-sprite-paper-stack{position:relative;max-width:100%}
+#pixel-onion-canvas{position:absolute;top:0;left:0;width:100%;height:100%;z-index:0;pointer-events:none;image-rendering:pixelated}
+#pixel-canvas{position:absolute;top:0;left:0;width:100%;height:100%;z-index:1;image-rendering:pixelated}
 .sc-sprite-anim-bar{display:flex;flex-wrap:wrap;align-items:center;margin:10px 0;padding:8px;border-radius:12px;background:rgba(15,29,40,0.82);border:1px solid rgba(115,218,240,0.2);max-width:100%;box-sizing:border-box}
 .sc-sprite-anim-bar>*{margin:3px 6px 3px 0}
 .sc-frame-strip{display:flex;align-items:center;overflow-x:auto;max-width:100%;padding:2px 0}

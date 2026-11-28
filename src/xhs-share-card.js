@@ -240,6 +240,24 @@ export function renderShareCardDataUrl(options) {
 
 export function openShareCardModal(ctx) {
   if (typeof document === 'undefined') return null;
+  if (document.head && !document.getElementById('xhs-share-inline-css')) {
+    var st = document.createElement('style');
+    st.id = 'xhs-share-inline-css';
+    st.textContent =
+      'dialog.xhs-share-modal{width:92vw;max-width:520px;max-height:85vh;padding:20px;border:1px solid rgba(97,223,243,0.35);border-radius:20px;background:#14222e;color:#edf7fc;overflow-y:auto}' +
+      '.xhs-share-layout{display:flex;flex-direction:column}.xhs-share-layout > * + *{margin-top:12px}' +
+      '.xhs-lead{margin:0;font-size:12.5px;line-height:1.55;color:#9bb8c9}' +
+      '.xhs-card-preview-wrap{position:relative;width:210px;max-width:60vw;margin:0 auto;border-radius:14px;overflow:hidden;background:#101d28;border:2px solid rgba(97,223,243,0.45)}' +
+      '.xhs-card-preview-wrap::before{content:"";display:block;padding-top:133.3333%}' +
+      '.xhs-card-preview{position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;display:block;object-fit:cover}' +
+      '.xhs-share-fields{display:flex;flex-direction:column}.xhs-share-fields > * + *{margin-top:10px}' +
+      '.xhs-field-group{display:flex;flex-direction:column}.xhs-field-label{display:flex;align-items:center;justify-content:space-between;margin-bottom:5px;font-size:11px;font-weight:600;color:#9ab5c5}' +
+      '.xhs-input,.xhs-textarea{width:100%;padding:10px 12px;border:1px solid #355063;border-radius:10px;background:#0f1a24;color:#e4f4fc;font-size:12.5px;line-height:1.45}' +
+      '.xhs-code-textarea{font-family:monospace;font-size:11px;background:#0c141c;color:#7ee4f7;word-break:break-all}' +
+      '.xhs-modal-actions{display:flex;flex-wrap:wrap;align-items:center;margin:-4px}.xhs-modal-actions > button{margin:4px;flex:1 1 130px;min-height:44px}' +
+      '.xhs-tip-btn{min-height:44px;background:rgba(239,196,95,0.16);border:1px solid rgba(239,196,95,0.55);color:#ffe39e}';
+    document.head.appendChild(st);
+  }
   var opts = ctx || {};
   var project = opts.project || { name: 'Crystal Quest', mode: '3d', genre: 'quest', scenes: [{ objects: [] }], rules: { targetScore: 5 } };
   var lang = typeof opts.getLang === 'function'

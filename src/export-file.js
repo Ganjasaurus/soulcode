@@ -5,7 +5,8 @@ import {getPlatform} from './contracts.js';
 export function exportFile(blob, name) {
   try {
     const sdk = getPlatform().sdk;
-    if (sdk && typeof sdk.exportFile === 'function') return Promise.resolve(sdk.exportFile(blob, name));
+    const inMiniTool = sdk && (typeof sdk.isXhsEnv !== 'function' || sdk.isXhsEnv());
+    if (inMiniTool && typeof sdk.exportFile === 'function') return Promise.resolve(sdk.exportFile(blob, name));
   } catch (e) { /* fall back to the browser path */ }
   return new Promise(resolve => {
     const url = URL.createObjectURL(blob), a = document.createElement('a');

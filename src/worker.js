@@ -7,6 +7,7 @@
 
 import { WORKER_RPC_TYPES, SHARE_PREFIX, CODEC_LIMITS } from './contracts.js';
 import { convertClaiBytesToGlb } from './clai-loader.js';
+import * as engineCodec from './codec.js';
 
 // ---------------------------------------------------------------------------
 // Built-in Chrome 61-safe UTF-8, CRC32, Base64URL, SOUL1 & Stored-ZIP Codec
@@ -148,10 +149,17 @@ function getRootScope() {
   return typeof self !== 'undefined' ? self : typeof window !== 'undefined' ? window : typeof global !== 'undefined' ? global : {};
 }
 
-export function encodeShareCodeFallback(project, options) {
+function getCodecImpl() {
   var root = getRootScope();
-  if (root && root.__scCodec && typeof root.__scCodec.encodeShareCode === 'function') {
-    return root.__scCodec.encodeShareCode(project, options);
+  if (root && root.__scCodec) return root.__scCodec;
+  if (engineCodec && typeof engineCodec.encodeShareCode === 'function') return engineCodec;
+  return null;
+}
+
+export function encodeShareCodeFallback(project, options) {
+  var impl = getCodecImpl();
+  if (impl && typeof impl.encodeShareCode === 'function') {
+    return impl.encodeShareCode(project, options);
   }
   if (!project || typeof project !== 'object') {
     throw new Error('Invalid project for share code');
@@ -166,10 +174,19 @@ export function encodeShareCodeFallback(project, options) {
   return SHARE_PREFIX + base64UrlEncode(compressed) + '.' + crc32Hex(jsonBytes);
 }
 
-export function decodeShareCodeFallback(codeStr) {
-  var root = getRootScope();
-  if (root && root.__scCodec && typeof root.__scCodec.decodeShareCode === 'function') {
-    return root.__scCodec.decodeShareCode(codeStr);
+export function decodeShareCodeFallback(codeStr, options) {
+  var impl = getCodecImpl();
+  if (impl && typeof impl.decodeShareCode === 'function') {
+    try {
+      return impl.decodeShareCode(codeStr, options);
+    } catch (err) {
+      if (err && err.key === 'share.err.checksum') {
+        var ce = new Error('Share code CRC32 checksum mismatch');
+        ce.key = err.key;
+        throw ce;
+      }
+      throw err;
+    }
   }
   if (typeof codeStr !== 'string') throw new Error('Share code must be a string');
   var trimmed = codeStr.trim();
@@ -193,13 +210,13 @@ export function decodeShareCodeFallback(codeStr) {
 }
 
 export function zipFallback(entries) {
-  var root = getRootScope();
-  if (root && root.__scCodec && typeof root.__scCodec.zip === 'function') {
-    return root.__scCodec.zip(entries);
-  }
   var list = Array.isArray(entries)
     ? entries
     : Object.keys(entries || {}).map(function (name) { return { name: name, data: entries[name] }; });
+  var impl = getCodecImpl();
+  if (impl && typeof impl.zip === 'function') {
+    return impl.zip(list);
+  }
   if (list.length > CODEC_LIMITS.zipEntries) throw new Error('Too many ZIP entries');
 
   var localParts = [];
@@ -276,9 +293,18 @@ export function zipFallback(entries) {
 }
 
 export function unzipFallback(zipBytes) {
-  var root = getRootScope();
-  if (root && root.__scCodec && typeof root.__scCodec.unzip === 'function') {
-    return root.__scCodec.unzip(zipBytes);
+  var impl = getCodecImpl();
+  if (impl && typeof impl.unzip === 'function') {
+    var u8In = zipBytes instanceof Uint8Array ? zipBytes : new Uint8Array(zipBytes || 0);
+    var unpacked = impl.unzip(u8In);
+    if (Array.isArray(unpacked)) {
+      var mapOut = {};
+      for (var m = 0; m < unpacked.length; m++) {
+        mapOut[unpacked[m].name] = unpacked[m].data;
+      }
+      return mapOut;
+    }
+    return unpacked;
   }
   var u8 = zipBytes instanceof Uint8Array ? zipBytes : new Uint8Array(zipBytes || 0);
   var dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
