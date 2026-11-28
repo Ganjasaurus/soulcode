@@ -285,7 +285,11 @@ test('registerCreatureEngine delegates clay, rig, skin, and pose hooks cleanly',
     },
     evaluateRigPose(bones) {
       calls.pose += 1;
-      return bones.map(() => [0.1, 0.2, 0.3]);
+      return bones.map((b, i) => ({
+        id: b.id,
+        rot: [0.3, -0.2, 0.1],
+        posOffset: i === 0 ? [0, 0.08, 0] : [0, 0, 0],
+      }));
     },
   });
 
@@ -299,6 +303,10 @@ test('registerCreatureEngine delegates clay, rig, skin, and pose hooks cleanly',
   assert.equal(calls.mesh, 1);
   assert.equal(calls.skin, 1);
   assert.ok(calls.pose >= 1);
+  ctrl.update(0.05, 0.1, { id: 'c-di', animState: 'walk' });
+  assert.ok(ctrl.bones[0].rotation.x > 0.05, 'Blends rig-engine pose.rot[0]');
+  assert.ok(ctrl.bones[0].rotation.y < -0.02, 'Blends rig-engine pose.rot[1]');
+  assert.ok(ctrl.bones[0].position.y > ctrl.bones[0].userData.restPos[1] + 0.01, 'Applies rig-engine pose.posOffset');
   ctrl.dispose();
   resetEngine();
 });

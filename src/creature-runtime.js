@@ -350,6 +350,7 @@ function buildSkeletonHierarchy(boneDefs) {
     } else {
       bone.position.set(def.pos[0], def.pos[1], def.pos[2]);
     }
+    bone.userData.restPos = [bone.position.x, bone.position.y, bone.position.z];
     bones.push(bone);
   }
   const skeleton = new THREE.Skeleton(bones);
@@ -468,6 +469,8 @@ function resolveClayMeshData(creature, fallbackColor) {
           field = _engineDeps.decodeClayVolume(clay.data);
         } else if (clay.encoded && typeof clay.encoded === 'string' && _engineDeps.decodeClayVolume) {
           field = _engineDeps.decodeClayVolume(clay.encoded);
+        } else if (clay.preset && _engineDeps.decodeClayVolume) {
+          field = _engineDeps.decodeClayVolume(clay);
         } else if (clay.preset && _engineDeps.createClayVolume) {
           field = _engineDeps.createClayVolume(clay.preset, clay.gridSize || FORGE_LIMITS.defaultClayGrid, clay.palette);
           if (Array.isArray(clay.strokes) && _engineDeps.applyClayStroke) {
@@ -849,18 +852,36 @@ export function attachCreatureToGroup(group, obj, asset, opts) {
         const bone = skelPack.bones[i];
         const pose = poses[i];
         let tx = 0, ty = 0, tz = 0;
+        let ox = 0, oy = 0, oz = 0;
         if (Array.isArray(pose)) {
           tx = Number(pose[0]) || 0;
           ty = Number(pose[1]) || 0;
           tz = Number(pose[2]) || 0;
         } else if (pose && typeof pose === 'object') {
-          tx = Number(pose.rx) || Number(pose.x) || 0;
-          ty = Number(pose.ry) || Number(pose.y) || 0;
-          tz = Number(pose.rz) || Number(pose.z) || 0;
+          if (Array.isArray(pose.rot)) {
+            tx = Number(pose.rot[0]) || 0;
+            ty = Number(pose.rot[1]) || 0;
+            tz = Number(pose.rot[2]) || 0;
+          } else {
+            tx = Number(pose.rx) || Number(pose.x) || 0;
+            ty = Number(pose.ry) || Number(pose.y) || 0;
+            tz = Number(pose.rz) || Number(pose.z) || 0;
+          }
+          if (Array.isArray(pose.posOffset)) {
+            ox = Number(pose.posOffset[0]) || 0;
+            oy = Number(pose.posOffset[1]) || 0;
+            oz = Number(pose.posOffset[2]) || 0;
+          }
         }
         bone.rotation.x += (tx - bone.rotation.x) * blend;
         bone.rotation.y += (ty - bone.rotation.y) * blend;
         bone.rotation.z += (tz - bone.rotation.z) * blend;
+        const rp = bone.userData.restPos;
+        if (rp) {
+          bone.position.x += (rp[0] + ox - bone.position.x) * blend;
+          bone.position.y += (rp[1] + oy - bone.position.y) * blend;
+          bone.position.z += (rp[2] + oz - bone.position.z) * blend;
+        }
       }
     },
     dispose: function () {
