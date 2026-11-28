@@ -1,11 +1,13 @@
 import {defaultMap,normalizeMap,bounds} from './terrain.js';
+import {KINDS as KIND_IDS,BEHAVIOR_PARAMS,STARTER_IDS,SCENE_THEMES,WEATHER,TRANSITIONS,BILLBOARDS,LIMITS,KEY_COLORS,MODEL_FORMATS,SCORE_MODES,LANGS,VAR_NAME_RE,SONG_INSTRUMENTS,SONG_SCALES,PHYSICS,getRegisteredStarters} from './contracts.js';
+import {validateRules,GROUP_RE} from './logic.js';
 export const clone = v => JSON.parse(JSON.stringify(v));
 export const uid = () => Math.random().toString(36).slice(2, 10);
 export const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-export const KINDS = ['hero','tree','crystal','rock','slime','portal','crate','car','ship','npc','flower','sparkles','button','image','model'];
-export const MAX_MODEL_BYTES = 12 * 1024 * 1024;
-export const MAX_MEDIA_BYTES = 8 * 1024 * 1024;
-export const MAX_TOTAL_ASSET_BYTES = 40 * 1024 * 1024;
+export const KINDS = KIND_IDS;
+export const MAX_MODEL_BYTES = LIMITS.modelBytes;
+export const MAX_MEDIA_BYTES = LIMITS.mediaBytes;
+export const MAX_TOTAL_ASSET_BYTES = LIMITS.totalAssetBytes;
 export function dataUrlBytes(src){
  if(typeof src!=='string')return 0;
  const comma=src.indexOf(',');if(comma<0)return src.length;
@@ -13,46 +15,108 @@ export function dataUrlBytes(src){
  const pad=b64.endsWith('==')?2:b64.endsWith('=')?1:0;
  return Math.max(0,Math.floor(b64.length*3/4)-pad);
 }
-export const BEHAVIORS = {
- control:{name:'You control it',icon:'gamepad',hint:'Arrow keys or WASD',speed:4.2},
- jump:{name:'Jump',icon:'jump',hint:'Press Space',power:6},
- collect:{name:'Collect me',icon:'diamond',hint:'Touch to earn a point'},
- follow:{name:'Follow',icon:'follow',hint:'Follow the player',speed:1.6},
- patrol:{name:'Follow a path',icon:'route',hint:'Visit each path point',speed:2},
- wander:{name:'Wander',icon:'shuffle',hint:'Explore on your own',speed:1.2},
- spin:{name:'Spin',icon:'rotate',hint:'Round and round',speed:1.5},
- bounce:{name:'Float',icon:'waves',hint:'A little up and down',speed:2},
- solid:{name:'Solid',icon:'box',hint:'Players cannot walk through'},
- hazard:{name:'Watch out!',icon:'bolt',hint:'Bumps cost one heart'},
- shoot:{name:'Shoot stars',icon:'sparkles',hint:'Space or tap to shoot',speed:8},
- drive:{name:'Drive',icon:'flag',hint:'↑ go · ← → steer',speed:6},
- goal:{name:'Next scene',icon:'door',hint:'Touch to open the next scene'},
- talk:{name:'Tell a story',icon:'message',hint:'Get close and press E'},
- particles:{name:'Sparkle',icon:'sparkles',hint:'A little everyday magic',speed:2}
+// Behavior catalogue: v1 fields (name, icon, hint, speed/power defaults) + v2 bilingual title/desc, category and params table.
+// Categories (<= 5 for the chip picker): move, combat, items, world, fx.
+const B=(name,icon,hint,category,zhName,zhHint)=>({name,icon,hint,category,title:{en:name,'zh-CN':zhName},desc:{en:hint,'zh-CN':zhHint}});
+const CATALOG={
+ control:B('You control it','gamepad','Arrow keys or WASD','move','由你操控','方向键或 WASD'),
+ jump:B('Jump','jump','Press Space','move','跳跃','按空格键'),
+ collect:B('Collect me','diamond','Touch to earn a point','items','收集我','碰到就得分'),
+ follow:B('Follow','follow','Follow the player','move','跟随','跟着玩家走'),
+ patrol:B('Follow a path','route','Visit each path point','move','巡逻路线','依次走过路径点'),
+ wander:B('Wander','shuffle','Explore on your own','move','闲逛','自己四处走走'),
+ spin:B('Spin','rotate','Round and round','fx','旋转','转呀转'),
+ bounce:B('Float','waves','A little up and down','fx','漂浮','轻轻上下浮动'),
+ solid:B('Solid','box','Players cannot walk through','world','实体','玩家无法穿过'),
+ hazard:B('Watch out!','bolt','Bumps cost one heart','combat','小心！','碰到会掉一颗心'),
+ shoot:B('Shoot stars','sparkles','Space or tap to shoot','combat','发射星星','空格或点击发射'),
+ drive:B('Drive','flag','↑ go · ← → steer','move','驾驶','↑ 前进 · ← → 转向'),
+ goal:B('Next scene','door','Touch to open the next scene','world','下一场景','碰到进入下一场景'),
+ talk:B('Tell a story','message','Get close and press E','world','讲故事','靠近后按 E'),
+ particles:B('Sparkle','sparkles','A little everyday magic','fx','闪光','一点小魔法'),
+ doubleJump:B('Double jump','jump','Jump again in the air','move','二段跳','空中再跳一次'),
+ wallJump:B('Wall jump','jump','Kick off walls','move','蹬墙跳','贴墙时再跳'),
+ dash:B('Dash','bolt','Quick burst forward','move','冲刺','向前快速冲刺'),
+ melee:B('Sword swing','sword','Attack enemies up close','combat','挥剑','近身攻击敌人'),
+ parry:B('Parry','shield','Bounce shots back','combat','格挡','把子弹弹回去'),
+ health:B('Health','heart','Takes several hits','combat','生命值','能承受多次攻击'),
+ projectile:B('Fire at player','sparkles','Shoots when you are near','combat','射击玩家','你靠近时会开火'),
+ chase:B('Chase','follow','Hunts you when close','combat','追击','靠近时追着你'),
+ flee:B('Run away','shuffle','Scurries off when close','move','逃跑','靠近时会跑开'),
+ boss:B('Boss','crown','Big fight in phases','combat','首领','分阶段的大战'),
+ merge:B('Merge','merge','Two alike become one bigger','items','合成','两个相同的变成更大的'),
+ item:B('Item','gift','Pick up and keep','items','道具','捡起来收好'),
+ key:B('Key','key','Opens a door of its color','items','钥匙','打开同色的门'),
+ door:B('Locked door','door','Needs a matching key','world','上锁的门','需要同色钥匙'),
+ chest:B('Chest','chest','Open for a reward','items','宝箱','打开有奖励'),
+ spring:B('Spring','jump','Launches you upward','world','弹簧','把你弹上天'),
+ push:B('Pushable','box','Shove it around','world','可推动','可以推着走'),
+ breakable:B('Breakable','crack','Smash it to pieces','world','可破坏','可以打碎'),
+ checkpoint:B('Checkpoint','flag','Respawn here','world','存档点','从这里重生'),
+ switch:B('Switch','lever','Toggles a group','world','开关','切换一组物体'),
+ mover:B('Moving','route','Slides back and forth','world','移动平台','来回移动'),
+ teleport:B('Teleport','portal','Jump to its partner','world','传送','传送到另一处'),
+ heal:B('Heal','heart','Gives back a heart','items','回血','恢复一颗心'),
+ fly:B('Fly','wing','Ignores gravity','move','飞行','不受重力影响'),
+ stomp:B('Stompable','jump','Jump on it to defeat it','combat','可踩踏','跳到头上击败它'),
+ carry:B('Ride on top','box','Carries whoever stands on it','world','可站立','站上去会带着走'),
+ spawner:B('Spawner','plus','Makes new things','world','生成器','不断生成新东西')
 };
-export const ASSETS = [
- ['hero','Orbit','Characters','#41d9f2'],['slime','Jelly','Characters','#ab8cff'],['npc','A friend','Characters','#ffca76'],
- ['tree','Pine tree','Nature','#45b891'],['flower','Moonflower','Nature','#eca3dc'],['rock','Rock','Nature','#8b9eac'],
- ['crystal','Crystal','Objects','#50e9e5'],['portal','Portal','Objects','#9b82ff'],['crate','Crate','Objects','#dc9e5c'],
- ['car','Speedster','Characters','#ff8065'],['ship','Starship','Characters','#83b7ff'],['sparkles','Stardust','Effects','#6beaff'],['button','Story button','UI','#48d8e8']
-].map(([kind,name,category,color])=>({kind,name,category,color}));
+const STRING_DEFAULTS={key:{color:'gold'},door:{color:'gold'},item:{name:'gem'},chest:{gives:'score:3'},switch:{group:'gate'},teleport:{group:'portal'},mover:{axis:'x'},spawner:{kind:'fruit'}};
+export const BEHAVIORS={};
+for(const id of Object.keys(BEHAVIOR_PARAMS)){
+ const entry=Object.assign({},CATALOG[id]||B(id,'sparkles','','fx',id,''),{params:BEHAVIOR_PARAMS[id]});
+ const ps=BEHAVIOR_PARAMS[id];for(const k of Object.keys(ps))if(ps[k][0])entry[k]=ps[k][0];
+ if(STRING_DEFAULTS[id])Object.assign(entry,STRING_DEFAULTS[id]);
+ BEHAVIORS[id]=entry;
+}
+const A=(kind,name,category,color,zh)=>({kind,name,category,color,title:{en:name,'zh-CN':zh}});
+export const ASSETS=[
+ A('hero','Orbit','Characters','#41d9f2','小轨'),A('slime','Jelly','Characters','#ab8cff','果冻'),A('npc','A friend','Characters','#ffca76','朋友'),
+ A('tree','Pine tree','Nature','#45b891','松树'),A('flower','Moonflower','Nature','#eca3dc','月光花'),A('rock','Rock','Nature','#8b9eac','石头'),
+ A('crystal','Crystal','Objects','#50e9e5','水晶'),A('portal','Portal','Objects','#9b82ff','传送门'),A('crate','Crate','Objects','#dc9e5c','木箱'),
+ A('car','Speedster','Characters','#ff8065','飞车'),A('ship','Starship','Characters','#83b7ff','星舰'),A('sparkles','Stardust','Effects','#6beaff','星尘'),A('button','Story button','UI','#48d8e8','故事按钮'),
+ A('coin','Coin','Objects','#ffd24a','金币'),A('heart','Heart','Objects','#ff6b8a','爱心'),A('key','Key','Objects','#ffd24a','钥匙'),A('door','Door','Objects','#c08552','门'),
+ A('chest','Chest','Objects','#c9853f','宝箱'),A('spring','Spring','Objects','#ff7ac8','弹簧'),A('spike','Spikes','Objects','#b8c4d0','尖刺'),A('lever','Lever','Objects','#8fd16a','拉杆'),
+ A('checkpoint','Checkpoint','Objects','#5be3a0','存档点'),A('sign','Sign','UI','#d9b27c','路牌'),A('torch','Torch','Effects','#ffa040','火把'),A('bush','Bush','Nature','#4fa86a','灌木'),
+ A('bat','Bat','Characters','#7a5cff','蝙蝠'),A('ghost','Ghost','Characters','#e6ecff','幽灵'),A('turret','Turret','Characters','#8c9bb0','炮台'),A('boss','Big boss','Characters','#ff5d5d','大首领'),
+ A('fruit','Fruit','Nature','#ff7b5c','水果'),A('house','House','Objects','#f2b36b','小屋'),A('platform','Moving platform','Objects','#7fb8d8','移动平台'),A('ball','Ball','Objects','#ff9f43','球'),
+ A('star','Star','Effects','#fff07a','星星'),A('puppy','Puppy','Characters','#f0c08a','小狗'),A('knight','Knight','Characters','#9fb4c8','骑士'),A('barrel','Barrel','Objects','#a86f3c','木桶'),
+ A('sword','Sword','Objects','#d7e4f0','宝剑'),A('shield','Shield','Objects','#6fa8ff','盾牌')
+];
+const KIND_DEFAULTS={hero:['control','jump'],tree:['solid'],rock:['solid'],crate:['solid'],crystal:['collect','spin','bounce'],slime:['wander','hazard'],portal:['goal','particles'],car:['drive'],ship:['control','shoot'],npc:['talk'],sparkles:['particles'],button:['talk'],
+ coin:['collect','spin'],heart:['heal','bounce'],key:['key','spin','bounce'],door:['door'],chest:['chest','solid'],spring:['spring'],spike:['hazard'],lever:['switch'],checkpoint:['checkpoint'],sign:['talk'],torch:['particles'],house:['solid'],
+ bat:['chase','hazard','fly','health'],ghost:['wander','hazard','fly'],turret:['projectile','solid','health'],boss:['boss','health','chase','hazard','projectile'],fruit:['merge','push'],platform:['mover','carry'],ball:['push'],star:['collect','spin','particles'],
+ puppy:['follow'],knight:['chase','hazard','health'],barrel:['solid','breakable'],sword:['item','spin','bounce'],shield:['item','spin','bounce']};
+const KIND_PARAMS={sword:{item:{name:'sword'}},shield:{item:{name:'shield'}},boss:{health:{hp:20}},bat:{health:{hp:1}},knight:{health:{hp:3}},turret:{health:{hp:3}}};
+export function makeBehavior(type,extra){
+ const def=BEHAVIORS[type],out={type,enabled:true};if(!def)return out;
+ for(const k of Object.keys(def.params))if(def.params[k][0])out[k]=def.params[k][0];
+ if(STRING_DEFAULTS[type])Object.assign(out,STRING_DEFAULTS[type]);
+ return Object.assign(out,extra||{});
+}
 export function object(kind,x=0,z=0,extra={}) {
- const asset=ASSETS.find(a=>a.kind===kind)||(kind==='model'?{name:'3D model',color:'#69dfef'}:{name:'My image',color:'#69dfef'});
- const defaults={hero:['control','jump'],tree:['solid'],rock:['solid'],crate:['solid'],crystal:['collect','spin','bounce'],slime:['wander','hazard'],portal:['goal','particles'],car:['drive'],ship:['control','shoot'],npc:['talk'],sparkles:['particles'],button:['talk']};
- return {id:uid(),kind,name:asset.name,x,z,y:0,scale:1,rotation:0,color:asset.color,visible:true,billboard:'upright',behaviors:(defaults[kind]||[]).map(type=>({type,enabled:true,...Object.fromEntries(Object.entries(BEHAVIORS[type]).filter(([k])=>['speed','power'].includes(k)))})),...extra};
+ const asset=ASSETS.find(a=>a.kind===kind)||(kind==='model'?{name:'3D model',color:'#69dfef'}:kind==='voxel'?{name:'Voxel toy',color:'#69dfef'}:{name:'My image',color:'#69dfef'});
+ const params=KIND_PARAMS[kind]||{};
+ return Object.assign({id:uid(),kind,name:asset.name,x,z,y:0,scale:1,rotation:0,color:asset.color,visible:true,billboard:'upright',behaviors:(KIND_DEFAULTS[kind]||[]).map(type=>makeBehavior(type,params[type]))},extra);
 }
 export function scene(name='A new world', theme='forest',objects=[]) { return {id:uid(),name,theme,map:defaultMap(theme),objects,transition:'fade',story:{title:name,text:'Your story starts here. What happens next?',choices:[{text:'Keep exploring',target:'close'}]}}; }
 export const TEMPLATES=[
- {id:'quest',name:'Crystal Quest',tag:'Explore & collect',icon:'diamond',color:'#51dbb7',mode:'3d'},
- {id:'shooter',name:'Star Patrol',tag:'Space shooter',icon:'rocket',color:'#a89bff',mode:'2d'},
- {id:'racing',name:'Neon Rally',tag:'Race to the finish',icon:'flag',color:'#ffaf77',mode:'3d'},
- {id:'story',name:'The Moon Door',tag:'Choose your adventure',icon:'book',color:'#e69fdc',mode:'2d'},
- {id:'platformer',name:'Sky Steps',tag:'Jump & run',icon:'jump',color:'#8dd5a4',mode:'2d'},
- {id:'blank',name:'Your next big idea',tag:'An empty playground',icon:'plus',color:'#59d8f0',mode:'3d'}
+ {id:'quest',name:'Crystal Quest',tag:'Explore & collect',icon:'diamond',color:'#51dbb7',mode:'3d',title:{en:'Crystal Quest','zh-CN':'晶石奇旅'},subtitle:{en:'Explore & collect','zh-CN':'探索与收集'}},
+ {id:'shooter',name:'Star Patrol',tag:'Space shooter',icon:'rocket',color:'#a89bff',mode:'2d',title:{en:'Star Patrol','zh-CN':'星际巡航'},subtitle:{en:'Space shooter','zh-CN':'太空射击'}},
+ {id:'racing',name:'Neon Rally',tag:'Race to the finish',icon:'flag',color:'#ffaf77',mode:'3d',title:{en:'Neon Rally','zh-CN':'霓虹拉力'},subtitle:{en:'Race to the finish','zh-CN':'冲向终点'}},
+ {id:'story',name:'The Moon Door',tag:'Choose your adventure',icon:'book',color:'#e69fdc',mode:'2d',title:{en:'The Moon Door','zh-CN':'月之门'},subtitle:{en:'Choose your adventure','zh-CN':'选择你的冒险'}},
+ {id:'platformer',name:'Sky Steps',tag:'Jump & run',icon:'jump',color:'#8dd5a4',mode:'2d',title:{en:'Sky Steps','zh-CN':'云端阶梯'},subtitle:{en:'Jump & run','zh-CN':'跳跃奔跑'}},
+ {id:'blank',name:'Your next big idea',tag:'An empty playground',icon:'plus',color:'#59d8f0',mode:'3d',title:{en:'Your next big idea','zh-CN':'下一个好点子'},subtitle:{en:'An empty playground','zh-CN':'空白游乐场'}}
 ];
-export function makeProject(type='quest') {
+// Starter templates come from studios' starters.js when registered (registerStarters in contracts.js); this is the built-in fallback.
+export function getTemplates(){const reg=getRegisteredStarters();return reg&&Array.isArray(reg.TEMPLATES)&&reg.TEMPLATES.length?reg.TEMPLATES:TEMPLATES;}
+export function makeProject(type='quest',lang='en'){const reg=getRegisteredStarters();if(reg&&typeof reg.makeProject==='function'){const p=reg.makeProject(type,lang);if(p)return p;}return makeV1Project(type);}
+// Built-in v1 starters (never delegates; safe for starters.js to call as a base).
+export function makeV1Project(type='quest') {
  const t=TEMPLATES.find(t=>t.id===type)||TEMPLATES[0];
- const p={format:'soulcode',version:1,id:uid(),name:t.name,genre:type,mode:t.mode,scenes:[],assets:[],world:{backdropAssetId:''},rules:{lives:3,timeLimit:0,targetScore:type==='blank'?0:5},camera:cameraDefaults(t.mode==='2d'?'flat':'iso'),sound:true,music:null,updated:Date.now()};
+ const p={format:'soulcode',version:2,id:uid(),name:t.name,genre:t.id,mode:t.mode,scenes:[],assets:[],world:{backdropAssetId:''},rules:{lives:3,timeLimit:0,targetScore:t.id==='blank'?0:5},camera:cameraDefaults(t.mode==='2d'?'flat':'iso'),sound:true,music:null,updated:Date.now()};
+ type=t.id;
  if(type==='quest'){
  const objs=[object('hero',-2.8,2.2),object('portal',5,-3.7),object('npc',-5,-3.7),object('slime',4,2.5,{behaviors:[{type:'patrol',enabled:true,speed:1.4},{type:'hazard',enabled:true}],path:[{x:3,z:1.5},{x:5,z:1.5},{x:5,z:3.5},{x:3,z:3.5}]})];
  [[-6,-1,1.15],[-6.5,3.6,.9],[-3.3,-4.2,1],[-1.4,-4.8,.85],[6,-.5,1.1],[6.6,3.4,.8],[2.3,-4.8,.7]].forEach(([x,z,scale])=>objs.push(object('tree',x,z,{scale})));
@@ -61,6 +125,7 @@ export function makeProject(type='quest') {
  [[-4,2.8],[1,3.8],[4.4,-4.5],[-2,-3.3]].forEach(([x,z])=>objs.push(object('flower',x,z,{scale:.7})));
  p.scenes=[scene('The little forest','forest',objs),scene('Beyond the portal','night',[object('hero',-4,0),object('npc',0,-2),object('crystal',-1,1),object('crystal',2,-1),object('crystal',4,2),object('portal',5,-3),object('tree',-5,-4),object('tree',5,4)])];
  p.scenes[0].story={title:'Hello, explorer!',text:'These crystals power the moon door. Find five, then step into the glowing portal.',choices:[{text:'Let’s explore!',target:'close'}]};
+ p.scenes[1].story={title:'Beyond the portal',text:'Three more crystals glow in the dark. Gather them to open the last portal.',choices:[{text:'Onward!',target:'close'}]};
  }else if(type==='shooter'){
  p.rules.targetScore=6;
  p.scenes=[scene('The star field','space',[object('ship',0,4.2),...[-5,-3,-1,1,3,5].map((x,i)=>object('slime',x,-3+(i%2),{name:'Space jelly',color:'#bd97ff',behaviors:[{type:'patrol',enabled:true,speed:1.4},{type:'hazard',enabled:true}],path:[{x:x-1,z:-3},{x:x+1,z:-3},{x:x+1,z:0}]}))])];
@@ -76,23 +141,52 @@ export function makeProject(type='quest') {
  b.story={title:'A garden in the sky',text:'The moonflowers begin to glow. A small friend gives you a crystal. You have found a place to call home.',choices:[{text:'Play again',target:a.id},{text:'Explore the garden',target:'close'}]};
  c.story={title:'A sea of stars',text:'You leap from star to star, leaving a trail of light. The universe is bigger than you imagined. Your adventure has just begun.',choices:[{text:'Try the other door',target:a.id},{text:'Keep exploring',target:'close'}]};p.scenes=[a,b,c];
  }else if(type==='platformer'){
- p.camera=cameraDefaults('side');p.rules.targetScore=4;const s=scene('A hop into the sky','forest',[object('hero',-17,.5,{y:1,behaviors:[{type:'control',speed:4.2,enabled:true},{type:'jump',power:8,enabled:true}]}),...[-12,-4,5,13].map((x,i)=>object('crystal',x,.5,{y:i%2?3:2})),object('portal',17,.5,{y:1})]);s.map={...defaultMap('forest'),width:40,depth:8,base:false,decorated:false};for(let x=-20;x<20;x++){if((x>-10&&x< -7)||(x>2&&x<5))continue;s.map.blocks.push({x,y:0,z:0,shape:'cube',tile:'grass'});}for(const x of [-5,-4,-3,12,13,14])s.map.blocks.push({x,y:2,z:0,shape:'slab',tile:'brick'});p.scenes=[s];
+ p.camera=cameraDefaults('side');p.rules.targetScore=4;const s=scene('A hop into the sky','forest',[object('hero',-17,.5,{y:1,behaviors:[{type:'control',speed:4.2,enabled:true},{type:'jump',power:8,enabled:true}]}),...[-12,-4,5,13].map((x,i)=>object('crystal',x,.5,{y:i%2?3:2})),object('portal',17,.5,{y:1})]);s.map=Object.assign(defaultMap('forest'),{width:40,depth:8,base:false,decorated:false});for(let x=-20;x<20;x++){if((x>-10&&x< -7)||(x>2&&x<5))continue;s.map.blocks.push({x,y:0,z:0,shape:'cube',tile:'grass'});}for(const x of [-5,-4,-3,12,13,14])s.map.blocks.push({x,y:2,z:0,shape:'slab',tile:'brick'});p.scenes=[s];
  }else p.scenes=[scene('My first world','forest',[object('hero',0,0)])];
  if(type==='shooter')p.scenes[0].story={title:'Welcome to Star Patrol',text:'Fly through the star field and clear the six space jellies.',choices:[{text:'Ready for takeoff',target:'close'}]};
  if(type==='racing')p.scenes[0].story={title:'Welcome to Neon Rally',text:'Collect four checkpoints before the timer ends.',choices:[{text:'Let’s race',target:'close'}]};
  return p;
 }
-export const CAMERA_PRESETS={flat:{name:'2D · top down',mode:'2d'},side:{name:'2D · platformer',mode:'2d'},iso:{name:'Isometric',mode:'3d'},first:{name:'First person',mode:'3d'},third:{name:'Third person',mode:'3d'}};
+export const CAMERA_PRESETS={flat:{name:'2D · top down',mode:'2d',title:{en:'2D · top down','zh-CN':'2D · 俯视'}},side:{name:'2D · platformer',mode:'2d',title:{en:'2D · platformer','zh-CN':'2D · 横版'}},iso:{name:'Isometric',mode:'3d',title:{en:'Isometric','zh-CN':'等距视角'}},first:{name:'First person',mode:'3d',title:{en:'First person','zh-CN':'第一人称'}},third:{name:'Third person',mode:'3d',title:{en:'Third person','zh-CN':'第三人称'}}};
 export function cameraDefaults(preset='iso'){return {preset,height:preset==='first'?1.35:5,distance:8,angle:preset==='first'?0:35,yaw:0,follow:preset!=='flat'};}
-export function normalizeCamera(c,mode='3d'){const preset=CAMERA_PRESETS[c?.preset]?c.preset:mode==='2d'?'flat':'iso';return {...cameraDefaults(preset),height:num(c?.height,preset==='first'?1.35:5,.5,15),distance:num(c?.distance,8,2,24),angle:num(c?.angle,preset==='first'?0:35,-60,80),yaw:num(c?.yaw,0,-180,180),follow:c?.follow===undefined?cameraDefaults(preset).follow:c.follow!==false};}
-const num=(v,def,a,b)=>Number.isFinite(Number(v))?clamp(Number(v),a,b):def;
-export function validateProject(raw){
- if(!raw||raw.format!=='soulcode'||raw.version!==1||!Array.isArray(raw.scenes)||!raw.scenes.length||raw.scenes.length>30)throw new Error('Choose a Soulcode project file with 1–30 scenes.');
- const p=clone(raw);p.id=typeof p.id==='string'?p.id:uid();p.name=String(p.name||'My game').slice(0,60);p.mode=p.mode==='2d'?'2d':'3d';p.genre=['quest','shooter','racing','story','blank','platformer'].includes(p.genre)?p.genre:'blank';
- p.camera=normalizeCamera(p.camera,p.mode);p.mode=CAMERA_PRESETS[p.camera.preset].mode;
+export function normalizeCamera(c,mode='3d'){c=c||{};const preset=CAMERA_PRESETS[c.preset]?c.preset:mode==='2d'?'flat':'iso';return Object.assign(cameraDefaults(preset),{height:num(c.height,preset==='first'?1.35:5,.5,15),distance:num(c.distance,8,2,24),angle:num(c.angle,preset==='first'?0:35,-60,80),yaw:num(c.yaw,0,-180,180),follow:c.follow===undefined?cameraDefaults(preset).follow:c.follow!==false});}
+const num=(v,def,a,b)=>v!==null&&v!==''&&Number.isFinite(Number(v))?clamp(Number(v),a,b):def;
+const has_=(o,k)=>Object.prototype.hasOwnProperty.call(o,k);
+const cleanGroup=v=>typeof v==='string'&&GROUP_RE.test(v)?v:'';
+const B64_RE=/^[A-Za-z0-9+/=_-]*$/;
+function validateBehavior(b){
+ const def=BEHAVIOR_PARAMS[b.type],out={type:b.type,enabled:b.enabled!==false};
+ for(const k of Object.keys(def))if(b[k]!==undefined)out[k]=num(b[k],def[k][0],def[k][1],def[k][2]);
+ if(b.type==='key'||b.type==='door'){if(b.color!==undefined)out.color=KEY_COLORS.indexOf(b.color)>=0?b.color:'gold';}
+ if(b.type==='item'&&b.name!==undefined)out.name=String(b.name).replace(/[^\w\u4e00-\u9fff -]/g,'').slice(0,24)||'gem';
+ if(b.type==='chest'&&b.gives!==undefined)out.gives=/^(score:\d{1,3}|key:(gold|red|blue|green)|item:[\w-]{1,24})$/.test(b.gives)?b.gives:'score:3';
+ if((b.type==='switch'||b.type==='teleport')&&b.group!==undefined)out.group=cleanGroup(b.group)||(b.type==='switch'?'gate':'portal');
+ if(b.type==='mover'&&b.axis!==undefined)out.axis=['x','y','z'].indexOf(b.axis)>=0?b.axis:'x';
+ if(b.type==='spawner'){if(b.kind!==undefined)out.kind=KINDS.indexOf(b.kind)>=0?b.kind:'fruit';if(b.onHit!==undefined)out.onHit=b.onHit===true;}
+ if(b.type==='merge'&&b.nextKind!==undefined&&KINDS.indexOf(b.nextKind)>=0)out.nextKind=b.nextKind;
+ return out;
+}
+function validateVoxel(v){
+ if(!v||typeof v!=='object')return null;
+ const s=Math.round(num(v.s,10,1,LIMITS.voxelGridSize));
+ const pal=(Array.isArray(v.pal)?v.pal:[]).filter(c=>/^#[0-9a-f]{6}$/i.test(c)).slice(0,LIMITS.voxelPaletteMax);
+ const cells=typeof v.cells==='string'&&B64_RE.test(v.cells)&&v.cells.length<=Math.ceil(s*s*s/3)*4+4?v.cells:null;
+ if(!cells||!pal.length)return null;
+ const out={v:1,s,pal,cells};
+ return JSON.stringify(out).length<=LIMITS.voxelBytes?out:null;
+}
+function validateSong(g){
+ if(!g||typeof g!=='object')return null;
+ const lane=a=>{const r=[];for(let i=0;i<16;i++)r.push(Math.round(num(Array.isArray(a)?a[i]:0,0,0,255)));return r;};
+ return {v:1,bpm:Math.round(num(g.bpm,120,72,160)),inst:SONG_INSTRUMENTS.indexOf(g.inst)>=0?g.inst:SONG_INSTRUMENTS[0],scale:SONG_SCALES.indexOf(g.scale)>=0?g.scale:SONG_SCALES[0],notes:lane(g.notes),drums:lane(g.drums)};
+}
+function validateAssets(list){
  let totalAssetBytes=0;const validAssets=[];
- for(const a of (Array.isArray(p.assets)?p.assets:[])){
-  if(validAssets.length>=60||!a||typeof a.src!=='string')continue;
+ for(const a of (Array.isArray(list)?list:[])){
+  if(validAssets.length>=LIMITS.assets||!a)continue;
+  if(a.kind==='voxel'){const voxel=validateVoxel(a.voxel);if(!voxel)continue;const e={id:String(a.id||uid()),name:String(a.name||'Voxel toy').slice(0,60),kind:'voxel',voxel};if(typeof a.thumb==='string'&&/^data:image\/png;base64,/i.test(a.thumb)&&dataUrlBytes(a.thumb)<=LIMITS.thumbBytes)e.thumb=a.thumb;validAssets.push(e);continue;}
+  if(a.kind==='song'){const song=validateSong(a.song);if(!song)continue;validAssets.push({id:String(a.id||uid()),name:String(a.name||'My song').slice(0,60),kind:'song',song});continue;}
+  if(typeof a.src!=='string')continue;
   const comma=a.src.indexOf(',');if(comma<0||/[^A-Za-z0-9+/=\s]/.test(a.src.slice(comma+1)))continue;
   const isImage=/^data:image\/(png|jpeg|webp|gif);base64,/i.test(a.src);
   const isAudio=/^data:audio\/[a-z0-9.+-]+;base64,/i.test(a.src);
@@ -104,24 +198,64 @@ export function validateProject(raw){
   const kind=isModel?'model':isImage?'image':'audio';
   const entry={id:String(a.id||uid()),name:String(a.name||(isModel?'3D model':'My asset')).slice(0,60),kind,src:a.src,width:num(a.width,1,1,4096),height:num(a.height,1,1,4096),pixelArt:!isModel&&a.pixelArt===true};
   if(isModel){
-   if(['glb','gltf','obj'].includes(a.format))entry.format=a.format;
-   if(typeof a.thumb==='string'&&/^data:image\/png;base64,/i.test(a.thumb)&&dataUrlBytes(a.thumb)<=1024*1024)entry.thumb=a.thumb;
+   if(MODEL_FORMATS.indexOf(a.format)>=0)entry.format=a.format;
+   if(typeof a.thumb==='string'&&/^data:image\/png;base64,/i.test(a.thumb)&&dataUrlBytes(a.thumb)<=LIMITS.thumbBytes)entry.thumb=a.thumb;
   }
+  if(isImage){const frames=Math.round(num(a.frames,1,1,LIMITS.spriteMaxFrames));if(frames>1){entry.frames=frames;entry.fps=Math.round(num(a.fps,6,1,LIMITS.spriteMaxFps));entry.frameWidth=Math.round(num(a.frameWidth,entry.width/frames,1,4096));entry.frameHeight=Math.round(num(a.frameHeight,entry.height,1,4096));}}
   validAssets.push(entry);
  }
- p.assets=validAssets;
- p.world={backdropAssetId:typeof p.world?.backdropAssetId==='string'&&/^[a-z0-9_-]{0,60}$/i.test(p.world.backdropAssetId)?p.world.backdropAssetId:''};
- p.sound=p.sound!==false;p.music=typeof p.music==='string'?p.music:null;
- p.rules={lives:Math.round(num(p.rules?.lives,3,1,10)),timeLimit:num(p.rules?.timeLimit,0,0,600),targetScore:num(p.rules?.targetScore,5,0,100)};
+ return validAssets;
+}
+function validateWorld(w){
+ w=w&&typeof w==='object'?w:{};
+ const out={backdropAssetId:typeof w.backdropAssetId==='string'&&/^[a-z0-9_-]{0,60}$/i.test(w.backdropAssetId)?w.backdropAssetId:''};
+ if(w.gravity!==undefined)out.gravity=num(w.gravity,PHYSICS.gravity,4,40);
+ if(w.coyote!==undefined)out.coyote=num(w.coyote,PHYSICS.coyote,0,.3);
+ if(w.jumpBuffer!==undefined)out.jumpBuffer=num(w.jumpBuffer,PHYSICS.jumpBuffer,0,.3);
+ if(w.gyro!==undefined)out.gyro=w.gyro===true;
+ if(w.hurt!==undefined)out.hurt=w.hurt==='knockback'?'knockback':'respawn';
+ return out;
+}
+function validateVars(list){
+ if(!Array.isArray(list))return null;const seen={},out=[];
+ for(const v of list){if(out.length>=LIMITS.vars)break;if(!v||!VAR_NAME_RE.test(v.name)||seen[v.name])continue;seen[v.name]=1;out.push({name:v.name,value:num(v.value,0,-LIMITS.varAbs,LIMITS.varAbs)});}
+ return out.length?out:null;
+}
+// Accepts v1 or v2 (never mutates input) and always returns a clean version 2 project.
+export function validateProject(raw){
+ if(!raw||raw.format!=='soulcode'||(raw.version!==1&&raw.version!==2)||!Array.isArray(raw.scenes)||!raw.scenes.length||raw.scenes.length>LIMITS.scenes)throw new Error('Choose a Soulcode project file with 1–30 scenes.');
+ const p=clone(raw);p.version=2;p.id=typeof p.id==='string'?p.id:uid();p.name=String(p.name||'My game').slice(0,60);p.mode=p.mode==='2d'?'2d':'3d';p.genre=STARTER_IDS.indexOf(p.genre)>=0?p.genre:'blank';
+ if(p.lang!==undefined){if(LANGS.indexOf(p.lang)>=0);else delete p.lang;}
+ p.camera=normalizeCamera(p.camera,p.mode);p.mode=CAMERA_PRESETS[p.camera.preset].mode;
+ p.assets=validateAssets(p.assets);
+ p.world=validateWorld(p.world);
+ p.sound=p.sound!==false;p.music=typeof p.music==='string'?p.music.slice(0,80):null;
+ const r=p.rules||{};p.rules={lives:Math.round(num(r.lives,3,1,10)),timeLimit:num(r.timeLimit,0,0,600),targetScore:num(r.targetScore,5,0,100)};
+ if(SCORE_MODES.indexOf(r.scoreMode)>=0)p.rules.scoreMode=r.scoreMode;
+ const vars=validateVars(p.vars);if(vars)p.vars=vars;else delete p.vars;
  const sceneIds=new Set(),objectIds=new Set();
  p.scenes=p.scenes.map(s=>{
- if(!s||!Array.isArray(s.objects)||s.objects.length>200)throw new Error('Each scene can hold up to 200 objects.');
- const map=normalizeMap(s.map,s.theme),limit=bounds({map},.1);
- const id=typeof s.id==='string'&&!sceneIds.has(s.id)?s.id:uid();sceneIds.add(id);
- return {id,map,name:String(s.name||'My world').slice(0,50),theme:['forest','night','space','race','sand'].includes(s.theme)?s.theme:'forest',transition:['fade','slide','none'].includes(s.transition)?s.transition:'fade',story:{title:String(s.story?.title||'Hello!').slice(0,100),text:String(s.story?.text||'Your story starts here.').slice(0,1500),choices:(Array.isArray(s.story?.choices)?s.story.choices:[{text:'Explore',target:'close'}]).slice(0,4).map(c=>({text:String(c.text||'Continue').slice(0,80),target:String(c.target||'close')}))},objects:s.objects.filter(o=>o&&KINDS.includes(o.kind)).map(o=>{
- const oid=typeof o.id==='string'&&!objectIds.has(o.id)?o.id:uid();objectIds.add(oid);
- return {...object(o.kind),id:oid,name:String(o.name||o.kind).slice(0,50),x:num(o.x,0,limit.minX,limit.maxX),z:num(o.z,0,limit.minZ,limit.maxZ),y:num(o.y,0,0,20),scale:num(o.scale,1,.2,3),rotation:num(o.rotation,0,-100,100),color:/^#[0-9a-f]{6}$/i.test(o.color)?o.color:'#50ddeb',visible:o.visible!==false,billboard:['screen','upright','flat','wall'].includes(o.billboard)?o.billboard:'upright',assetId:String(o.assetId||''),soundId:String(o.soundId||''),path:(Array.isArray(o.path)?o.path:[]).slice(0,40).map(pt=>({x:num(pt.x,0,limit.minX,limit.maxX),z:num(pt.z,0,limit.minZ,limit.maxZ),y:num(pt.y,0,0,20)})),behaviors:(Array.isArray(o.behaviors)?o.behaviors:[]).filter(b=>b&&BEHAVIORS[b.type]).slice(0,14).map(b=>({type:b.type,enabled:b.enabled!==false,...(b.speed!==undefined?{speed:num(b.speed,2,.1,12)}:{}),...(b.power!==undefined?{power:num(b.power,6,2,12)}:{})}))};})};
+  if(!s||!Array.isArray(s.objects)||s.objects.length>LIMITS.objectsPerScene)throw new Error('Each scene can hold up to 200 objects.');
+  const map=normalizeMap(s.map,s.theme),limit=bounds({map},.1);
+  const id=typeof s.id==='string'&&!sceneIds.has(s.id)?s.id:uid();sceneIds.add(id);
+  const story=s.story||{};
+  const out={id,map,name:String(s.name||'My world').slice(0,50),theme:SCENE_THEMES.indexOf(s.theme)>=0?s.theme:'forest',transition:TRANSITIONS.indexOf(s.transition)>=0?s.transition:'fade',story:{title:String(story.title||'Hello!').slice(0,100),text:String(story.text||'Your story starts here.').slice(0,1500),choices:(Array.isArray(story.choices)?story.choices:[{text:'Explore',target:'close'}]).slice(0,4).map(c=>({text:String(c.text||'Continue').slice(0,80),target:String(c.target||'close')}))},objects:s.objects.filter(o=>o&&KINDS.indexOf(o.kind)>=0).map(o=>{
+   const oid=typeof o.id==='string'&&!objectIds.has(o.id)?o.id:uid();objectIds.add(oid);
+   const obj=Object.assign(object(o.kind),{id:oid,name:String(o.name||o.kind).slice(0,50),x:num(o.x,0,limit.minX,limit.maxX),z:num(o.z,0,limit.minZ,limit.maxZ),y:num(o.y,0,0,20),scale:num(o.scale,1,.2,3),rotation:num(o.rotation,0,-100,100),color:/^#[0-9a-f]{6}$/i.test(o.color)?o.color:'#50ddeb',visible:o.visible!==false,billboard:BILLBOARDS.indexOf(o.billboard)>=0?o.billboard:'upright',assetId:String(o.assetId||''),soundId:String(o.soundId||''),path:(Array.isArray(o.path)?o.path:[]).slice(0,LIMITS.pathPoints).map(pt=>({x:num(pt.x,0,limit.minX,limit.maxX),z:num(pt.z,0,limit.minZ,limit.maxZ),y:num(pt.y,0,0,20)})),behaviors:(Array.isArray(o.behaviors)?o.behaviors:[]).filter(b=>b&&BEHAVIOR_PARAMS[b.type]).slice(0,LIMITS.behaviorsPerObject).map(validateBehavior)});
+   if(o.group!==undefined){const g=cleanGroup(o.group);if(g)obj.group=g;}
+   if(o.hp!==undefined)obj.hp=Math.round(num(o.hp,3,1,99));
+   if(o.value!==undefined)obj.value=num(o.value,1,0,100);
+   if(Array.isArray(o.logic)&&o.logic.length){const rules=validateRules(o.logic,{max:LIMITS.rulesPerObject});if(rules.length)obj.logic=rules;}
+   return obj;})};
+  if(WEATHER.indexOf(s.weather)>=0)out.weather=s.weather;
+  if(s.timeOfDay!==undefined&&s.timeOfDay!==null&&Number.isFinite(Number(s.timeOfDay)))out.timeOfDay=num(s.timeOfDay,12,0,24);
+  if(s.goal&&typeof s.goal==='object')out.goal={score:s.goal.score===null||s.goal.score===undefined?null:num(s.goal.score,0,0,100)};
+  if(Array.isArray(s.logic)&&s.logic.length){const rules=validateRules(s.logic,{max:LIMITS.rulesPerScene});if(rules.length)out.logic=rules;}
+  return out;
  });return p;
 }
-export function has(o,type){return o.behaviors?.some(b=>b.type===type&&b.enabled!==false);}
-export function behavior(o,type){return o.behaviors?.find(b=>b.type===type&&b.enabled!==false);}
+export const migrateProject=validateProject;
+export function has(o,type){return !!(o.behaviors&&o.behaviors.some(b=>b.type===type&&b.enabled!==false));}
+export function behavior(o,type){return o.behaviors&&o.behaviors.find(b=>b.type===type&&b.enabled!==false);}
+// Default numeric parameter of a behavior instance (falls back to BEHAVIOR_PARAMS default).
+export function param(b,key){const def=b&&BEHAVIOR_PARAMS[b.type]&&BEHAVIOR_PARAMS[b.type][key];if(b&&Number.isFinite(b[key]))return b[key];return def?def[0]:0;}
