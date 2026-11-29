@@ -168,7 +168,12 @@ export function renderShareCardDataUrl(options) {
 
   var XHS_GENRE_ZH = {
     quest: '冒险',
+    arcane: '秘法',
+    grandprix: '大奖赛',
+    planetfolk: '小星球',
+    wilds: '旷野',
     village: '小镇',
+    petcare: '萌宠',
     platformer: '跑酷',
     racing: '竞速',
     shooter: '射击',

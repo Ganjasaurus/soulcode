@@ -259,7 +259,9 @@ export function createImporter(api) {
       if (pos) {
         const placeable = added.find(function (a) { return a.kind === 'image' || a.kind === 'model'; });
         if (placeable && scene.objects.length < MAX_SCENE_OBJECTS) {
-          const o = object(placeable.kind, pos.x, project.camera.preset === 'side' ? 0.5 : pos.z, {y: pos.y || 0, assetId: placeable.id, name: placeable.name});
+          const isPlanet = Boolean(scene.map && scene.map.worldShape === 'planet');
+          const pz = (!isPlanet && project.camera.preset === 'side') ? 0.5 : pos.z;
+          const o = object(placeable.kind, pos.x, pz, {y: pos.y || 0, assetId: placeable.id, name: placeable.name});
           scene.objects.push(o);
           api.setUiState({selectedId: o.id});
         }
@@ -278,11 +280,28 @@ export function createImporter(api) {
     const totalUsed = function () { return totalBytes(api.getProject().assets); };
     const fullMsg = function () { return t('import.err.fullShort', {mb: mbOf(MAX_TOTAL_ASSET_BYTES)}); };
     const larger = function (mb) { toast(t('import.rf.larger', {name: pkt.name, mb: mb})); };
-    const lim = bounds(api.getScene(), 0.1);
-    const renderer = api.getRenderer();
-    const pan = (renderer && renderer.pan) || {};
-    const side = api.getProject().camera.preset === 'side';
-    const spot = {x: clamp(Math.round((pan.x || 0) * 2) / 2, lim.minX, lim.maxX), y: 0, z: side ? 0.5 : clamp(Math.round((pan.z || 0) * 2) / 2, lim.minZ, lim.maxZ)};
+    const resolveRfSpot = function () {
+      const sc = api.getScene();
+      const m = sc && sc.map;
+      const isPlanet = Boolean(m && m.worldShape === 'planet');
+      if (typeof api.defaultPlacementSpot === 'function') {
+        const sp = api.defaultPlacementSpot();
+        if (sp) {
+          const sideCam = !isPlanet && api.getProject().camera.preset === 'side';
+          return {x: sp.x, y: sp.y || 0, z: sideCam ? 0.5 : sp.z};
+        }
+      }
+      if (isPlanet) {
+        const pR = (m.planet && m.planet.radius) || 18;
+        return {x: 0, y: pR, z: 0};
+      }
+      const lim = bounds(sc, 0.1);
+      const renderer = api.getRenderer();
+      const pan = (renderer && renderer.pan) || {};
+      const side = api.getProject().camera.preset === 'side';
+      return {x: clamp(Math.round((pan.x || 0) * 2) / 2, lim.minX, lim.maxX), y: 0, z: side ? 0.5 : clamp(Math.round((pan.z || 0) * 2) / 2, lim.minZ, lim.maxZ)};
+    };
+    const spot = resolveRfSpot();
     try {
       if (pkt.kind === 'image') {
         if (pkt.bytes.byteLength > MAX_MEDIA_BYTES) { larger(mbOf(MAX_MEDIA_BYTES)); return; }
@@ -339,7 +358,8 @@ export function createImporter(api) {
         if (totalUsed() + pkt.bytes.byteLength > MAX_TOTAL_ASSET_BYTES) { toast(fullMsg()); return; }
         const src = 'data:' + rfAudioMime(pkt.mime, pkt.name) + ';base64,' + bytesToBase64(new Uint8Array(pkt.bytes));
         const asset = {id: api.uid(), kind: 'audio', name: pkt.name.slice(0, 60), src: src, width: 1, height: 1, pixelArt: false};
-        const autoMusic = !api.getProject().music;
+        const curMusic = api.getProject().music;
+        const autoMusic = !curMusic || (pkt.role === 'music' && String(curMusic).indexOf('theme:') === 0);
         api.finishBuild(false); api.finishPath(); api.closeModal();
         api.change(function () { api.getProject().assets.push(asset); if (autoMusic) api.getProject().music = asset.id; }, false);
         api.setUiState({panel: 'sounds'});

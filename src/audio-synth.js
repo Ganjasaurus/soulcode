@@ -391,7 +391,7 @@ function triggerDrum(ctx, dest, mask, when, gainScale = 1) {
 }
 
 // ---------------------------------------------------------------------------
-// 22 Procedural SFX Presets (SFX_IDS)
+// 23 Procedural SFX Presets (SFX_IDS)
 // ---------------------------------------------------------------------------
 
 function synthSfx(ctx, dest, preset, opts = {}) {
@@ -469,6 +469,10 @@ function synthSfx(ctx, dest, preset, opts = {}) {
       break;
     case 'shoot':
       sweep('triangle', 340, 105, 0.08, 0.08);
+      break;
+    case 'spell':
+      noiseShot('bandpass', 520, 2100, 0.22, 0.08, 1.5);
+      [587.33, 880, 1174.66, 1567.98].forEach((f, i) => sweep('sine', f * 0.94, f * 1.06, 0.2, 0.055, i * 0.03));
       break;
     case 'laser':
       sweep('sawtooth', 880, 150, 0.12, 0.055);
@@ -1268,7 +1272,7 @@ export function openAudioStudio(ctx = {}) {
     <div class="sc-audio-studio">
       <div class="sc-audio-tabs">
         <button type="button" data-audio-tab="seq" class="active">${icon('music')} <span>${esc(tr('create.audio.sequencer', 'Beat & Melody', '节拍与旋律'))}</span></button>
-        <button type="button" data-audio-tab="sfx">${icon('bolt')} <span>${esc(tr('create.audio.sfxBoard', 'Sound Effects (22)', '内置音效 (22)'))}</span></button>
+        <button type="button" data-audio-tab="sfx">${icon('bolt')} <span>${esc(tr('create.audio.sfxBoard', 'Sound Effects (23)', '内置音效 (23)'))}</span></button>
       </div>
       <div id="sc-audio-seq-pane">
         <div class="sc-seq-top">

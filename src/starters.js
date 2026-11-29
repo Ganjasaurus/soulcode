@@ -1,7 +1,7 @@
-// 10 Bilingual (en + zh-CN) Starter Templates for SoulCode v2.0.
-// Preserves all v1 starter invariants (Crystal Quest 23-object scene 0, Sky Steps width-40 side route,
-// Moon Door story/music:null, sparse world:{backdropAssetId:''}) while adding Dungeon Delve,
-// Fruit Merge Island, Shadow Duel, and Cozy Village.
+// 15 Bilingual (en + zh-CN) Starter Templates for SoulCode v3.0.
+// Preserves all v1/v2 starter invariants (Meadow Explorer 23-object scene 0, Sky Steps width-40 side route,
+// Moon Door story/music:null, sparse world:{backdropAssetId:''}) while adding Arcane Vale RPG,
+// Grand Horizon 3D Racing, Tiny Planetfolk, and Endless Wilds.
 
 import {
   FORMAT,
@@ -11,6 +11,7 @@ import {
   registerStarters,
 } from './contracts.js';
 import { defaultMap } from './terrain.js';
+import { PlanetField, baseHeightAt } from './world-geo.js';
 import { makeVoxelStamp } from './voxel-studio.js';
 import { makeShowcaseCreature } from './forge/flipnote-canvas.js';
 
@@ -19,6 +20,22 @@ export { STARTER_IDS };
 const uid = () => Math.random().toString(36).slice(2, 10);
 
 function cameraDefaults(preset = 'iso') {
+  if (preset === 'third') {
+    return { preset: 'third', height: 3.4, distance: 6.8, angle: 22, yaw: 0, follow: true };
+  }
+  if (preset === 'second') {
+    return {
+      preset: 'second',
+      height: 2.2,
+      distance: 5.5,
+      angle: 12,
+      yaw: 0,
+      follow: true,
+      secondMode: 'observer',
+      observerId: '',
+      controlFrame: 'camera',
+    };
+  }
   return {
     preset,
     height: preset === 'first' ? 1.35 : 5,
@@ -30,6 +47,7 @@ function cameraDefaults(preset = 'iso') {
 }
 
 const KIND_DEFAULTS = {
+  explorer: { en: 'Pip', zh: '旅人小派', color: '#45b891', beh: ['control', 'jump'] },
   hero: { en: 'Orbit', zh: '奥比特', color: '#41d9f2', beh: ['control', 'jump'] },
   npc: { en: 'A friend', zh: '好朋友', color: '#ffca76', beh: ['talk'] },
   slime: { en: 'Jelly', zh: '果冻怪', color: '#ab8cff', beh: ['wander', 'hazard'] },
@@ -78,6 +96,7 @@ function makeBehavior(type, overrides = {}) {
     if (type === 'jump' && k === 'variable' && overrides.variable === undefined) continue;
     entry[k] = spec[k][0];
   }
+  if (type === 'spell' && overrides.element === undefined) entry.element = 'fire';
   return Object.assign(entry, overrides);
 }
 
@@ -125,14 +144,58 @@ function makeScene(name, theme = 'forest', objects = [], extra = {}, isZh = fals
 export const TEMPLATES = [
   {
     id: 'quest',
-    name: 'Crystal Quest',
-    title: { en: 'Crystal Quest', 'zh-CN': '晶石奇旅' },
-    tag: 'Explore & collect',
-    subtitle: { en: 'Explore & collect', 'zh-CN': '探索森林 · 收集晶石' },
+    name: 'Meadow Explorer',
+    title: { en: 'Meadow Explorer', 'zh-CN': '微风草甸' },
+    tag: 'Open 3D meadow adventure',
+    subtitle: { en: 'Open 3D meadow adventure', 'zh-CN': '漫步山谷 · 收集晶石' },
     icon: 'diamond',
     color: '#51dbb7',
     mode: '3d',
-    artKinds: ['tree', 'hero', 'crystal'],
+    artKinds: ['explorer', 'house', 'crystal'],
+  },
+  {
+    id: 'arcane',
+    name: 'Arcane Vale RPG',
+    title: { en: 'Arcane Vale RPG', 'zh-CN': '奥术幽谷' },
+    tag: '1st-person sword & spells',
+    subtitle: { en: '1st-person sword & spells', 'zh-CN': '第一人称 · 刀剑与元素法术' },
+    icon: 'wand',
+    color: '#9b7bff',
+    mode: '3d',
+    artKinds: ['explorer', 'sword', 'boss'],
+  },
+  {
+    id: 'grandprix',
+    name: 'Grand Horizon 3D Racing',
+    title: { en: 'Grand Horizon 3D Racing', 'zh-CN': '地平线大奖赛' },
+    tag: '3D circuit & CPU rivals',
+    subtitle: { en: '3D circuit & CPU rivals', 'zh-CN': '3D 环山赛道 · 劲敌竞速' },
+    icon: 'trophy',
+    color: '#ff9254',
+    mode: '3d',
+    artKinds: ['car', 'checkpoint', 'star'],
+  },
+  {
+    id: 'planetfolk',
+    name: 'Tiny Planetfolk',
+    title: { en: 'Tiny Planetfolk', 'zh-CN': '小小星球人' },
+    tag: 'Walk around a 3D globe',
+    subtitle: { en: 'Walk around a 3D globe', 'zh-CN': '漫步 3D 小星球 · 自由雕琢' },
+    icon: 'planet',
+    color: '#56d9c9',
+    mode: '3d',
+    artKinds: ['explorer', 'creature', 'tree'],
+  },
+  {
+    id: 'wilds',
+    name: 'Endless Wilds',
+    title: { en: 'Endless Wilds', 'zh-CN': '无尽旷野' },
+    tag: 'Infinite streaming hills',
+    subtitle: { en: 'Endless hills & loyal pup', 'zh-CN': '无尽山川 · 萌犬相伴' },
+    icon: 'mountain',
+    color: '#6edb8f',
+    mode: '3d',
+    artKinds: ['explorer', 'puppy', 'tree'],
   },
   {
     id: 'platformer',
@@ -276,35 +339,57 @@ export function makeProject(type = 'quest', lang = 'en') {
   };
 
   if (genre === 'quest') {
-    // Exact 23 objects in scenes[0] required by browser.mjs:10 & browser3d.mjs:8
+    // Upgraded Meadow Explorer: 3D third-person perspective, 64x64 lush rolling hills, Folk Explorer ('explorer'),
+    // cottage nearby, and exact 23 objects in scenes[0] required by browser.mjs:10 & browser3d.mjs:8!
+    p.camera = cameraDefaults('third');
+    p.music = 'theme:meadow';
+    const map1 = Object.assign({}, defaultMap('forest'), {
+      worldShape: 'large',
+      width: 64,
+      depth: 64,
+      hills: { amp: 2.2, freq: 0.045, octaves: 3, flatRadius: 6 },
+    });
+    const hy = (x, z) => Math.round(baseHeightAt(map1, x, z) * 100) / 100;
+
     const objs = [
-      makeObj('hero', -2.8, 2.2, {}, isZh),
-      makeObj('portal', 5, -3.7, {}, isZh),
-      makeObj('npc', -5, -3.7, {}, isZh),
-      makeObj('slime', 4, 2.5, {
+      makeObj('explorer', -2.8, 2.2, { y: hy(-2.8, 2.2) }, isZh),
+      makeObj('portal', 6.5, -5.5, { y: hy(6.5, -5.5) }, isZh),
+      makeObj('npc', -3.8, -2.6, { y: hy(-3.8, -2.6), name: isZh ? '山谷向导阿禾' : 'Guide Fern' }, isZh),
+      makeObj('house', -6.4, -4.2, { y: hy(-6.4, -4.2), name: isZh ? '风车木屋' : 'Meadow Cottage', color: '#f2b36b', scale: 1.2 }, isZh),
+      makeObj('slime', 4.4, 2.6, {
+        y: hy(4.4, 2.6),
         behaviors: [{ type: 'patrol', enabled: true, speed: 1.4 }, { type: 'hazard', enabled: true }],
-        path: [{ x: 3, z: 1.5 }, { x: 5, z: 1.5 }, { x: 5, z: 3.5 }, { x: 3, z: 3.5 }],
+        path: [
+          { x: 3.2, z: 1.6, y: hy(3.2, 1.6) },
+          { x: 5.6, z: 1.6, y: hy(5.6, 1.6) },
+          { x: 5.6, z: 3.8, y: hy(5.6, 3.8) },
+          { x: 3.2, z: 3.8, y: hy(3.2, 3.8) },
+        ],
       }, isZh),
     ];
-    [[-6, -1, 1.15], [-6.5, 3.6, 0.9], [-3.3, -4.2, 1], [-1.4, -4.8, 0.85], [6, -0.5, 1.1], [6.6, 3.4, 0.8], [2.3, -4.8, 0.7]]
-      .forEach(([x, z, scale]) => objs.push(makeObj('tree', x, z, { scale }, isZh)));
-    [[-1, 1.3], [0.5, -0.5], [2, -2], [3.6, -3.5], [-3.8, -1.6]]
-      .forEach(([x, z]) => objs.push(makeObj('crystal', x, z, {}, isZh)));
-    [[-4.5, 3.7, 0.9], [4.8, -1.7, 0.65], [-0.4, -3.8, 0.6]]
-      .forEach(([x, z, scale]) => objs.push(makeObj('rock', x, z, { scale }, isZh)));
-    [[-4, 2.8], [1, 3.8], [4.4, -4.5], [-2, -3.3]]
-      .forEach(([x, z]) => objs.push(makeObj('flower', x, z, { scale: 0.7 }, isZh)));
+    // 6 trees -> 11 objects
+    [[-8.5, -1.5, 1.25], [-9.2, 4.6, 1.05], [-3.5, -6.8, 1.15], [8.2, -1.2, 1.2], [9.0, 4.2, 0.95], [3.2, -7.2, 1.0]]
+      .forEach(([x, z, scale]) => objs.push(makeObj('tree', x, z, { y: hy(x, z), scale }, isZh)));
+    // 5 crystals -> 16 objects
+    [[-0.8, 1.2], [1.2, -0.8], [3.0, -2.5], [4.8, -4.2], [-4.2, 0.6]]
+      .forEach(([x, z]) => objs.push(makeObj('crystal', x, z, { y: hy(x, z) }, isZh)));
+    // 3 rocks -> 19 objects
+    [[-5.8, 4.2, 0.95], [6.2, -2.2, 0.75], [-0.6, -5.2, 0.7]]
+      .forEach(([x, z, scale]) => objs.push(makeObj('rock', x, z, { y: hy(x, z), scale }, isZh)));
+    // 4 flowers -> exact 23 objects!
+    [[-4.4, 3.0], [1.4, 4.2], [5.4, -5.8], [-2.2, -4.0]]
+      .forEach(([x, z]) => objs.push(makeObj('flower', x, z, { y: hy(x, z), scale: 0.75 }, isZh)));
 
-    const sc1 = makeScene(isZh ? '微光森林' : 'The little forest', 'forest', objs, {}, isZh);
+    const sc1 = makeScene(isZh ? '微风草甸' : 'Whispering Meadow', 'forest', objs, { map: map1 }, isZh);
     sc1.story = {
-      title: isZh ? '你好，探险家！' : 'Hello, explorer!',
+      title: isZh ? '你好，森系旅人！' : 'Hello, explorer!',
       text: isZh
-        ? '收集五颗闪亮的能量晶石，唤醒前方的月光传送门吧。'
-        : 'These crystals power the moon door. Find five, then step into the glowing portal.',
+        ? '漫步在微风轻拂的翠绿山谷，收集五颗闪亮晶石，唤醒远处的月光传送门吧。'
+        : 'Roam the sunlit green valley, gather five glowing crystals, and step through the shimmering portal.',
       choices: [{ text: isZh ? '出发探索！' : 'Let’s explore!', target: 'close' }],
     };
-    const sc2 = makeScene(isZh ? '传送门彼端' : 'Beyond the portal', 'night', [
-      makeObj('hero', -4, 0, {}, isZh),
+    const sc2 = makeScene(isZh ? '星夜彼端' : 'Beyond the portal', 'night', [
+      makeObj('explorer', -4, 0, {}, isZh),
       makeObj('npc', 0, -2, {}, isZh),
       makeObj('crystal', -1, 1, {}, isZh),
       makeObj('crystal', 2, -1, {}, isZh),
@@ -795,9 +880,486 @@ export function makeProject(type = 'quest', lang = 'en') {
       },
     }, isZh);
     p.scenes = [s];
+  } else if (genre === 'arcane') {
+    // 1st-Person Arcane Vale RPG: aurora night skybox, 3D sword + fireball viewmodel, stone castle arches & Shadow Warden
+    p.camera = cameraDefaults('first');
+    p.world = { backdropAssetId: '', skybox: 'aurora', hurt: 'knockback' };
+    p.controls = { layout: 'rpg-bar' };
+    p.music = 'theme:dungeon';
+    p.rules.lives = 5;
+    p.rules.targetScore = 5;
+
+    const map = Object.assign({}, defaultMap('night'), {
+      worldShape: 'large',
+      width: 64,
+      depth: 64,
+      tileset: 'stone',
+      decorated: false,
+      hills: { amp: 2.6, freq: 0.04, octaves: 3, flatRadius: 12 },
+      blocks: [],
+      tiles: [],
+    });
+    const hy = (x, z) => Math.round(baseHeightAt(map, x, z) * 100) / 100;
+
+    // Stone causeway & castle gate arches leading north (-Z)
+    for (let z = -16; z <= 10; z++) {
+      for (let x = -2; x <= 2; x++) {
+        map.tiles.push({ x, z, tile: 'brick' });
+      }
+    }
+    for (const zGate of [3, -4, -11]) {
+      const gy = Math.max(0, Math.round(hy(0, zGate)));
+      for (const px of [-2, 2]) {
+        map.blocks.push({ x: px, y: gy, z: zGate, shape: 'pillar', tile: 'stone' });
+        map.blocks.push({ x: px, y: gy + 1, z: zGate, shape: 'pillar', tile: 'stone' });
+      }
+      for (let lx = -2; lx <= 2; lx++) {
+        map.blocks.push({ x: lx, y: gy + 2, z: zGate, shape: 'cube', tile: 'stone' });
+      }
+    }
+
+    const objs = [
+      makeObj('explorer', 0, 9.5, {
+        y: hy(0, 9.5),
+        name: isZh ? '奥术行者' : 'Arcane Wanderer',
+        color: '#52c7a3',
+        behaviors: [
+          makeBehavior('control', { speed: 4.8 }),
+          makeBehavior('jump', { power: 6.5 }),
+          makeBehavior('melee', { damage: 2, range: 1.6, cooldown: 0.32 }),
+          makeBehavior('spell', { damage: 2, speed: 13, cooldown: 0.5, range: 18, element: 'fire' }),
+          makeBehavior('dash', { speed: 12, cooldown: 0.6 }),
+        ],
+      }, isZh),
+      makeObj('npc', -2.4, 6.5, {
+        y: hy(-2.4, 6.5),
+        name: isZh ? '星辉贤者' : 'Sage Lyra',
+      }, isZh),
+      makeObj('boss', 0, -14.5, {
+        y: hy(0, -14.5),
+        scale: 1.5,
+        value: 5,
+        name: isZh ? '暗影守卫' : 'Shadow Warden',
+        behaviors: [
+          makeBehavior('boss', { phases: 3 }),
+          makeBehavior('health', { hp: 8 }),
+          makeBehavior('chase', { speed: 2.1, range: 11 }),
+          makeBehavior('projectile', { speed: 6, cooldown: 1.9, range: 12 }),
+          makeBehavior('hazard'),
+        ],
+      }, isZh),
+      makeObj('portal', 0, -19.5, {
+        y: hy(0, -19.5),
+        vfx: { preset: 'magic', trigger: 'always' },
+      }, isZh),
+      ...[[-3.6, 1.5], [3.8, -1.5], [-4.2, -7.2]].map(([x, z]) => makeObj('slime', x, z, {
+        y: hy(x, z),
+        behaviors: [
+          makeBehavior('chase', { speed: 2.0, range: 7 }),
+          makeBehavior('hazard'),
+          makeBehavior('health', { hp: 2 }),
+        ],
+      }, isZh)),
+      ...[[-2.8, -5.5], [2.8, -8.5]].map(([x, z]) => makeObj('bat', x, z, {
+        y: hy(x, z) + 0.8,
+        behaviors: [
+          makeBehavior('patrol', { speed: 2.3 }),
+          makeBehavior('fly'),
+          makeBehavior('hazard'),
+          makeBehavior('health', { hp: 2 }),
+        ],
+        path: [
+          { x: x - 2, z, y: hy(x - 2, z) + 0.8 },
+          { x: x + 2, z, y: hy(x + 2, z) + 0.8 },
+        ],
+      }, isZh)),
+      ...[[-1.6, 4.2], [1.6, -0.5], [0, -6.5], [-3.2, -11.5], [3.2, -11.5]].map(([x, z]) => makeObj('crystal', x, z, {
+        y: hy(x, z),
+      }, isZh)),
+      makeObj('heart', -3.0, -3.2, { y: hy(-3.0, -3.2) }, isZh),
+      makeObj('heart', 3.0, -9.2, { y: hy(3.0, -9.2) }, isZh),
+      ...[[-2.6, 3.2], [2.6, 3.2], [-2.6, -3.8], [2.6, -3.8], [-2.6, -10.8], [2.6, -10.8]].map(([x, z]) => makeObj('torch', x, z, {
+        y: hy(x, z),
+        vfx: { preset: 'fire', trigger: 'always' },
+      }, isZh)),
+      ...[[-9, 5], [9, 5], [-11, -3], [11, -3], [-10, -13], [10, -13], [-6, -20], [6, -20]].map(([x, z]) => makeObj('tree', x, z, {
+        y: hy(x, z),
+        scale: 1.2,
+        color: '#3c8f82',
+      }, isZh)),
+    ];
+
+    const s = makeScene(isZh ? '极光圣谷' : 'Aurora Sanctum', 'night', objs, {
+      map,
+      weather: 'stars',
+      story: {
+        title: isZh ? '奥术幽谷' : 'Arcane Vale RPG',
+        text: isZh
+          ? '抬头仰望极光夜空！按 J/Z 挥动宝剑，按 U/I 或右键施放炽焰法球，净化石拱门间的魔物并击败暗影守卫！'
+          : 'Gaze up at the shimmering aurora! Swing your blade (J/Z) and cast blazing fireballs (U/I or right-click) to vanquish the Shadow Warden.',
+        choices: [{ text: isZh ? '咏唱出发' : 'Enter the vale', target: 'close' }],
+      },
+    }, isZh);
+    p.scenes = [s];
+  } else if (genre === 'grandprix') {
+    // Grand Horizon 3D Racing: low chase cam, 64x64 sweeping circuit, conveyor boost pads & 3 CPU rival cars!
+    p.camera = Object.assign(cameraDefaults('third'), { angle: 16, distance: 6.4, height: 2.8 });
+    p.world = { backdropAssetId: '', skybox: 'sunset' };
+    p.music = 'theme:circuit';
+    p.rules.lives = 3;
+    p.rules.timeLimit = 180;
+    p.rules.targetScore = 6;
+
+    const map = Object.assign({}, defaultMap('race'), {
+      worldShape: 'large',
+      width: 64,
+      depth: 64,
+      tileset: 'grass',
+      decorated: false,
+      hills: { amp: 1.3, freq: 0.035, octaves: 2, flatRadius: 25 },
+      tiles: [],
+      blocks: [],
+    });
+    const hy = (x, z) => Math.round(baseHeightAt(map, x, z) * 100) / 100;
+
+    // Sweeping rounded-rectangle asphalt track (rx ~ 19, rz ~ 13, band width ~ 5)
+    for (let z = -17; z <= 17; z++) {
+      for (let x = -23; x <= 23; x++) {
+        const cx = Math.max(-13, Math.min(13, x));
+        const cz = Math.max(-7, Math.min(7, z));
+        const dist = Math.hypot(x - cx, z - cz);
+        if (dist >= 4.2 && dist <= 9.2) {
+          const isBoost =
+            (Math.abs(z - 13) <= 1 && x >= -3 && x <= 1) ||
+            (Math.abs(z + 13) <= 1 && x >= -1 && x <= 3) ||
+            (Math.abs(x + 19) <= 1 && z >= -3 && z <= 0);
+          map.tiles.push({ x, z, tile: isBoost ? 'conveyor' : 'stone' });
+        }
+      }
+    }
+    // Start/finish gate spanning west straight at z = 2: outer pillars at x = -23, -15 + overhead crossbar at y: gy + 3
+    const gy = Math.max(0, Math.round(hy(-19.5, 2)));
+    for (const px of [-23, -15]) {
+      for (let py = 0; py < 3; py++) {
+        map.blocks.push({ x: px, y: gy + py, z: 2, shape: 'cube', tile: 'brick' });
+      }
+    }
+    for (let bx = -23; bx <= -15; bx++) {
+      map.blocks.push({ x: bx, y: gy + 3, z: 2, shape: 'cube', tile: (bx + 23) % 2 === 0 ? 'brick' : 'metal' });
+    }
+
+    // Clockwise loop waypoints along track centerline: pts[0] north and pts[N-1] south of start gate
+    const trackWaypoints = [
+      [-19.5, -2.5],
+      [-19.5, -6.5],
+      [-17.5, -11.5],
+      [-12, -13.6],
+      [0, -13.6],
+      [12, -13.6],
+      [17.5, -11.5],
+      [19.5, -6],
+      [19.5, 6],
+      [17.5, 11.5],
+      [12, 13.6],
+      [0, 13.6],
+      [-12, 13.6],
+      [-17.5, 11.5],
+      [-19.5, 8.0],
+      [-19.5, 3.5],
+    ].map(([x, z]) => ({ x, z, y: hy(x, z) }));
+
+    const objs = [
+      makeObj('car', -19.5, 5.5, {
+        y: hy(-19.5, 5.5),
+        rotation: Math.PI,
+        name: isZh ? '地平线号' : 'Horizon GT',
+        color: '#ff6b57',
+        behaviors: [makeBehavior('drive', { speed: 8.6 })],
+      }, isZh),
+      makeObj('car', -21.0, 7.2, {
+        y: hy(-21.0, 7.2),
+        rotation: Math.PI,
+        name: isZh ? '赤焰劲敌' : 'Blaze Rival',
+        color: '#ffb703',
+        behaviors: [makeBehavior('aiDrive', { speed: 7.5, skill: 0.85, laneOffset: -1.3, boost: 1.35 })],
+        path: trackWaypoints,
+      }, isZh),
+      makeObj('car', -19.5, 8.2, {
+        y: hy(-19.5, 8.2),
+        rotation: Math.PI,
+        name: isZh ? '蔚蓝劲敌' : 'Cobalt Rival',
+        color: '#38bdf8',
+        behaviors: [makeBehavior('aiDrive', { speed: 7.2, skill: 0.78, laneOffset: 0, boost: 1.35 })],
+        path: trackWaypoints,
+      }, isZh),
+      makeObj('car', -18.0, 7.2, {
+        y: hy(-18.0, 7.2),
+        rotation: Math.PI,
+        name: isZh ? '翠影劲敌' : 'Emerald Rival',
+        color: '#34d399',
+        behaviors: [makeBehavior('aiDrive', { speed: 6.9, skill: 0.72, laneOffset: 1.3, boost: 1.35 })],
+        path: trackWaypoints,
+      }, isZh),
+      ...[[-19.5, -6], [-6, -13.6], [10, -13.6], [19.5, 0], [8, 13.6], [-8, 13.6]].map(([x, z], idx) => makeObj('star', x, z, {
+        y: hy(x, z),
+        name: isZh ? ('赛段星徽 ' + (idx + 1)) : ('Apex Star ' + (idx + 1)),
+        scale: 1.15,
+      }, isZh)),
+      ...[[-10, 0], [0, 0], [10, 0], [-25, -10], [25, -10], [-25, 10], [25, 10], [0, -21], [0, 21]].map(([x, z]) => makeObj('tree', x, z, {
+        y: hy(x, z),
+        scale: 1.15,
+      }, isZh)),
+      makeObj('checkpoint', -16.5, 2, { y: hy(-16.5, 2) }, isZh),
+    ];
+
+    const s = makeScene(isZh ? '落日环山赛道' : 'Sunset Horizon Circuit', 'race', objs, {
+      map,
+      totalLaps: 3,
+      story: {
+        title: isZh ? '地平线大奖赛' : 'Grand Horizon 3D Racing',
+        text: isZh
+          ? '与三位电脑劲敌同场飞驰！压上金色加速带飙出极限尾焰，收集六枚赛段星徽夺下冠军！'
+          : 'Line up on the Sunset Horizon grid against three rival racers! Hit golden boost strips and collect all six Apex Stars to take the trophy.',
+        choices: [{ text: isZh ? '引擎轰鸣！' : 'Start engines!', target: 'close' }],
+      },
+    }, isZh);
+    p.scenes = [s];
+  } else if (genre === 'planetfolk') {
+    // Tiny Planetfolk: walkable 3D Cube-Sphere globe (radius 18, res 24) with radial gravity & Mochi!
+    p.camera = cameraDefaults('third');
+    p.controls = { layout: 'joystick' };
+    p.music = 'theme:meadow';
+    p.rules.lives = 5;
+    p.rules.targetScore = 5;
+
+    const planetSeed = 108;
+    const pf = new PlanetField({ radius: 18, res: 24 }, planetSeed);
+    const map = Object.assign({}, defaultMap('forest'), {
+      worldShape: 'planet',
+      seed: planetSeed,
+      decorated: false,
+      planet: { radius: 18, res: 24 },
+    });
+
+    const onGlobe = (dx, dy, dz, alt = 0) => {
+      const len = Math.hypot(dx, dy, dz) || 1;
+      const nx = dx / len;
+      const ny = dy / len;
+      const nz = dz / len;
+      const r = pf.sampleRadius(nx, ny, nz) + alt;
+      return {
+        x: Math.round(nx * r * 100) / 100,
+        y: Math.round(ny * r * 100) / 100,
+        z: Math.round(nz * r * 100) / 100,
+      };
+    };
+
+    const mochiAsset = makeShowcaseCreature(lang);
+    p.assets.push(mochiAsset);
+
+    const pHero = onGlobe(0, 1, 0.22);
+    const pMochi = onGlobe(0.18, 0.96, 0.12);
+    const pNpc = onGlobe(-0.22, 0.95, 0.14);
+    const pPortal = onGlobe(0, -0.92, -0.38);
+
+    const objs = [
+      makeObj('explorer', pHero.x, pHero.z, {
+        y: pHero.y,
+        behaviors: [
+          makeBehavior('control', { speed: 4.8 }),
+          makeBehavior('jump', { power: 6.5 }),
+        ],
+      }, isZh),
+      makeObj('creature', pMochi.x, pMochi.z, {
+        y: pMochi.y,
+        name: mochiAsset.name,
+        assetId: mochiAsset.id,
+        color: '#ff9ec4',
+        behaviors: [makeBehavior('wander', { speed: 1.4 }), makeBehavior('talk')],
+        voice: { style: 'cozy', pitch: 1.28 },
+        dialogue: {
+          mode: 'bubble',
+          speaker: mochiAsset.name,
+          voice: { style: 'cozy', pitch: 1.28 },
+          text: isZh
+            ? '噗啾~ 我刚刚滚过赤道，看到小星球南极藏着一座闪闪发光的星门呢！集齐五颗能量晶石一起去看看吧！'
+            : 'Puchu~ I rolled past the equator and spotted a shimmering Star Gate tucked down at the South Pole! Gather all five crystals to open it!',
+          choices: [
+            {
+              id: 'pat_mochi',
+              text: isZh ? '摸摸团子（+1 爱心）' : 'Pat Mochi (+1 ♥)',
+              action: 'heal',
+              value: 1,
+              reply: isZh ? '噗啾~ 顺着草坡一直往南走，翻到底部就能见到南极星门啦！' : 'Puchu~ Follow the grassy curve south all the way underneath to find the South Pole Star Gate!',
+            },
+            {
+              id: 'go_mochi',
+              text: isZh ? '一起去寻宝' : 'Let’s find them!',
+              action: 'close',
+            },
+          ],
+        },
+      }, isZh),
+      makeObj('npc', pNpc.x, pNpc.z, {
+        y: pNpc.y,
+        name: isZh ? '星球的守望者' : 'Star Keeper',
+        voice: { style: 'bell', pitch: 1.1 },
+        dialogue: {
+          mode: 'bubble',
+          speaker: isZh ? '星球的守望者' : 'Star Keeper',
+          voice: { style: 'bell', pitch: 1.1 },
+          text: isZh
+            ? '五颗能量晶石散落在赤道与南北两岸，全部收集后，小星球底端的南极星门就会为你敞开！'
+            : 'Five glowing crystals rest along the equator and hemispheres — gather them all to awaken the Star Gate at the South Pole!',
+          choices: [
+            {
+              id: 'where_gate',
+              text: isZh ? '南极星门怎么走？' : 'Where is the Star Gate?',
+              action: 'say',
+              reply: isZh ? '一直往南翻越赤道走到星球最底部，就能看见闪烁星辉的紫色南极星门！' : 'Keep walking south past the equator to the bottom of the globe — you’ll see its violet glow at the South Pole!',
+            },
+            {
+              id: 'ready',
+              text: isZh ? '出发环游！' : 'On my way!',
+              action: 'close',
+            },
+          ],
+        },
+      }, isZh),
+      makeObj('portal', pPortal.x, pPortal.z, {
+        y: pPortal.y,
+        vfx: { preset: 'sparkle', trigger: 'always' },
+      }, isZh),
+    ];
+
+    // 2 cozy cottages on opposite continents
+    [[-0.38, 0.88, -0.25, '#ff967d'], [0.65, -0.55, 0.52, '#ffd166']].forEach(([dx, dy, dz, color]) => {
+      const pt = onGlobe(dx, dy, dz);
+      objs.push(makeObj('house', pt.x, pt.z, { y: pt.y, color, scale: 1.15 }, isZh));
+    });
+
+    // 5 crystals around North, Equator, and Southern Hemisphere!
+    [
+      [0.35, 0.85, -0.38],
+      [0.88, 0.25, 0.4],
+      [-0.85, 0.2, 0.48],
+      [0.45, -0.72, 0.52],
+      [-0.48, -0.68, -0.55],
+    ].forEach(([dx, dy, dz]) => {
+      const pt = onGlobe(dx, dy, dz);
+      objs.push(makeObj('crystal', pt.x, pt.z, { y: pt.y }, isZh));
+    });
+
+    // Pines & moonflowers dotting the little planet
+    [
+      [-0.55, 0.75, 0.35],
+      [0.62, 0.68, 0.38],
+      [0.15, 0.45, -0.88],
+      [-0.72, -0.45, 0.52],
+      [0.78, -0.35, -0.52],
+      [-0.18, -0.82, 0.54],
+    ].forEach(([dx, dy, dz]) => {
+      const pt = onGlobe(dx, dy, dz);
+      objs.push(makeObj('tree', pt.x, pt.z, { y: pt.y, scale: 1.05 }, isZh));
+    });
+    [
+      [0.12, 0.92, -0.36],
+      [-0.32, 0.52, 0.79],
+      [0.52, -0.22, 0.82],
+    ].forEach(([dx, dy, dz]) => {
+      const pt = onGlobe(dx, dy, dz);
+      objs.push(makeObj('flower', pt.x, pt.z, { y: pt.y, scale: 0.85 }, isZh));
+    });
+
+    const s = makeScene(isZh ? '微风小星球' : 'Breezy Little Globe', 'forest', objs, {
+      map,
+      story: {
+        title: isZh ? '小小星球人' : 'Tiny Planetfolk',
+        text: isZh
+          ? '欢迎来到属于你的袖珍 3D 星球！沿着球面无缝环游南北半球，收集五颗能量晶石开启底端的南极星门，还能在「地形」里亲手隆起山脉！'
+          : 'Welcome to your pocket 3D globe! Walk seamlessly around the sphere, gather five crystals to unlock the South Pole Star Gate, and sculpt hills right on the planet.',
+        choices: [{ text: isZh ? '环游星球！' : 'Roam the globe!', target: 'close' }],
+      },
+    }, isZh);
+    p.scenes = [s];
+  } else if (genre === 'wilds') {
+    // Endless Wilds: infinite chunk-streamed rolling hills & biomes with loyal puppy companion
+    p.camera = cameraDefaults('third');
+    p.controls = { layout: 'cozy' };
+    p.music = 'theme:sky';
+    p.rules.lives = 5;
+    p.rules.targetScore = 6;
+
+    const map = Object.assign({}, defaultMap('forest'), {
+      worldShape: 'infinite',
+      seed: 4201,
+      hills: { amp: 3.2, freq: 0.032, octaves: 4, flatRadius: 7 },
+    });
+    const hy = (x, z) => Math.round(baseHeightAt(map, x, z) * 100) / 100;
+
+    const objs = [
+      makeObj('explorer', 0, 2.5, {
+        y: hy(0, 2.5),
+        behaviors: [
+          makeBehavior('control', { speed: 4.8 }),
+          makeBehavior('jump', { power: 6.8 }),
+          makeBehavior('dash', { speed: 12, cooldown: 0.6 }),
+        ],
+      }, isZh),
+      makeObj('puppy', -1.8, 3.2, {
+        y: hy(-1.8, 3.2),
+        name: isZh ? '暖阳小狗' : 'Sunny Pup',
+        behaviors: [makeBehavior('follow', { speed: 3.4 }), makeBehavior('talk')],
+        dialogue: {
+          mode: 'bubble',
+          speaker: isZh ? '暖阳小狗' : 'Sunny Pup',
+          voice: { style: 'cozy', pitch: 1.25 },
+          text: isZh ? '汪汪！远方的山脊后还有无尽的风景，我们一起去探险吧！' : 'Woof! Endless hills stretch beyond every horizon — lead the way!',
+          choices: [{ id: 'go', text: isZh ? '一起出发！' : 'Let’s go!', action: 'close' }],
+        },
+      }, isZh),
+      makeObj('house', -4.5, -2.5, {
+        y: hy(-4.5, -2.5),
+        name: isZh ? '旷野营地屋' : 'Outpost Cabin',
+        color: '#f2b36b',
+      }, isZh),
+      makeObj('torch', -2.2, -1.5, {
+        y: hy(-2.2, -1.5),
+        name: isZh ? '营地篝火' : 'Campfire',
+        vfx: { preset: 'fire', trigger: 'always' },
+      }, isZh),
+      makeObj('sign', 1.8, -1.2, {
+        y: hy(1.8, -1.2),
+        name: isZh ? '远行路牌' : 'Trail Sign',
+      }, isZh),
+      ...[
+        [4.5, -5.5],
+        [10.5, -12.0],
+        [18.0, -18.5],
+        [-8.5, -11.0],
+        [-16.0, -19.0],
+        [2.0, -24.0],
+      ].map(([x, z]) => makeObj('crystal', x, z, { y: hy(x, z) }, isZh)),
+      makeObj('portal', 0, -30.0, {
+        y: hy(0, -30.0),
+        vfx: { preset: 'sparkle', trigger: 'always' },
+      }, isZh),
+    ];
+
+    const s = makeScene(isZh ? '无尽风语原' : 'Windward Expanse', 'forest', objs, {
+      map,
+      story: {
+        title: isZh ? '无尽旷野' : 'Endless Wilds',
+        text: isZh
+          ? '带着暖阳小狗踏入向远方无限延展的起伏山野！无论走多远都会实时生成新地形，也可随时用地形画笔雕琢天地。'
+          : 'Set out with Sunny Pup across an endless streaming frontier! Hills and biomes unfold as far as you roam, ready to explore and sculpt.',
+        choices: [{ text: isZh ? '踏入旷野' : 'Roam free', target: 'close' }],
+      },
+    }, isZh);
+    p.scenes = [s];
   } else {
     // blank
-    p.scenes = [makeScene(isZh ? '我的第一个世界' : 'My first world', 'forest', [makeObj('hero', 0, 0, {}, isZh)], {}, isZh)];
+    p.scenes = [makeScene(isZh ? '我的第一个世界' : 'My first world', 'forest', [makeObj('explorer', 0, 0, {}, isZh)], {}, isZh)];
   }
 
   return p;

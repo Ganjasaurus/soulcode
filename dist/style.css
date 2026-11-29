@@ -65,6 +65,8 @@ button[hidden],[hidden]{display:none!important}
 .mode-switch{display:flex;flex-direction:column;padding:2px}
 .mode-switch button{border:0;background:transparent;color:#9ab0c2;border-radius:18px;width:44px;height:36px;font-size:12px;font-weight:700;padding:0}
 .mode-switch button.active{background:#2a3b47;color:#d4f0fb}
+.mode-switch .proj-toggle{height:32px;font-size:11px;color:#7de6f7;border-top:1px solid rgba(130,170,190,.22);border-radius:6px 6px 18px 18px;margin-top:2px}
+.mode-switch .proj-toggle.active{background:#234150;color:#c9f7ff}
 .zoom-controls{flex-direction:column}
 .zoom-controls .icon-button{width:44px;height:38px;border-radius:18px}
 #zoom-reset{font-size:11px;border:0;background:none;padding:0;color:#cedee5;width:44px;height:30px}
@@ -403,9 +405,32 @@ dialog .subtitle{font-size:13px;color:#92aebf;line-height:1.7;margin-bottom:18px
 .camera-illustration .icon{width:28px;height:28px}
 .camera-illustration.side{color:#b2dba1}
 .camera-illustration.first{color:#c2a3ff}
+.camera-illustration.second{color:#7ee8fa}
 .camera-illustration.third{color:#ffd299}
 .camera-settings{padding:0 5px}
 .camera-settings .range-row{margin-bottom:16px}
+.build-subtabs{display:flex;background:#111922;border:1px solid #2b3c4a;border-radius:12px;padding:3px;margin-bottom:12px}
+.build-subtabs button{flex:1;height:36px;border:0;border-radius:9px;background:none;color:#8fa6b8;font-size:12px;font-weight:650;display:inline-flex;align-items:center;justify-content:center;padding:0 8px}
+.build-subtabs button .icon{width:15px;height:15px;margin-right:6px}
+.build-subtabs button.active{background:#234150;color:#b8f4ff}
+.sculpt-modes{display:grid;grid-template-columns:repeat(3,1fr);grid-gap:6px}
+.sculpt-modes button{display:flex;flex-direction:column;align-items:center;justify-content:center;background:#1b2934;border:1px solid #354b5d;border-radius:12px;padding:9px 4px;font-size:11.5px;color:#9fb5c5;min-height:58px}
+.sculpt-modes button .icon{width:19px;height:19px;margin-bottom:4px}
+.sculpt-modes button.active{color:#a8f1ff;border-color:#66d4eb;background:#244250}
+.world-shape-grid{display:grid;grid-template-columns:1fr 1fr;grid-gap:7px;margin-top:10px}
+.world-shape-btn{display:flex;align-items:center;padding:9px 10px;border:1px solid #324a5b;border-radius:11px;background:#172430;color:#bdd5e4;font-size:11.5px;font-weight:650;text-align:left;min-height:42px}
+.world-shape-btn>*+*{margin-left:7px}
+.world-shape-btn .icon{width:16px;height:16px;color:#6cdbf0;flex-shrink:0}
+.world-shape-btn.active{border-color:#68e5fa;background:#213d4c;color:#ffffff}
+.seg-row{display:flex;background:#111922;border:1px solid #2d404f;border-radius:10px;padding:3px;margin-top:6px}
+.seg-row button{flex:1;min-height:36px;border:0;border-radius:8px;background:none;color:#93aec0;font-size:12px;font-weight:600;padding:4px 8px}
+.seg-row button.active{background:#244352;color:#dcf8ff}
+.emoji-chips{display:flex;flex-wrap:wrap;margin:6px -3px 0}
+.emoji-chip{min-width:34px;height:34px;margin:3px;border-radius:8px;border:1px solid #2f4555;background:#16232e;font-size:16px;display:inline-flex;align-items:center;justify-content:center;padding:0 6px}
+.emoji-chip.active{border-color:#68e5fa;background:#234252}
+.perf-stats-box{margin-top:8px;padding:9px 11px;border-radius:10px;background:#111b24;border:1px solid #2a3e4d;font-size:11.5px;color:#b8dced;font-variant-numeric:tabular-nums;line-height:1.5}
+.perf-hud-pill{position:absolute;left:64px;top:calc(var(--cap-b) + 64px);z-index:4;padding:5px 10px;border-radius:10px;background:rgba(12,22,30,.86);border:1px solid rgba(108,220,242,.32);color:#bceefb;font-size:11px;font-variant-numeric:tabular-nums;pointer-events:none;max-width:calc(100% - 134px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.playing .perf-hud-pill{top:calc(var(--cap-b) + 58px);left:16px;max-width:calc(100% - 32px)}
 
 /* Sprite studio (markup owned by sprite-studio.js) */
 .sprite-toolbar{display:flex;justify-content:space-between;margin:16px 0 12px}
@@ -432,6 +457,12 @@ dialog .subtitle{font-size:13px;color:#92aebf;line-height:1.7;margin-bottom:18px
 /* Play / focus states */
 #viewport .game-hud{top:calc(var(--cap-b) + 14px)}
 #viewport .hud-boss{top:calc(var(--cap-b) + 114px)}
+#viewport .game-speech.docked{bottom:calc(var(--safe-b, 0px) + 150px)}
+#studio-ctrl-preview .touch-controls{bottom:calc(var(--dock-h) + var(--safe-b) + 34px);left:14px;right:14px}
+body.sheet-open #studio-ctrl-preview .touch-controls{bottom:calc(var(--dock-h) + var(--safe-b) + 42vh + 16px)}
+body.kb-open #studio-ctrl-preview .touch-controls{display:none!important}
+@media(max-width:899px),(pointer:coarse){#viewport .game-hint,#viewport .game-speech.docked{bottom:calc(var(--safe-b, 0px) + 150px)}}
+@media(max-width:420px){#viewport .game-hint,#viewport .game-speech.docked{bottom:calc(var(--safe-b, 0px) + 168px)}}
 body.playing #toast{bottom:calc(var(--safe-b) + 136px)}
 body.playing .library,body.playing .inspector{opacity:.35;pointer-events:none}
 body.playing .dock,body.playing #pill-top,body.playing .pill-tools,body.playing .zoom-controls,body.playing .stage-meta,body.playing .scenes-panel,body.playing .selection-bar,body.playing .pill-col>.pill+.pill,body.playing .tour-pill,body.modal-open .tour-pill,body.sheet-open .tour-pill,body.path-mode .tour-pill{display:none}
@@ -491,7 +522,7 @@ dialog h2{font-size:28px;letter-spacing:-1px}
 .template-art{height:100px}
 .scene-settings-grid,.sprite-workspace{grid-template-columns:1fr 1fr}
 .sprite-workspace{grid-template-columns:1fr 150px;grid-gap:20px}
-.camera-presets{grid-template-columns:repeat(5,1fr)}
+.camera-presets{grid-template-columns:repeat(3,1fr)}
 body.playing .library,body.playing .inspector,body.playing .dock{opacity:.35;pointer-events:none;display:flex}
 body.playing .inspector{display:block}
 body.playing .scenes-panel{display:none}
@@ -499,6 +530,8 @@ body.playing .dock{display:flex}
 dialog.modal-full{width:calc(100% - 32px);max-width:980px;height:auto;max-height:92vh;margin:auto;border-radius:22px;border:1px solid #3d586c;padding:18px 24px 22px;overflow:hidden}
 dialog.modal-full .modal-top{position:static;margin:0 0 8px;padding:0}
 #viewport .hud-boss{top:calc(var(--cap-b) + 62px)}
+#studio-ctrl-preview .touch-controls,body.sheet-open #studio-ctrl-preview .touch-controls{bottom:154px;left:20px;right:20px}
+body.focus #studio-ctrl-preview .touch-controls{bottom:24px}
 .tour-pill{top:calc(var(--cap-b) + 72px);bottom:auto;max-width:440px}
 }
 @media(min-width:900px) and (max-width:1220px){.library,.inspector{width:264px}}

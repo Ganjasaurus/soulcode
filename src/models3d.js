@@ -16,7 +16,7 @@ const toyGeoCache = new Map();
 const voxelGeoCache = new Map();
 
 const MAX_MODEL_CACHE = 48;
-const MAX_TOY_CACHE = 160;
+const MAX_TOY_CACHE = 256;
 const MAX_VOXEL_CACHE = 64;
 
 const OCCLUDER_SET = new Set(OCCLUDER_KINDS);
@@ -126,6 +126,72 @@ function lruSet(map, key, val, limit, onEvict) {
     map.delete(oldest);
     if (onEvict && oldVal) onEvict(oldVal);
   }
+}
+
+export function retainToyGeometry(geo) {
+  if (!geo || !geo.userData) return;
+  geo.userData._poolRefs = (geo.userData._poolRefs || 0) + 1;
+}
+
+export function releaseToyGeometry(geo) {
+  if (!geo || !geo.userData) return;
+  const next = Math.max(0, (geo.userData._poolRefs || 0) - 1);
+  geo.userData._poolRefs = next;
+  if (next === 0 && geo.userData._evictedFromCache) {
+    geo.userData._evictedFromCache = false;
+    try { geo.dispose(); } catch (e) {}
+  }
+}
+
+function lruSetPinnedGeo(map, key, geo, limit) {
+  if (map.has(key)) map.delete(key);
+  if (geo && geo.userData) geo.userData._evictedFromCache = false;
+  map.set(key, geo);
+  if (map.size <= limit) return;
+
+  // Prefer evicting the oldest unpinned geometry so live meshes & BatchManager pools never UAF
+  let evictKey = null;
+  let evictVal = null;
+  map.forEach((v, k) => {
+    if (evictKey !== null) return;
+    if (!v || !v.userData || !(v.userData._poolRefs > 0)) {
+      evictKey = k;
+      evictVal = v;
+    }
+  });
+  if (evictKey !== null) {
+    map.delete(evictKey);
+    if (evictVal && typeof evictVal.dispose === 'function') evictVal.dispose();
+    return;
+  }
+  // All cached entries are currently pinned: remove oldest from cache map but defer disposal until released
+  const oldest = map.keys().next().value;
+  const oldVal = map.get(oldest);
+  map.delete(oldest);
+  if (oldVal && oldVal.userData) {
+    oldVal.userData._evictedFromCache = true;
+  }
+}
+
+function lruSetToyGeo(key, geo) {
+  lruSetPinnedGeo(toyGeoCache, key, geo, MAX_TOY_CACHE);
+}
+
+/**
+ * Releases GPU VBO/VAO listeners on cached geometries (detaching dying WebGLRenderers so they can GC)
+ * while keeping CPU BufferGeometry attributes intact & reusable for future Renderers.
+ */
+export function releaseCachedToyGpuHandles() {
+  toyGeoCache.forEach((geo) => {
+    if (geo && typeof geo.dispose === 'function') {
+      try { geo.dispose(); } catch (e) {}
+    }
+  });
+  voxelGeoCache.forEach((geo) => {
+    if (geo && typeof geo.dispose === 'function') {
+      try { geo.dispose(); } catch (e) {}
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -441,7 +507,9 @@ export function buildVoxelGeometry(voxelObj) {
   geo.userData.sharedToyGeo = true;
 
   if (cacheKey) {
-    lruSet(voxelGeoCache, cacheKey, geo, MAX_VOXEL_CACHE, (old) => old.dispose());
+    lruSetPinnedGeo(voxelGeoCache, cacheKey, geo, MAX_VOXEL_CACHE);
+  } else {
+    geo.userData._evictedFromCache = true;
   }
   return geo;
 }
@@ -459,6 +527,13 @@ const _col = new THREE.Color();
 
 function createPartBuilder() {
   const parts = [];
+  let currentBone = -1;
+  let hasSkin = false;
+
+  function setBone(idx) {
+    currentBone = idx | 0;
+    if (currentBone >= 0) hasSkin = true;
+  }
 
   function add(geo, color, x, y, z, rx, ry, rz, sx, sy, sz) {
     const px = x || 0, py = y || 0, pz = z || 0;
@@ -489,6 +564,7 @@ function createPartBuilder() {
       norm: g.attributes.normal.array,
       col: cols,
       count,
+      bone: currentBone >= 0 ? currentBone : 0,
       geo: g,
     });
   }
@@ -524,26 +600,42 @@ function createPartBuilder() {
     const positions = new Float32Array(totalVerts * 3);
     const normals = new Float32Array(totalVerts * 3);
     const colors = new Float32Array(totalVerts * 3);
+    const skinIdx = hasSkin ? new Uint16Array(totalVerts * 4) : null;
+    const skinW = hasSkin ? new Float32Array(totalVerts * 4) : null;
     let offset = 0;
+    let vOffset = 0;
     for (let i = 0; i < parts.length; i++) {
       const p = parts[i];
       positions.set(p.pos, offset);
       normals.set(p.norm, offset);
       colors.set(p.col, offset);
+      if (hasSkin) {
+        const bi = p.bone;
+        for (let k = 0; k < p.count; k++) {
+          const sOff = (vOffset + k) * 4;
+          skinIdx[sOff] = bi;
+          skinW[sOff] = 1;
+        }
+      }
       offset += p.count * 3;
+      vOffset += p.count;
       p.geo.dispose();
     }
     const merged = new THREE.BufferGeometry();
     merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
     merged.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    if (hasSkin) {
+      merged.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIdx, 4));
+      merged.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinW, 4));
+    }
     merged.computeBoundingBox();
     merged.computeBoundingSphere();
     merged.userData.sharedToyGeo = true;
     return merged;
   }
 
-  return { add, box, ball, cyl, cone, oct, dodec, torus, extrude, build };
+  return { setBone, add, box, ball, cyl, cone, oct, dodec, torus, extrude, build };
 }
 
 function tintHex(hex, factor) {
@@ -578,16 +670,78 @@ function getKeyColor(o) {
   return o.color || KEY_HEX[KEY_COLORS[0]];
 }
 
-function buildMergedToyGeometry(kind, c, extraKey) {
+export function getEffectiveToyColor(o) {
+  if (!o) return '#69dfef';
+  const c = o.color || '#69dfef';
+  return (o.kind === 'key' || o.kind === 'door') ? getKeyColor(o) : c;
+}
+
+export function getToyExtraKey(o) {
+  if (!o) return '';
+  return o.kind === 'fruit' ? String(getFruitTier(o)) : '';
+}
+
+export function buildMergedToyGeometry(kind, color, extraKey) {
+  const c = color || '#69dfef';
   const cacheKey = kind + '|' + c + '|' + (extraKey || '');
-  const cached = toyGeoCache.get(cacheKey);
+  const cached = lruGet(toyGeoCache, cacheKey);
   if (cached) return cached;
 
   const b = createPartBuilder();
   const dark = tintHex(c, 0.65);
   const light = tintHex(c, 1.25);
 
-  if (kind === 'hero') {
+  if (kind === 'explorer') {
+    // Bone 0: body (torso, coat, belt, backpack + bedroll, collar scarf, head, face, brimmed traveler hat)
+    b.setBone(0);
+    // Tunic / traveler coat
+    b.cyl(0.24, 0.34, 0.56, 10, c, 0, 0.66, 0);
+    // Warm leather belt + gold buckle
+    b.cyl(0.295, 0.305, 0.09, 10, '#6d4c33', 0, 0.58, 0);
+    b.box(0.11, 0.11, 0.06, '#ffd166', 0, 0.58, 0.29);
+    // Coral-red knit scarf collar
+    b.torus(0.22, 0.078, '#ff5a4f', 0, 0.94, 0, Math.PI / 2, 0, 0);
+    // Expedition backpack + rolled golden bedroll on back (-Z)
+    b.box(0.42, 0.44, 0.22, '#8c6239', 0, 0.72, -0.26);
+    b.box(0.36, 0.12, 0.06, '#6e4a2a', 0, 0.84, -0.37);
+    b.cyl(0.09, 0.09, 0.48, 8, '#ffd166', 0, 0.97, -0.26, 0, 0, Math.PI / 2);
+    // Warm head & friendly face (+Z front)
+    b.ball(0.28, '#ffe0bd', 0, 1.18, 0.02, 1.04, 0.96, 1.0, 14, 10);
+    b.ball(0.042, '#222b38', -0.1, 1.2, 0.27, 1, 1.15, 0.7, 7, 6);
+    b.ball(0.042, '#222b38', 0.1, 1.2, 0.27, 1, 1.15, 0.7, 7, 6);
+    b.ball(0.045, '#ff9aa2', -0.18, 1.14, 0.23, 1.1, 0.7, 0.6, 6, 5);
+    b.ball(0.045, '#ff9aa2', 0.18, 1.14, 0.23, 1.1, 0.7, 0.6, 6, 5);
+    b.box(0.1, 0.025, 0.03, '#8b4f3a', 0, 1.09, 0.27);
+    // Warm brimmed traveler hat + crimson ribbon band
+    b.cyl(0.5, 0.54, 0.06, 14, '#d68942', 0, 1.38, 0.01);
+    b.cyl(0.24, 0.31, 0.26, 12, '#e59a52', 0, 1.52, 0.0);
+    b.cyl(0.295, 0.315, 0.075, 12, '#d9534f', 0, 1.44, 0.0);
+
+    // Bone 1: legL (left trouser + sturdy boot, hip pivot at -0.15, 0.42, 0)
+    b.setBone(1);
+    b.cyl(0.085, 0.08, 0.26, 8, dark, -0.15, 0.27, 0);
+    b.box(0.17, 0.16, 0.26, '#5b3f2b', -0.15, 0.08, 0.04);
+
+    // Bone 2: legR (right trouser + sturdy boot, hip pivot at 0.15, 0.42, 0)
+    b.setBone(2);
+    b.cyl(0.085, 0.08, 0.26, 8, dark, 0.15, 0.27, 0);
+    b.box(0.17, 0.16, 0.26, '#5b3f2b', 0.15, 0.08, 0.04);
+
+    // Bone 3: armL (left sleeve + warm hand, shoulder pivot at -0.34, 0.88, 0)
+    b.setBone(3);
+    b.cyl(0.075, 0.07, 0.32, 8, c, -0.35, 0.72, 0, 0, 0, 0.12);
+    b.ball(0.085, '#ffe0bd', -0.37, 0.54, 0.02, 1, 1, 1, 8, 6);
+
+    // Bone 4: armR (right sleeve + warm hand, shoulder pivot at 0.34, 0.88, 0)
+    b.setBone(4);
+    b.cyl(0.075, 0.07, 0.32, 8, c, 0.35, 0.72, 0, 0, 0, -0.12);
+    b.ball(0.085, '#ffe0bd', 0.37, 0.54, 0.02, 1, 1, 1, 8, 6);
+
+    // Bone 5: scarf (fluttering coral-red scarf tail, pivot at 0.16, 0.94, -0.16)
+    b.setBone(5);
+    b.box(0.15, 0.06, 0.34, '#ff5a4f', 0.17, 0.89, -0.32, -0.28, 0.15, 0);
+    b.box(0.13, 0.05, 0.17, '#ff7763', 0.19, 0.83, -0.53, -0.35, 0.22, 0);
+  } else if (kind === 'hero') {
     b.box(0.53, 0.56, 0.42, c, 0, 0.63, 0);
     b.box(0.83, 0.58, 0.57, c, 0, 1.19, 0);
     b.box(0.64, 0.29, 0.06, '#153649', 0, 1.23, 0.302);
@@ -906,7 +1060,7 @@ function buildMergedToyGeometry(kind, c, extraKey) {
   }
 
   const geo = b.build();
-  lruSet(toyGeoCache, cacheKey, geo, MAX_TOY_CACHE, (old) => old.dispose());
+  lruSetToyGeo(cacheKey, geo);
   return geo;
 }
 
@@ -1131,6 +1285,7 @@ function markCachedTextures(root) {
 export function disposeObjectGroup(root, includeCached) {
   if (!root || typeof root.traverse !== 'function') return;
   const skeletons = new Set();
+  const instancedMeshes = new Set();
   const geometries = new Set();
   const materials = new Set();
   const textures = new Set();
@@ -1139,17 +1294,29 @@ export function disposeObjectGroup(root, includeCached) {
     if (n.userData.mixer && typeof n.userData.mixer.stopAllAction === 'function') {
       n.userData.mixer.stopAllAction();
     }
+    if (n.isInstancedMesh && typeof n.dispose === 'function') {
+      instancedMeshes.add(n);
+    }
     if (n.isSkinnedMesh && n.skeleton && typeof n.skeleton.dispose === 'function') {
       skeletons.add(n.skeleton);
     }
-    if (n.geometry && (includeCached || !n.geometry.userData.sharedToyGeo)) {
+    if (n.userData && n.userData._retainedToyGeo) {
+      const retainedGeo = n.userData._retainedToyGeoRef || n.geometry;
+      n.userData._retainedToyGeo = false;
+      n.userData._retainedToyGeoRef = null;
+      if (retainedGeo) releaseToyGeometry(retainedGeo);
+    }
+    if (n.geometry && (includeCached || !n.geometry.userData || !n.geometry.userData.sharedToyGeo)) {
       geometries.add(n.geometry);
     }
     if (n.material) {
       const mats = Array.isArray(n.material) ? n.material : [n.material];
       for (let i = 0; i < mats.length; i++) {
         const m = mats[i];
-        materials.add(m);
+        if (!m) continue;
+        if (includeCached || !m.userData || !m.userData.sharedMaterial) {
+          materials.add(m);
+        }
         for (let k = 0; k < MODEL_TEX_KEYS.length; k++) {
           const tex = m[MODEL_TEX_KEYS[k]];
           if (tex && typeof tex.dispose === 'function' && (includeCached || !tex.userData || !tex.userData.cachedModelTexture)) {
@@ -1160,6 +1327,7 @@ export function disposeObjectGroup(root, includeCached) {
     }
   });
   skeletons.forEach((sk) => sk.dispose());
+  instancedMeshes.forEach((im) => im.dispose());
   geometries.forEach((g) => g.dispose());
   materials.forEach((m) => m.dispose());
   textures.forEach((t) => t.dispose());
@@ -1593,42 +1761,119 @@ export function makeToyMesh(o, assets, opts) {
   } else if (o.kind === 'voxel') {
     const asset = list.find((a) => a.id === o.assetId && a.kind === 'voxel' && a.voxel);
     const geo = asset ? buildVoxelGeometry(asset.voxel) : buildMergedToyGeometry('voxel', c, '');
+    retainToyGeometry(geo);
     const mat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.72, vertexColors: true });
     if (onMaterial) onMaterial(mat, false);
     const mesh = new THREE.Mesh(geo, mat);
+    mesh.userData._retainedToyGeo = true;
+    mesh.userData._retainedToyGeoRef = geo;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     g.add(mesh);
   } else if (o.kind === 'creature') {
     const asset = list.find((a) => a.id === o.assetId && a.kind === 'creature') || null;
     attachCreatureToGroup(g, o, asset, { onMaterial: onMaterial });
+  } else if (o.kind === 'explorer') {
+    const geo = buildMergedToyGeometry('explorer', c, '');
+    retainToyGeometry(geo);
+    let mat;
+    if (typeof options.getMaterial === 'function') {
+      mat = options.getMaterial('matte', 0, false, false);
+    } else {
+      mat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.76, metalness: 0.04, vertexColors: true });
+      if (onMaterial) onMaterial(mat, isOccluder);
+    }
+    const body = new THREE.Bone();
+    body.name = 'body';
+    body.position.set(0, 0.56, 0);
+    body.userData.restPos = [0, 0.56, 0];
+
+    const legL = new THREE.Bone();
+    legL.name = 'legL';
+    legL.position.set(-0.15, -0.14, 0);
+    legL.userData.restPos = [-0.15, -0.14, 0];
+    body.add(legL);
+
+    const legR = new THREE.Bone();
+    legR.name = 'legR';
+    legR.position.set(0.15, -0.14, 0);
+    legR.userData.restPos = [0.15, -0.14, 0];
+    body.add(legR);
+
+    const armL = new THREE.Bone();
+    armL.name = 'armL';
+    armL.position.set(-0.34, 0.32, 0);
+    armL.userData.restPos = [-0.34, 0.32, 0];
+    body.add(armL);
+
+    const armR = new THREE.Bone();
+    armR.name = 'armR';
+    armR.position.set(0.34, 0.32, 0);
+    armR.userData.restPos = [0.34, 0.32, 0];
+    body.add(armR);
+
+    const scarf = new THREE.Bone();
+    scarf.name = 'scarf';
+    scarf.position.set(0.16, 0.38, -0.16);
+    scarf.userData.restPos = [0.16, 0.38, -0.16];
+    body.add(scarf);
+
+    const mesh = new THREE.SkinnedMesh(geo, mat);
+    mesh.userData._retainedToyGeo = true;
+    mesh.userData._retainedToyGeoRef = geo;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.add(body);
+    const skeleton = new THREE.Skeleton([body, legL, legR, armL, armR, scarf]);
+    mesh.updateMatrixWorld(true);
+    mesh.bind(skeleton);
+    g.add(mesh);
+    g.userData.limbRig = { body, legL, legR, armL, armR, scarf };
   } else {
     const effectiveColor = (o.kind === 'key' || o.kind === 'door') ? getKeyColor(o) : c;
     const extraKey = o.kind === 'fruit' ? String(getFruitTier(o)) : '';
     const geo = buildMergedToyGeometry(o.kind, effectiveColor, extraKey);
-    const matOpts = { color: '#ffffff', roughness: 0.72, vertexColors: true };
-
-    if (o.kind === 'crystal' || o.kind === 'star' || o.kind === 'sparkles' || o.kind === 'torch') {
-      matOpts.roughness = 0.3;
-      matOpts.metalness = 0.2;
-      matOpts.emissive = effectiveColor;
-      matOpts.emissiveIntensity = o.kind === 'sparkles' ? 0.55 : 0.26;
-    } else if (o.kind === 'coin' || o.kind === 'key' || o.kind === 'sword' || o.kind === 'shield' || o.kind === 'spike') {
-      matOpts.metalness = 0.35;
-      matOpts.roughness = 0.35;
-    } else if (o.kind === 'portal') {
-      matOpts.emissive = effectiveColor;
-      matOpts.emissiveIntensity = 0.4;
-    } else if (o.kind === 'ghost') {
-      matOpts.transparent = true;
-      matOpts.opacity = 0.88;
-      matOpts.emissive = effectiveColor;
-      matOpts.emissiveIntensity = 0.16;
+    retainToyGeometry(geo);
+    let mat;
+    const isGem = o.kind === 'crystal' || o.kind === 'star' || o.kind === 'sparkles' || o.kind === 'torch';
+    const isMetal = o.kind === 'coin' || o.kind === 'key' || o.kind === 'sword' || o.kind === 'shield' || o.kind === 'spike';
+    if (typeof options.getMaterial === 'function') {
+      if (isGem) {
+        mat = options.getMaterial('gem', effectiveColor, isOccluder, false, o.kind === 'sparkles' ? 0.55 : 0.26);
+      } else if (isMetal) {
+        mat = options.getMaterial('metal', 0, isOccluder, false, 0);
+      } else if (o.kind === 'portal') {
+        mat = options.getMaterial('gem', effectiveColor, isOccluder, false, 0.4);
+      } else if (o.kind === 'ghost') {
+        mat = options.getMaterial('transparent', effectiveColor, isOccluder, false, 0.16);
+      } else {
+        mat = options.getMaterial('matte', 0, isOccluder, false, 0);
+      }
+    } else {
+      const matOpts = { color: '#ffffff', roughness: 0.72, vertexColors: true };
+      if (isGem) {
+        matOpts.roughness = 0.3;
+        matOpts.metalness = 0.2;
+        matOpts.emissive = effectiveColor;
+        matOpts.emissiveIntensity = o.kind === 'sparkles' ? 0.55 : 0.26;
+      } else if (isMetal) {
+        matOpts.metalness = 0.35;
+        matOpts.roughness = 0.35;
+      } else if (o.kind === 'portal') {
+        matOpts.emissive = effectiveColor;
+        matOpts.emissiveIntensity = 0.4;
+      } else if (o.kind === 'ghost') {
+        matOpts.transparent = true;
+        matOpts.opacity = 0.88;
+        matOpts.emissive = effectiveColor;
+        matOpts.emissiveIntensity = 0.16;
+      }
+      mat = new THREE.MeshStandardMaterial(matOpts);
+      if (onMaterial) onMaterial(mat, isOccluder);
     }
-
-    const mat = new THREE.MeshStandardMaterial(matOpts);
-    if (onMaterial) onMaterial(mat, isOccluder);
     const m = new THREE.Mesh(geo, mat);
+    m.userData._retainedToyGeo = true;
+    m.userData._retainedToyGeoRef = geo;
     m.castShadow = true;
     m.receiveShadow = true;
     g.add(m);
@@ -1653,6 +1898,7 @@ export function makeToyMesh(o, assets, opts) {
         transparent: true,
         opacity: 0.24,
         side: THREE.DoubleSide,
+        depthWrite: false,
       });
       if (onMaterial) onMaterial(ringMat, false);
       const ring = new THREE.Mesh(new THREE.RingGeometry(0.28, 0.38, 20), ringMat);
@@ -1668,4 +1914,162 @@ export function makeToyMesh(o, assets, opts) {
     node.userData.objectId = o.id;
   });
   return g;
+}
+
+// ---------------------------------------------------------------------------
+// 1st-Person Held Viewmodel Group (`vmSword` + `vmSpell`)
+// ---------------------------------------------------------------------------
+
+export function buildViewmodelGroup(onMaterial, aspect) {
+  const root = new THREE.Group();
+  root.name = 'soulcode-viewmodel';
+  root.visible = false;
+
+  const computeRestX = (ar) => {
+    const base = 0.055;
+    if (Number.isFinite(ar) && ar > 0 && ar < 0.8) {
+      return base * clamp(ar / 0.8, 0.48, 1);
+    }
+    return base;
+  };
+  const initRestX = computeRestX(aspect);
+
+  // Right-hand Sword + cozy sleeved forearm with signature coral-red cuff
+  const swordBuilder = createPartBuilder();
+  swordBuilder.cyl(0.085, 0.095, 0.42, 8, '#45b891', 0.04, -0.32, 0.24, 1.05, 0, -0.15); // sleeve
+  swordBuilder.cyl(0.094, 0.094, 0.08, 8, '#ff5a4f', 0.02, -0.19, 0.12, 1.05, 0, -0.15); // signature coral-red cuff
+  swordBuilder.ball(0.095, '#ffe0bd', 0.0, -0.12, 0.06, 1, 0.95, 1.05, 8, 6); // hand
+  swordBuilder.cyl(0.045, 0.05, 0.3, 7, '#755033', 0, -0.08, 0); // leather grip
+  swordBuilder.ball(0.072, '#ffd252', 0, -0.23, 0); // gold pommel
+  swordBuilder.box(0.42, 0.09, 0.11, '#ffd252', 0, 0.08, 0); // crossguard
+  swordBuilder.box(0.14, 0.86, 0.048, '#d9eefc', 0, 0.56, 0); // steel blade
+  swordBuilder.box(0.05, 0.78, 0.058, '#8be9ff', 0, 0.56, 0); // rune fuller
+  swordBuilder.cone(0.1, 0.22, 4, '#f0fbff', 0, 1.09, 0, 0, Math.PI / 4, 0); // blade tip
+  const swordGeo = swordBuilder.build();
+  swordGeo.userData.sharedToyGeo = false;
+  const swordMat = new THREE.MeshStandardMaterial({
+    color: '#ffffff',
+    vertexColors: true,
+    roughness: 0.36,
+    metalness: 0.3,
+  });
+  if (typeof onMaterial === 'function') onMaterial(swordMat, false);
+  const swordMesh = new THREE.Mesh(swordGeo, swordMat);
+  swordMesh.castShadow = false;
+  swordMesh.receiveShadow = false;
+
+  const vmSword = new THREE.Group();
+  vmSword.name = 'vmSword';
+  vmSword.position.set(initRestX, -0.048, -0.14);
+  vmSword.scale.setScalar(0.12);
+  vmSword.rotation.set(-0.3, -0.22, 0.4);
+  vmSword.add(swordMesh);
+  vmSword.visible = false;
+  root.add(vmSword);
+
+  // Left-hand Spell hand with signature coral-red cuff + hovering elemental orb + ring
+  const handBuilder = createPartBuilder();
+  handBuilder.cyl(0.085, 0.095, 0.42, 8, '#45b891', -0.05, -0.26, 0.22, 1.1, 0, 0.18); // sleeve
+  handBuilder.cyl(0.094, 0.094, 0.08, 8, '#ff5a4f', -0.025, -0.15, 0.1, 1.1, 0, 0.18); // signature coral-red cuff
+  handBuilder.box(0.14, 0.09, 0.17, '#ffe0bd', 0, -0.09, 0.03, 0.18, 0, 0); // palm
+  handBuilder.box(0.04, 0.05, 0.12, '#ffe0bd', -0.06, -0.06, -0.07, -0.25, 0, 0); // fingers
+  handBuilder.box(0.04, 0.05, 0.13, '#ffe0bd', 0.0, -0.05, -0.08, -0.28, 0, 0);
+  handBuilder.box(0.04, 0.05, 0.12, '#ffe0bd', 0.06, -0.06, -0.07, -0.25, 0, 0);
+  const handGeo = handBuilder.build();
+  handGeo.userData.sharedToyGeo = false;
+  const handMat = new THREE.MeshStandardMaterial({
+    color: '#ffffff',
+    vertexColors: true,
+    roughness: 0.78,
+    metalness: 0.04,
+  });
+  if (typeof onMaterial === 'function') onMaterial(handMat, false);
+  const handMesh = new THREE.Mesh(handGeo, handMat);
+  handMesh.castShadow = false;
+  handMesh.receiveShadow = false;
+
+  const orbGeo = new THREE.OctahedronGeometry(0.14, 1);
+  orbGeo.userData.sharedToyGeo = false;
+  const spellOrbMat = new THREE.MeshStandardMaterial({
+    color: '#ff9642',
+    emissive: '#ff6422',
+    emissiveIntensity: 0.85,
+    roughness: 0.22,
+    metalness: 0.15,
+  });
+  if (typeof onMaterial === 'function') onMaterial(spellOrbMat, false);
+  const spellOrb = new THREE.Mesh(orbGeo, spellOrbMat);
+  spellOrb.position.set(0, 0.11, -0.03);
+  spellOrb.castShadow = false;
+  spellOrb.receiveShadow = false;
+
+  const ringGeo = new THREE.TorusGeometry(0.21, 0.018, 6, 16);
+  ringGeo.userData.sharedToyGeo = false;
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: '#ffd18a',
+    transparent: true,
+    opacity: 0.75,
+  });
+  if (typeof onMaterial === 'function') onMaterial(ringMat, false);
+  const spellRing = new THREE.Mesh(ringGeo, ringMat);
+  spellRing.position.set(0, 0.11, -0.03);
+  spellRing.rotation.x = Math.PI * 0.42;
+  spellRing.castShadow = false;
+  spellRing.receiveShadow = false;
+
+  const vmSpell = new THREE.Group();
+  vmSpell.name = 'vmSpell';
+  vmSpell.position.set(-initRestX, -0.048, -0.14);
+  vmSpell.scale.setScalar(0.12);
+  vmSpell.add(handMesh);
+  vmSpell.add(spellOrb);
+  vmSpell.add(spellRing);
+  vmSpell.visible = false;
+  root.add(vmSpell);
+
+  root.vmSword = vmSword;
+  root.vmSpell = vmSpell;
+  root.spellOrb = spellOrb;
+  root.spellOrbMat = spellOrbMat;
+  root.spellRing = spellRing;
+  root.spellRingMat = ringMat;
+  root.userData = {
+    vmSword,
+    vmSpell,
+    spellOrb,
+    spellOrbMat,
+    spellRing,
+    spellRingMat: ringMat,
+    swordRest: [initRestX, -0.048, -0.14],
+    spellRest: [-initRestX, -0.048, -0.14],
+  };
+  root.setAspect = (nextAspect) => {
+    const rx = computeRestX(nextAspect);
+    root.userData.swordRest[0] = rx;
+    root.userData.spellRest[0] = -rx;
+    vmSword.position.x = rx;
+    vmSpell.position.x = -rx;
+  };
+  return root;
+}
+
+export function disposeViewmodel(vm) {
+  if (!vm) return;
+  const geos = new Set();
+  const mats = new Set();
+  if (typeof vm.traverse === 'function') {
+    vm.traverse((n) => {
+      n.userData.disposed = true;
+      if (n.geometry && typeof n.geometry.dispose === 'function') geos.add(n.geometry);
+      if (n.material) {
+        const list = Array.isArray(n.material) ? n.material : [n.material];
+        for (let i = 0; i < list.length; i++) {
+          if (list[i] && typeof list[i].dispose === 'function') mats.add(list[i]);
+        }
+      }
+    });
+  }
+  geos.forEach((g) => { try { g.dispose(); } catch (e) {} });
+  mats.forEach((m) => { try { m.dispose(); } catch (e) {} });
+  if (vm.parent) vm.parent.remove(vm);
 }

@@ -1,5 +1,5 @@
 import {defaultMap,normalizeMap,bounds} from './terrain.js';
-import {KINDS as KIND_IDS,BEHAVIOR_PARAMS,STARTER_IDS,SCENE_THEMES,WEATHER,TRANSITIONS,BILLBOARDS,LIMITS,KEY_COLORS,MODEL_FORMATS,SCORE_MODES,LANGS,VAR_NAME_RE,SONG_INSTRUMENTS,SONG_SCALES,PHYSICS,FORGE_LIMITS,CLAY_STARTERS,CLAY_TOOLS,CLAY_STAMPS,FLIP_PROJECTIONS,FLIP_EXPRESSIONS,RIG_PRESETS,CLIP_SLOTS,VISUAL_STYLES,VOICE_STYLES,VFX_PRESETS,VFX_SHAPES,VFX_TRIGGERS,VFX_BLENDS,DIALOGUE_MODES,DIALOGUE_ACTIONS,getRegisteredStarters} from './contracts.js';
+import {KINDS as KIND_IDS,BEHAVIOR_PARAMS,STARTER_IDS,SCENE_THEMES,WEATHER,TRANSITIONS,BILLBOARDS,LIMITS,KEY_COLORS,MODEL_FORMATS,SCORE_MODES,LANGS,VAR_NAME_RE,SONG_INSTRUMENTS,SONG_SCALES,PHYSICS,FORGE_LIMITS,CLAY_STARTERS,CLAY_TOOLS,CLAY_STAMPS,FLIP_PROJECTIONS,FLIP_EXPRESSIONS,RIG_PRESETS,CLIP_SLOTS,VISUAL_STYLES,VOICE_STYLES,VFX_PRESETS,VFX_SHAPES,VFX_TRIGGERS,VFX_BLENDS,DIALOGUE_MODES,DIALOGUE_ACTIONS,SPELL_ELEMENTS,SKYBOX_PRESETS,CONTROL_LAYOUTS,CONTROL_SLOTS,getRegisteredStarters} from './contracts.js';
 import {validateRules,GROUP_RE} from './logic.js';
 export const clone = v => JSON.parse(JSON.stringify(v));
 export const uid = () => Math.random().toString(36).slice(2, 10);
@@ -99,9 +99,11 @@ const CATALOG={
  fly:B('Fly','wing','Ignores gravity','move','飞行','不受重力影响'),
  stomp:B('Stompable','jump','Jump on it to defeat it','combat','可踩踏','跳到头上击败它'),
  carry:B('Ride on top','box','Carries whoever stands on it','world','可站立','站上去会带着走'),
- spawner:B('Spawner','plus','Makes new things','world','生成器','不断生成新东西')
+ spawner:B('Spawner','plus','Makes new things','world','生成器','不断生成新东西'),
+ spell:B('Cast spell','sparkles','Cast elemental magic','combat','施放法术','施放元素魔法'),
+ aiDrive:B('Rival racer','flag','CPU opponent follows track','move','智能车手','电脑对手沿赛道竞速')
 };
-const STRING_DEFAULTS={key:{color:'gold'},door:{color:'gold'},item:{name:'gem'},chest:{gives:'score:3'},switch:{group:'gate'},teleport:{group:'portal'},mover:{axis:'x'},spawner:{kind:'fruit'}};
+const STRING_DEFAULTS={key:{color:'gold'},door:{color:'gold'},item:{name:'gem'},chest:{gives:'score:3'},switch:{group:'gate'},teleport:{group:'portal'},mover:{axis:'x'},spawner:{kind:'fruit'},spell:{element:'fire'}};
 export const BEHAVIORS={};
 for(const id of Object.keys(BEHAVIOR_PARAMS)){
  const entry=Object.assign({},CATALOG[id]||B(id,'sparkles','','fx',id,''),{params:BEHAVIOR_PARAMS[id]});
@@ -111,7 +113,7 @@ for(const id of Object.keys(BEHAVIOR_PARAMS)){
 }
 const A=(kind,name,category,color,zh)=>({kind,name,category,color,title:{en:name,'zh-CN':zh}});
 export const ASSETS=[
- A('hero','Orbit','Characters','#41d9f2','小轨'),A('slime','Jelly','Characters','#ab8cff','果冻'),A('npc','A friend','Characters','#ffca76','朋友'),
+ A('explorer','Folk Explorer','Characters','#45b891','森系旅人'),A('hero','Orbit','Characters','#41d9f2','小轨'),A('slime','Jelly','Characters','#ab8cff','果冻'),A('npc','A friend','Characters','#ffca76','朋友'),
  A('tree','Pine tree','Nature','#45b891','松树'),A('flower','Moonflower','Nature','#eca3dc','月光花'),A('rock','Rock','Nature','#8b9eac','石头'),
  A('crystal','Crystal','Objects','#50e9e5','水晶'),A('portal','Portal','Objects','#9b82ff','传送门'),A('crate','Crate','Objects','#dc9e5c','木箱'),
  A('car','Speedster','Characters','#ff8065','飞车'),A('ship','Starship','Characters','#83b7ff','星舰'),A('sparkles','Stardust','Effects','#6beaff','星尘'),A('button','Story button','UI','#48d8e8','故事按钮'),
@@ -123,7 +125,7 @@ export const ASSETS=[
  A('star','Star','Effects','#fff07a','星星'),A('puppy','Puppy','Characters','#f0c08a','小狗'),A('knight','Knight','Characters','#9fb4c8','骑士'),A('barrel','Barrel','Objects','#a86f3c','木桶'),
  A('sword','Sword','Objects','#d7e4f0','宝剑'),A('shield','Shield','Objects','#6fa8ff','盾牌')
 ];
-const KIND_DEFAULTS={hero:['control','jump'],tree:['solid'],rock:['solid'],crate:['solid'],crystal:['collect','spin','bounce'],slime:['wander','hazard'],portal:['goal','particles'],car:['drive'],ship:['control','shoot'],npc:['talk'],sparkles:['particles'],button:['talk'],
+const KIND_DEFAULTS={explorer:['control','jump'],hero:['control','jump'],tree:['solid'],rock:['solid'],crate:['solid'],crystal:['collect','spin','bounce'],slime:['wander','hazard'],portal:['goal','particles'],car:['drive'],ship:['control','shoot'],npc:['talk'],sparkles:['particles'],button:['talk'],
  coin:['collect','spin'],heart:['heal','bounce'],key:['key','spin','bounce'],door:['door'],chest:['chest','solid'],spring:['spring'],spike:['hazard'],lever:['switch'],checkpoint:['checkpoint'],sign:['talk'],torch:['particles'],house:['solid'],
  bat:['chase','hazard','fly','health'],ghost:['wander','hazard','fly'],turret:['projectile','solid','health'],boss:['boss','health','chase','hazard','projectile'],fruit:['merge','push'],platform:['mover','carry'],ball:['push'],star:['collect','spin','particles'],
  puppy:['follow'],knight:['chase','hazard','health'],barrel:['solid','breakable'],sword:['item','spin','bounce'],shield:['item','spin','bounce']};
@@ -186,12 +188,29 @@ export function makeV1Project(type='quest') {
  if(type==='racing')p.scenes[0].story={title:'Welcome to Neon Rally',text:'Collect four checkpoints before the timer ends.',choices:[{text:'Let’s race',target:'close'}]};
  return p;
 }
-export const CAMERA_PRESETS={flat:{name:'2D · top down',mode:'2d',title:{en:'2D · top down','zh-CN':'2D · 俯视'}},side:{name:'2D · platformer',mode:'2d',title:{en:'2D · platformer','zh-CN':'2D · 横版'}},iso:{name:'Isometric',mode:'3d',title:{en:'Isometric','zh-CN':'等距视角'}},first:{name:'First person',mode:'3d',title:{en:'First person','zh-CN':'第一人称'}},third:{name:'Third person',mode:'3d',title:{en:'Third person','zh-CN':'第三人称'}}};
-export function cameraDefaults(preset='iso'){return {preset,height:preset==='first'?1.35:5,distance:8,angle:preset==='first'?0:35,yaw:0,follow:preset!=='flat'};}
-export function normalizeCamera(c,mode='3d'){c=c||{};const preset=has_(CAMERA_PRESETS,c.preset)?c.preset:mode==='2d'?'flat':'iso';return Object.assign(cameraDefaults(preset),{height:num(c.height,preset==='first'?1.35:5,.5,15),distance:num(c.distance,8,2,24),angle:num(c.angle,preset==='first'?0:35,-60,80),yaw:num(c.yaw,0,-180,180),follow:c.follow===undefined?cameraDefaults(preset).follow:c.follow!==false});}
+export const CAMERA_PRESETS={flat:{name:'2D · top down',mode:'2d',title:{en:'2D · top down','zh-CN':'2D · 俯视'}},side:{name:'2D · platformer',mode:'2d',title:{en:'2D · platformer','zh-CN':'2D · 横版'}},iso:{name:'Isometric',mode:'3d',title:{en:'Isometric','zh-CN':'等距视角'}},third:{name:'Third person',mode:'3d',title:{en:'Third person','zh-CN':'第三人称'}},first:{name:'First person',mode:'3d',title:{en:'First person','zh-CN':'第一人称'}},second:{name:'Second person',mode:'3d',title:{en:'Second person','zh-CN':'第二人称'}}};
+export function cameraDefaults(preset='iso'){
+ if(preset==='third')return {preset:'third',height:3.4,distance:6.8,angle:22,yaw:0,follow:true};
+ if(preset==='second')return {preset:'second',height:2.2,distance:5.5,angle:12,yaw:0,follow:true,secondMode:'observer',observerId:'',controlFrame:'camera'};
+ return {preset,height:preset==='first'?1.35:5,distance:8,angle:preset==='first'?0:35,yaw:0,follow:preset!=='flat'};
+}
 const num=(v,def,a,b)=>v!==null&&v!==''&&Number.isFinite(Number(v))?clamp(Number(v),a,b):def;
 const has_=(o,k)=>Object.prototype.hasOwnProperty.call(o,k);
 const cleanGroup=v=>typeof v==='string'&&GROUP_RE.test(v)?v:'';
+const SAFE_HEX_RE=/^#[0-9a-f]{6}$/i;
+const BAD_PROP_KEYS=new Set(['__proto__','constructor','prototype','toString','valueOf']);
+export function normalizeCamera(c,mode='3d'){
+ c=c||{};
+ const preset=has_(CAMERA_PRESETS,c.preset)?c.preset:mode==='2d'?'flat':'iso';
+ const def=cameraDefaults(preset);
+ const out={preset,height:num(c.height,def.height,.5,15),distance:num(c.distance,def.distance,2,24),angle:num(c.angle,def.angle,-60,80),yaw:num(c.yaw,def.yaw,-180,180),follow:c.follow===undefined?def.follow:c.follow!==false};
+ if(preset==='second'){
+  out.secondMode=c.secondMode==='vantage'?'vantage':'observer';
+  out.observerId=typeof c.observerId==='string'&&!BAD_PROP_KEYS.has(c.observerId)?c.observerId.slice(0,40):'';
+  out.controlFrame=c.controlFrame==='player'?'player':'camera';
+ }
+ return out;
+}
 const B64_RE=/^[A-Za-z0-9+/=_-]*$/;
 const B64_ALPHA='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 let B64_DEC=null;
@@ -314,6 +333,7 @@ function validateBehavior(b){
  if(b.type==='mover'&&b.axis!==undefined)out.axis=['x','y','z'].indexOf(b.axis)>=0?b.axis:'x';
  if(b.type==='spawner'){if(b.kind!==undefined)out.kind=KINDS.indexOf(b.kind)>=0?b.kind:'fruit';if(b.onHit!==undefined)out.onHit=b.onHit===true;}
  if(b.type==='merge'&&b.nextKind!==undefined&&KINDS.indexOf(b.nextKind)>=0)out.nextKind=b.nextKind;
+ if(b.type==='spell'&&b.element!==undefined)out.element=SPELL_ELEMENTS.indexOf(b.element)>=0?b.element:'fire';
  return out;
 }
 function validateVoxel(v){
@@ -471,8 +491,6 @@ function validateClips(clips){
  }
  return out;
 }
-const SAFE_HEX_RE=/^#[0-9a-f]{6}$/i;
-const BAD_PROP_KEYS=new Set(['__proto__','constructor','prototype','toString','valueOf']);
 function cleanSafeToken(v,maxLen=24){const s=String(v||'').replace(/[^\w-]/g,'').slice(0,maxLen);return !s||BAD_PROP_KEYS.has(s)?'':s;}
 export function validateStyleParams(sp){
  if(!sp||typeof sp!=='object')return null;
@@ -638,6 +656,37 @@ function validateWorld(w){
  if(w.hurt!==undefined)out.hurt=w.hurt==='knockback'?'knockback':'respawn';
  if(VISUAL_STYLES.indexOf(w.style)>=0&&w.style!=='planetfolk')out.style=w.style;
  const sp=validateStyleParams(w.styleParams);if(sp)out.styleParams=sp;
+ if(SKYBOX_PRESETS.indexOf(w.skybox)>=0&&w.skybox!=='auto')out.skybox=w.skybox;
+ if(w.batching===false)out.batching=false;
+ if(w.perfHud===true)out.perfHud=true;
+ return out;
+}
+function validateControls(c){
+ if(!c||typeof c!=='object'||Array.isArray(c))return null;
+ const keys=Object.keys(c);
+ if(!keys.length)return null;
+ const layout=CONTROL_LAYOUTS.indexOf(c.layout)>=0?c.layout:'dpad';
+ const out={layout};
+ if(c.opacity!==undefined)out.opacity=Math.round(num(c.opacity,1,.25,1)*100)/100;
+ if(c.scale!==undefined)out.scale=Math.round(num(c.scale,1,.75,1.35)*100)/100;
+ if(c.buttons&&typeof c.buttons==='object'&&!Array.isArray(c.buttons)){
+  const btns={};let btnCount=0;
+  for(let i=0;i<CONTROL_SLOTS.length;i++){
+   const slot=CONTROL_SLOTS[i];
+   if(!has_(c.buttons,slot))continue;
+   const raw=c.buttons[slot];
+   if(!raw||typeof raw!=='object')continue;
+   const b={};let hasProp=false;
+   if(typeof raw.icon==='string'&&raw.icon.trim()){b.icon=Array.from(raw.icon.replace(/[<>]/g,'').trim()).slice(0,8).join('');if(b.icon)hasProp=true;}
+   if(typeof raw.label==='string'&&raw.label.trim()){b.label=Array.from(raw.label.replace(/[<>]/g,'').trim()).slice(0,12).join('');if(b.label)hasProp=true;}
+   if(typeof raw.color==='string'&&SAFE_HEX_RE.test(raw.color)){b.color=raw.color.toLowerCase();hasProp=true;}
+   if(typeof raw.assetId==='string'&&/^[a-z0-9_-]{1,60}$/i.test(raw.assetId)){b.assetId=raw.assetId;hasProp=true;}
+   if(raw.visible===true||raw.visible===false||raw.visible==='auto'){b.visible=raw.visible;hasProp=true;}
+   if(hasProp){btns[slot]=b;btnCount++;}
+  }
+  if(btnCount>0)out.buttons=btns;
+ }
+ if(out.layout==='dpad'&&out.opacity===undefined&&out.scale===undefined&&!out.buttons&&c.layout===undefined)return null;
  return out;
 }
 function validateVars(list){
@@ -655,16 +704,21 @@ export function validateProject(raw){
  const r=src.rules&&typeof src.rules==='object'?src.rules:{};
  const rules={lives:Math.round(num(r.lives,3,1,10)),timeLimit:num(r.timeLimit,0,0,600),targetScore:num(r.targetScore,5,0,100)};
  if(SCORE_MODES.indexOf(r.scoreMode)>=0)rules.scoreMode=r.scoreMode;
+ if(r.laps!==undefined&&r.laps!==null&&r.laps!==''&&Number.isFinite(Number(r.laps)))rules.laps=Math.round(num(r.laps,3,1,20));
  const vars=validateVars(src.vars);
  const sceneIds=new Set(),objectIds=new Set();
  const scenes=src.scenes.map(s=>{
   if(!s||!Array.isArray(s.objects)||s.objects.length>LIMITS.objectsPerScene)throw new Error('Each scene can hold up to 200 objects.');
   const map=normalizeMap(s.map,s.theme),limit=bounds({map},.1);
-  const id=typeof s.id==='string'&&!sceneIds.has(s.id)?s.id:uid();sceneIds.add(id);
+  const wShape=map.worldShape||'flat';
+  const hasChunks=!!(map.chunks&&Object.keys(map.chunks).length>0);
+  const yMin=wShape==='planet'?-64:wShape==='infinite'?-16:(wShape==='large'||hasChunks)?-8:0;
+  const yMax=wShape==='planet'?64:wShape==='infinite'?48:wShape==='large'?32:20;
+  const id=typeof s.id==='string'&&s.id&&s.id.length<=64&&!BAD_PROP_KEYS.has(s.id)&&!sceneIds.has(s.id)?s.id:uid();sceneIds.add(id);
   const story=s.story&&typeof s.story==='object'?s.story:{};
-  const out={id,map,name:String(s.name||'My world').slice(0,50),theme:SCENE_THEMES.indexOf(s.theme)>=0?s.theme:'forest',transition:TRANSITIONS.indexOf(s.transition)>=0?s.transition:'fade',story:{title:String(story.title||'Hello!').slice(0,100),text:String(story.text||'Your story starts here.').slice(0,1500),choices:(Array.isArray(story.choices)?story.choices:[{text:'Explore',target:'close'}]).slice(0,4).map(c=>({text:String(c.text||'Continue').slice(0,80),target:String(c.target||'close')}))},objects:s.objects.filter(o=>o&&KINDS.indexOf(o.kind)>=0).map(o=>{
-   const oid=typeof o.id==='string'&&!objectIds.has(o.id)?o.id:uid();objectIds.add(oid);
-   const obj=Object.assign(object(o.kind),{id:oid,name:String(o.name||o.kind).slice(0,50),x:num(o.x,0,limit.minX,limit.maxX),z:num(o.z,0,limit.minZ,limit.maxZ),y:num(o.y,0,0,20),scale:num(o.scale,1,.2,3),rotation:num(o.rotation,0,-100,100),color:/^#[0-9a-f]{6}$/i.test(o.color)?o.color:'#50ddeb',visible:o.visible!==false,billboard:BILLBOARDS.indexOf(o.billboard)>=0?o.billboard:'upright',assetId:String(o.assetId||''),soundId:String(o.soundId||''),path:(Array.isArray(o.path)?o.path:[]).slice(0,LIMITS.pathPoints).map(pt=>({x:num(pt.x,0,limit.minX,limit.maxX),z:num(pt.z,0,limit.minZ,limit.maxZ),y:num(pt.y,0,0,20)})),behaviors:(Array.isArray(o.behaviors)?o.behaviors:[]).filter(b=>b&&BEHAVIOR_PARAMS[b.type]).slice(0,LIMITS.behaviorsPerObject).map(validateBehavior)});
+  const out={id,map,name:String(s.name||'My world').slice(0,50),theme:SCENE_THEMES.indexOf(s.theme)>=0?s.theme:'forest',transition:TRANSITIONS.indexOf(s.transition)>=0?s.transition:'fade',story:{title:String(story.title||'Hello!').slice(0,100),text:String(story.text||'Your story starts here.').slice(0,1500),choices:(Array.isArray(story.choices)?story.choices:[{text:'Explore',target:'close'}]).filter(c=>c&&typeof c==='object').slice(0,4).map(c=>({text:String(c.text||'Continue').slice(0,80),target:String(c.target||'close')}))},objects:s.objects.filter(o=>o&&KINDS.indexOf(o.kind)>=0).map(o=>{
+   const oid=typeof o.id==='string'&&o.id&&o.id.length<=64&&!BAD_PROP_KEYS.has(o.id)&&!objectIds.has(o.id)?o.id:uid();objectIds.add(oid);
+   const obj=Object.assign(object(o.kind),{id:oid,name:String(o.name||o.kind).slice(0,50),x:num(o.x,0,limit.minX,limit.maxX),z:num(o.z,0,limit.minZ,limit.maxZ),y:num(o.y,0,yMin,yMax),scale:num(o.scale,1,.2,3),rotation:num(o.rotation,0,-100,100),color:/^#[0-9a-f]{6}$/i.test(o.color)?o.color:'#50ddeb',visible:o.visible!==false,billboard:BILLBOARDS.indexOf(o.billboard)>=0?o.billboard:'upright',assetId:String(o.assetId||''),soundId:String(o.soundId||''),path:(Array.isArray(o.path)?o.path:[]).filter(pt=>pt&&typeof pt==='object').slice(0,LIMITS.pathPoints).map(pt=>({x:num(pt.x,0,limit.minX,limit.maxX),z:num(pt.z,0,limit.minZ,limit.maxZ),y:num(pt.y,0,yMin,yMax)})),behaviors:(Array.isArray(o.behaviors)?o.behaviors:[]).filter(b=>b&&BEHAVIOR_PARAMS[b.type]).slice(0,LIMITS.behaviorsPerObject).map(validateBehavior)});
    if(o.group!==undefined){const g=cleanGroup(o.group);if(g)obj.group=g;}
    if(o.hp!==undefined)obj.hp=Math.round(num(o.hp,3,1,99));
    if(o.value!==undefined)obj.value=num(o.value,1,0,100);
@@ -674,6 +728,8 @@ export function validateProject(raw){
    if(Array.isArray(o.logic)&&o.logic.length){const lRules=validateRules(o.logic,{max:LIMITS.rulesPerObject});if(lRules.length)obj.logic=lRules;}
    return obj;})};
   if(WEATHER.indexOf(s.weather)>=0)out.weather=s.weather;
+  if(SKYBOX_PRESETS.indexOf(s.skybox)>=0&&s.skybox!=='auto')out.skybox=s.skybox;
+  if(s.totalLaps!==undefined&&s.totalLaps!==null&&s.totalLaps!==''&&Number.isFinite(Number(s.totalLaps)))out.totalLaps=Math.round(num(s.totalLaps,3,1,20));
   if(s.timeOfDay!==undefined&&s.timeOfDay!==null&&Number.isFinite(Number(s.timeOfDay)))out.timeOfDay=num(s.timeOfDay,12,0,24);
   if(s.goal&&typeof s.goal==='object')out.goal={score:s.goal.score===null||s.goal.score===undefined?null:num(s.goal.score,0,0,100)};
   if(Array.isArray(s.logic)&&s.logic.length){const lRules=validateRules(s.logic,{max:LIMITS.rulesPerScene});if(lRules.length)out.logic=lRules;}
@@ -682,7 +738,7 @@ export function validateProject(raw){
  const p={
   format:'soulcode',
   version:2,
-  id:typeof src.id==='string'?src.id:uid(),
+  id:typeof src.id==='string'&&src.id&&src.id.length<=64&&!BAD_PROP_KEYS.has(src.id)?src.id:uid(),
   name:String(src.name||'My game').slice(0,60),
   genre:STARTER_IDS.indexOf(src.genre)>=0?src.genre:'blank',
   mode,
@@ -695,8 +751,10 @@ export function validateProject(raw){
   music:typeof src.music==='string'?src.music.slice(0,80):null,
   updated:Number.isFinite(Number(src.updated))?Number(src.updated):Date.now()
  };
+ const controls=validateControls(src.controls);
  if(LANGS.indexOf(src.lang)>=0)p.lang=src.lang;
  if(vars)p.vars=vars;
+ if(controls)p.controls=controls;
  return p;
 }
 export const migrateProject=validateProject;

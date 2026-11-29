@@ -82,6 +82,11 @@ const paths = {
   cards: 'M4 5h13v10H4Zm3 4h13v10H7Z',
   home: 'm3 11 9-8 9 8v9H3v-9Zm6 9v-6h6v6',
   trophy: 'M7 4h10v5a5 5 0 0 1-10 0V4Zm-3 1h3v3a3 3 0 0 1-3-3Zm13 0h3a3 3 0 0 1-3 3V5Zm-5 9v4m-4 2h8',
+  planet: 'M12 19a7 7 0 1 0 0-14 7 7 0 0 0 0 14ZM3 15c2.5 2 15.5-4 18-6',
+  mountain: 'm3 19 6.5-11 4.5 7 3-4.5L21 19H3Z',
+  gamepad2: 'M6 8h12a4 4 0 0 1 3.8 5.2l-1.3 4.2a2.5 2.5 0 0 1-4.3.8L14.5 16h-5l-1.7 2.2a2.5 2.5 0 0 1-4.3-.8L2.2 13.2A4 4 0 0 1 6 8Zm2 4h3m-1.5-1.5v3m6.5-2h.01M17 13h.01',
+  eye2: 'M3 7V5a2 2 0 0 1 2-2h2m10 0h2a2 2 0 0 1 2 2v2m0 10v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M5 12s3-5 7-5 7 5 7 5-3 5-7 5-7-5-7-5Zm9 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0',
+  infinity: 'M18.2 8c5.1 0 5.1 8 0 8-5.1 0-7.1-8-12.7-8-4.6 0-4.6 8 0 8 5.6 0 7.6-8 12.7-8Z',
 };
 
 export const ICON_PATHS = paths;
@@ -92,7 +97,7 @@ export function icon(name, cls = '') {
 }
 
 export function esc(v) {
-  return String(v ?? '').replace(/[&<>"']/g, (c) => ({
+  return String(v === null || v === undefined ? '' : v).replace(/[&<>"']/g, (c) => ({
     '&': '&amp;',
     '<': '&lt;',
     '>': '&gt;',
@@ -101,8 +106,39 @@ export function esc(v) {
   }[c]));
 }
 
-// Returns array of vector shape primitives in 80x80 viewBox for all 42 KINDS
+// Returns array of vector shape primitives in 80x80 viewBox for all 44 KINDS
 function kindShapes(kind, color = '#5cdeed') {
+  if (kind === 'explorer') {
+    return [
+      { t: 'ellipse', cx: 40, cy: 70, rx: 19, ry: 5, fill: '#000000', op: 0.2 },
+      // Expedition backpack + bedroll peeking behind shoulders
+      { t: 'rect', x: 18, y: 40, w: 44, h: 20, rx: 6, fill: '#8c6239' },
+      { t: 'rect', x: 22, y: 36, w: 36, h: 7, rx: 3.5, fill: '#ffd166' },
+      // Boots / legs
+      { t: 'rect', x: 29, y: 60, w: 8, h: 10, rx: 3, fill: '#5b3f2b' },
+      { t: 'rect', x: 43, y: 60, w: 8, h: 10, rx: 3, fill: '#5b3f2b' },
+      // Emerald traveler coat / tunic
+      { t: 'path', d: 'M25 42h30l4 21H21Z', fill: color },
+      { t: 'rect', x: 24, y: 51, w: 32, h: 4, rx: 1.5, fill: '#6d4c33' },
+      { t: 'rect', x: 37, y: 50, w: 6, h: 6, rx: 1.5, fill: '#ffd166' },
+      // Sleeved arms
+      { t: 'path', d: 'M24 46l-6 11m38-11 6 11', stroke: color, sw: 7, cap: 'round' },
+      // Coral scarf + fluttering tail
+      { t: 'rect', x: 25, y: 39, w: 30, h: 7, rx: 3.5, fill: '#ff6f59' },
+      { t: 'path', d: 'M46 44q10 3 13 11l-7 3q-4-6-8-10Z', fill: '#ff6f59' },
+      // Warm friendly head & face
+      { t: 'circle', cx: 40, cy: 31, r: 12, fill: '#ffe1be' },
+      { t: 'circle', cx: 35, cy: 31, r: 2.2, fill: '#222b38' },
+      { t: 'circle', cx: 45, cy: 31, r: 2.2, fill: '#222b38' },
+      { t: 'circle', cx: 31, cy: 34, r: 2.2, fill: '#ff9ca6', op: 0.65 },
+      { t: 'circle', cx: 49, cy: 34, r: 2.2, fill: '#ff9ca6', op: 0.65 },
+      { t: 'path', d: 'M37 36q3 3 6 0', stroke: '#7a4938', sw: 1.8, cap: 'round' },
+      // Warm traveler brimmed hat + ribbon
+      { t: 'ellipse', cx: 40, cy: 23, rx: 22, ry: 5.5, fill: '#d68942' },
+      { t: 'path', d: 'M26 23c1-11 7-15 14-15s13 4 14 15Z', fill: '#e59a52' },
+      { t: 'rect', x: 27, y: 18, w: 26, h: 4.5, rx: 2, fill: '#d9534f' },
+    ];
+  }
   if (kind === 'hero' || kind === 'npc') {
     return [
       { t: 'ellipse', cx: 40, cy: 68, rx: 18, ry: 5, fill: '#000000', op: 0.2 },
@@ -450,7 +486,9 @@ function shapeToSvg(s) {
   const fill = ` fill="${s.fill || 'none'}"`;
   const stroke = s.stroke ? ` stroke="${s.stroke}" stroke-width="${s.sw || 2}"${s.cap ? ` stroke-linecap="${s.cap}"` : ''}` : '';
   if (s.t === 'ellipse') {
-    const tr = s.rot ? ` transform="rotate(${s.rot} ${s.ox ?? s.cx} ${s.oy ?? s.cy})"` : '';
+    const ox = s.ox !== undefined && s.ox !== null ? s.ox : s.cx;
+    const oy = s.oy !== undefined && s.oy !== null ? s.oy : s.cy;
+    const tr = s.rot ? ` transform="rotate(${s.rot} ${ox} ${oy})"` : '';
     return `<ellipse cx="${s.cx}" cy="${s.cy}" rx="${s.rx}" ry="${s.ry}"${fill}${stroke}${op}${tr}/>`;
   }
   if (s.t === 'rect') {

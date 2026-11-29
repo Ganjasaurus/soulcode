@@ -20,6 +20,16 @@ export function allowPointerLock() {
   return false;
 }
 
+export function isCursorLocked() {
+  return false;
+}
+
+export function lockCursor() {
+  return false;
+}
+
+export function unlockCursor() {}
+
 export function allowContextMenu() {
   return false;
 }

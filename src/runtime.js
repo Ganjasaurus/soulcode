@@ -5,16 +5,27 @@
 // - RedNote safe: HUD clears --cap-b / --safe-t / --safe-b, integrates xhsSdk haptics/gyro/wakelock/leaderboard via getPlatform()
 
 import { Simulation } from './simulation.js';
-import { has, clamp } from './model.js';
+import { has, behavior, clamp } from './model.js';
+import { rodriguesRotate, tangentBasisFromCam } from './world-geo.js';
 import { Renderer } from './renderer.js';
 import { esc } from './art.js';
 import {
   EVENT_SFX,
   KEY_COLORS,
+  CONTROL_LAYOUTS,
+  CONTROL_SLOTS,
+  PHYSICS,
   getPlatform,
   createRegisteredSoundPlayer,
 } from './contracts.js';
-import { audio as registerConsoleAudio } from './console-kit.js';
+import {
+  audio as registerConsoleAudio,
+  allowPointerLock,
+  allowContextMenu,
+  isCursorLocked,
+  lockCursor,
+  unlockCursor,
+} from './console-kit.js';
 import { renderTranslate } from './i18n/render.js';
 
 export const playerStyles = [
@@ -22,6 +33,7 @@ export const playerStyles = [
   '.game-hud > * + *{margin-left:8px}',
   '.hud-pill{padding:9px 14px;border:1px solid rgba(91,188,197,0.22);border-radius:12px;background:rgba(16,30,43,0.86);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);white-space:nowrap}',
   '.hud-pill[hidden]{display:none}',
+  '.hud-race{color:#ffe680;border-color:rgba(255,209,102,0.42);font-variant-numeric:tabular-nums}',
   '.hud-spacer{flex:1}',
   '.hud-boss{position:absolute;top:calc(var(--cap-b,calc(var(--safe-t,0px) + 16px)) + 48px);left:50%;transform:translateX(-50%);width:86%;max-width:340px;padding:7px 12px;border-radius:12px;background:rgba(20,16,34,0.88);border:1px solid rgba(255,112,140,0.45);color:#ffeef2;font:600 12px system-ui,sans-serif;z-index:8;pointer-events:none}',
   '.hud-boss[hidden]{display:none}',
@@ -38,27 +50,72 @@ export const playerStyles = [
   '.game-card button{display:block;background:#4cdef1;border:2px solid transparent;border-radius:12px;padding:13px 18px;width:100%;min-height:46px;color:#10313b;font:700 14px system-ui,sans-serif;cursor:pointer;margin-top:10px;outline:none}',
   '.game-card button.secondary{background:#263847;color:#d4eff6}',
   '.game-card button.pad-focus,.game-card button:focus{border-color:#ffd54a;box-shadow:0 0 0 3px rgba(255,213,74,0.35)}',
-  '.touch-controls{position:absolute;bottom:calc(var(--safe-b,0px) + 28px);left:20px;right:20px;display:flex;justify-content:space-between;align-items:flex-end;pointer-events:none;z-index:10;opacity:0.62}',
+  '.touch-controls{position:absolute;bottom:calc(var(--safe-b,0px) + 24px);left:20px;right:20px;display:flex;justify-content:space-between;align-items:flex-end;pointer-events:none;z-index:10;opacity:0.68;touch-action:none;-webkit-user-select:none;user-select:none}',
   '.touch-controls:hover{opacity:1}',
-  '.touch-controls .dpad{display:grid;grid-template-columns:repeat(3,46px);grid-template-rows:repeat(2,44px);grid-gap:5px}',
-  '.touch-controls button{pointer-events:auto;background:rgba(34,56,72,0.82);border:1px solid rgba(136,217,232,0.38);color:#effaff;font:700 19px system-ui,sans-serif;border-radius:12px;touch-action:none;-webkit-user-select:none;user-select:none;min-width:44px;min-height:44px}',
+  '.touch-controls.studio-preview{display:flex!important;pointer-events:none;z-index:4}',
+  '.touch-controls.studio-preview button,.touch-controls.studio-preview .touch-stick{pointer-events:none}',
+  '.touch-controls.studio-preview button:disabled{opacity:1}',
+  '.touch-controls [hidden]{display:none}',
+  '.touch-left{transform-origin:left bottom;display:flex;flex-direction:column;align-items:flex-start}',
+  '.touch-right{transform-origin:right bottom;display:flex;align-items:flex-end;margin-left:auto}',
+  '.touch-controls.layout-dpad > .actions,.touch-controls:not(.layout-rpg-bar):not(.layout-arcade) .touch-right{max-width:calc(100% - 144px)}',
+  '.touch-controls.layout-minimal .touch-left:empty{display:none}',
+  '.touch-dpad-extra{display:flex;flex-wrap:wrap;align-items:flex-end;max-width:104px;margin:0 0 6px -4px}',
+  '.touch-dpad-extra:last-child{margin-bottom:0}',
+  '.touch-dpad-extra > button{margin:4px 0 0 4px}',
+  '.touch-controls .dpad{transform-origin:left bottom;display:grid;grid-template-columns:repeat(3,46px);grid-template-rows:repeat(2,44px);grid-gap:5px;pointer-events:none}',
+  '.touch-controls .dpad-arcade{display:grid;grid-template-columns:repeat(3,44px);grid-template-rows:repeat(2,42px);grid-gap:4px;pointer-events:none}',
+  '.touch-stick{position:relative;width:112px;height:112px;border-radius:50%;background:rgba(24,42,56,0.72);border:1.5px solid rgba(136,217,232,0.42);pointer-events:auto;touch-action:none;-webkit-user-select:none;user-select:none;box-shadow:inset 0 2px 10px rgba(0,0,0,0.35)}',
+  '.touch-stick.cozy-stick{background:rgba(36,52,58,0.68);border-color:rgba(255,220,168,0.45)}',
+  '.touch-stick-nub{position:absolute;left:50%;top:50%;width:46px;height:46px;margin-left:-23px;margin-top:-23px;border-radius:50%;background:rgba(122,226,245,0.9);border:1.5px solid #e8fcff;box-shadow:0 4px 12px rgba(0,0,0,0.38);pointer-events:none}',
+  '.touch-stick.cozy-stick .touch-stick-nub{background:rgba(255,222,166,0.92);border-color:#fffaf0}',
+  '.touch-controls button{position:relative;overflow:hidden;pointer-events:auto;background:rgba(34,56,72,0.84);border:1.5px solid var(--btn-col,rgba(136,217,232,0.38));color:#effaff;font:700 18px system-ui,sans-serif;border-radius:12px;touch-action:none;-webkit-user-select:none;user-select:none;min-width:44px;min-height:44px;display:inline-flex;flex-direction:column;align-items:center;justify-content:center;padding:2px}',
+  '.touch-controls button.has-col{box-shadow:0 0 12px rgba(0,0,0,0.32),inset 0 0 0 1px rgba(255,255,255,0.12)}',
+  '.touch-btn-ico{line-height:1;pointer-events:none}',
+  '.touch-btn-lbl{display:block;font-size:9px;font-weight:700;line-height:1.05;margin-top:2px;color:#d8f3ff;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;pointer-events:none}',
+  '.touch-btn-img{width:26px;height:26px;flex-shrink:0;object-fit:contain;pointer-events:none}',
+  '.touch-controls button.has-lbl .touch-btn-img{width:22px;height:22px}',
+  '.touch-controls .actions .touch-action.has-lbl .touch-btn-img,.touch-controls .actions-cozy .touch-action.has-lbl .touch-btn-img{width:26px;height:26px}',
+  '.touch-btn-sheet{display:block;flex-shrink:0;background-position:0 50%;background-repeat:no-repeat}',
+  '.touch-btn-img.pixelated{image-rendering:-webkit-optimize-contrast;image-rendering:pixelated}',
+  '.touch-controls .cd-fill{position:absolute;left:0;right:0;bottom:0;height:0%;background:rgba(8,16,24,0.68);pointer-events:none}',
   '.touch-controls .touch-action{height:60px;width:60px}',
   '.touch-controls .touch-interact{height:46px;width:46px;margin-right:8px}',
+  '.touch-controls .touch-interact[hidden]{display:none}',
   '.touch-controls .touch-dash{height:46px;width:46px;margin-right:8px}',
   '.touch-controls .touch-dash[hidden]{display:none}',
-  '.touch-controls .touch-attack,.touch-controls .touch-parry{height:46px;width:46px;margin-right:8px}',
-  '.touch-controls .touch-attack[hidden],.touch-controls .touch-parry[hidden]{display:none}',
+  '.touch-controls .touch-attack,.touch-controls .touch-parry,.touch-controls .touch-spell{height:46px;width:46px;margin-right:8px}',
+  '.touch-controls .touch-attack[hidden],.touch-controls .touch-parry[hidden],.touch-controls .touch-spell[hidden]{display:none}',
   '.touch-controls .up{grid-column:2}',
   '.touch-controls .left{grid-row:2}',
   '.touch-controls .down{grid-row:2}',
   '.touch-controls .right{grid-row:2}',
-  '.touch-controls .actions{display:flex;align-items:flex-end}',
+  '.touch-controls .actions{transform-origin:right bottom;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:flex-end;align-content:flex-end;max-width:204px}',
+  '.touch-controls .actions > button,.touch-controls .actions-cozy > button{margin:6px 0 0 8px}',
+  '.touch-controls .actions-arc button{border-radius:50%}',
+  '.touch-controls .actions-arc .touch-action{height:64px;width:64px}',
+  '.touch-controls .actions-cozy{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:flex-end;align-content:flex-end;max-width:204px}',
+  '.touch-controls .actions-cozy .touch-action{height:64px;width:64px;border-radius:50%;background:rgba(46,78,86,0.88);border-color:var(--btn-col,rgba(255,222,166,0.58))}',
+  '.touch-controls .actions-cozy .touch-interact{border-radius:22px;padding:0 12px;width:auto;min-width:48px}',
+  '.touch-controls .actions-diamond{display:grid;grid-template-columns:repeat(3,44px);grid-template-rows:repeat(3,42px);grid-gap:3px;align-items:center;justify-items:center}',
+  '.touch-controls .actions-diamond button{width:44px;height:44px;margin:0;border-radius:50%;font-size:15px}',
+  '.touch-controls .actions-diamond .dia-top{grid-column:2;grid-row:1}',
+  '.touch-controls .actions-diamond .dia-left{grid-column:1;grid-row:2}',
+  '.touch-controls .actions-diamond .dia-right{grid-column:3;grid-row:2}',
+  '.touch-controls .actions-diamond .dia-bot{grid-column:2;grid-row:3}',
+  '.touch-controls.layout-rpg-bar .touch-right{flex-direction:column;align-items:flex-end}',
+  '.touch-controls .rpg-upper-row{display:flex;align-items:center;justify-content:flex-end;min-height:44px;margin-bottom:6px}',
+  '.touch-controls .rpg-upper-row button{width:44px;height:44px;margin:0;border-radius:12px}',
+  '.touch-controls .rpg-upper-row > button + button{margin-left:6px}',
+  '.touch-controls .actions-rpg{display:flex;align-items:center;padding:4px;border-radius:14px;background:rgba(14,26,38,0.72);border:1px solid rgba(126,214,236,0.25)}',
+  '.touch-controls .actions-rpg button{width:44px;height:44px;margin:0;border-radius:10px;font-size:16px}',
+  '.touch-controls .actions-rpg > button + button{margin-left:4px}',
   '.game-note{position:absolute;left:50%;top:calc(var(--cap-b,calc(var(--safe-t,0px) + 16px)) + 52px);transform:translateX(-50%);background:#172d3e;color:#c1f5ff;padding:11px 16px;border:1px solid rgba(84,205,219,0.42);border-radius:12px;z-index:11;font:13px system-ui,sans-serif;text-align:center;max-width:88%}',
   '.game-note[hidden]{display:none}',
   '.hud-remix-btn{pointer-events:auto;cursor:pointer;background:#4cdef1;color:#0f2e3a;border:1px solid #96f3ff;font-weight:800}',
   '.game-speech{position:absolute;z-index:13;width:88%;max-width:340px;padding:12px 14px;border-radius:16px;background:rgba(16,30,42,0.95);border:1.5px solid rgba(114,228,248,0.55);color:#effaff;font:14px system-ui,sans-serif;box-shadow:0 14px 40px rgba(0,0,0,0.48)}',
   '.game-speech[hidden]{display:none}',
-  '.game-speech.docked{left:50%;bottom:calc(var(--safe-b,0px) + 128px);transform:translateX(-50%)}',
+  '.game-speech.docked{left:50%;bottom:calc(var(--safe-b,0px) + 150px);transform:translateX(-50%)}',
   '.game-speech-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;font-size:12px;font-weight:800;color:#72e7f7}',
   '.game-speech-text{margin:0;line-height:1.5;min-height:22px;color:#eaf8ff;word-break:break-word;cursor:pointer}',
   '.game-speech-choices{display:flex;flex-direction:column;margin-top:8px}',
@@ -70,9 +127,11 @@ export const playerStyles = [
   '.game-floats{position:absolute;top:0;right:0;bottom:0;left:0;pointer-events:none;z-index:10;overflow:hidden}',
   '.game-float-num{position:absolute;font:800 15px system-ui,sans-serif;text-shadow:0 2px 6px rgba(0,0,0,0.75);white-space:nowrap;transform:translate(-50%,-50%)}',
   '@media (pointer:fine) and (min-width:900px){.touch-controls{display:none}}',
-  '@media (max-width:899px), (pointer:coarse){.game-hint{bottom:calc(var(--safe-b,0px) + 136px);font-size:11px;padding:7px 12px}}',
+  '@media (max-width:899px), (pointer:coarse){.game-hint{bottom:calc(var(--safe-b,0px) + 136px);font-size:11px;padding:7px 12px}.player-ui .game-hint,.player-ui .game-speech.docked{bottom:calc(var(--safe-b,0px) + 150px)}}',
+  '@media (max-width:420px){.touch-controls,.touch-controls.layout-rpg-bar{left:12px;right:12px}.touch-controls .touch-stick,.touch-controls.layout-rpg-bar .touch-stick{width:104px;height:104px}.touch-controls .dpad{grid-template-columns:repeat(3,42px);grid-template-rows:repeat(2,42px);grid-gap:4px}.touch-controls .dpad button{min-width:42px;min-height:42px;width:42px;height:42px;font-size:16px}.touch-controls .dpad-arcade{grid-template-columns:repeat(3,38px);grid-template-rows:repeat(2,38px);grid-gap:3px}.touch-controls .dpad-arcade button{min-width:38px;min-height:38px;width:38px;height:38px;font-size:14px}.touch-controls.layout-arcade .touch-right > button{min-width:38px;min-height:38px;width:38px;height:38px;margin-right:4px;font-size:14px}.touch-controls .actions-diamond{grid-template-columns:repeat(3,38px);grid-template-rows:repeat(3,38px);grid-gap:3px}.touch-controls .actions-diamond button{min-width:38px;min-height:38px;width:38px;height:38px;font-size:13px}.touch-controls .actions,.touch-controls .actions-cozy{max-width:184px}.touch-controls .actions > button,.touch-controls .actions-cozy > button{margin:5px 0 0 6px}.touch-controls .actions .touch-interact,.touch-controls .actions .touch-dash,.touch-controls .actions .touch-attack,.touch-controls .actions .touch-parry,.touch-controls .actions .touch-spell,.touch-controls .actions-cozy .touch-parry,.touch-controls .actions-cozy .touch-spell,.touch-controls .actions-cozy .touch-attack,.touch-controls .actions-cozy .touch-dash{width:44px;height:44px}.touch-controls .actions .touch-action,.touch-controls .actions-arc .touch-action,.touch-controls .actions-cozy .touch-action{width:56px;height:56px}.touch-controls .actions-cozy .touch-interact{min-width:46px;height:44px;padding:0 10px}.player-ui .game-hint,.player-ui .game-speech.docked,.game-hint,.game-speech.docked{bottom:calc(var(--safe-b,0px) + 168px)}}',
   '@media (max-width:899px){.game-note,.hud-boss{top:calc(var(--cap-b,calc(var(--safe-t,0px) + 16px)) + 114px)}}',
-  '@media (max-width:600px){.hud-pill{padding:7px 10px;font-size:12px}.hud-title{min-width:0;max-width:110px;overflow:hidden;text-overflow:ellipsis}}',
+  '@media (max-width:600px){.game-hud{left:10px;right:10px;flex-wrap:wrap}.game-hud > * + *{margin-left:4px}.hud-pill{padding:5px 8px;font-size:11px;margin-bottom:4px}.hud-title{min-width:0;max-width:110px;overflow:hidden;text-overflow:ellipsis}}',
+  '@media (max-width:480px){.game-hud.has-race .hud-title,.game-hud.has-race .hud-spacer{display:none}.game-hud.has-race{justify-content:flex-end}}',
 ].join('');
 
 // ---------------------------------------------------------------------------
@@ -89,6 +148,7 @@ const BOOL_KEYS = [
   'action',
   'jump',
   'attack',
+  'spell',
   'dash',
   'parry',
   'interact',
@@ -105,6 +165,7 @@ function emptyChannel() {
     action: false,
     jump: false,
     attack: false,
+    spell: false,
     dash: false,
     parry: false,
     interact: false,
@@ -157,6 +218,7 @@ export function mergeInputChannels(channels) {
     action: Boolean(k.action || t.action || p.action),
     jump: Boolean(k.jump || t.jump || p.jump || k.action || t.action),
     attack: Boolean(k.attack || t.attack || p.attack),
+    spell: Boolean(k.spell || t.spell || p.spell),
     dash: Boolean(k.dash || t.dash || p.dash),
     parry: Boolean(k.parry || t.parry || p.parry),
     interact: Boolean(k.interact || t.interact || p.interact),
@@ -245,6 +307,7 @@ function applyPadChannelButtons(padChannel, raw, suppress, rx) {
   padChannel.action = effA || effRT;
   padChannel.jump = effA;
   padChannel.attack = effX || effRT;
+  padChannel.spell = effY;
   padChannel.dash = effB || effRB;
   padChannel.parry = effLT || effLB;
   padChannel.interact = effY || effX;
@@ -354,6 +417,313 @@ export function syncMuteButtonState(btn, muted, tFn) {
   btn.setAttribute('aria-pressed', muted ? 'true' : 'false');
 }
 
+function projectHasBehaviorAny(project, type) {
+  const scenes = (project && project.scenes) || [];
+  for (let i = 0; i < scenes.length; i++) {
+    const objs = scenes[i].objects || [];
+    for (let j = 0; j < objs.length; j++) {
+      if (has(objs[j], type)) return true;
+    }
+  }
+  return false;
+}
+
+function safeDataImageCssUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  const commaIdx = trimmed.indexOf(',');
+  if (commaIdx < 11) return '';
+  const head = trimmed.slice(0, commaIdx + 1);
+  if (!/^data:image\/[a-z0-9.+-]+(?:;[a-z0-9.=+-]+)*,$/i.test(head)) return '';
+  const body = trimmed.slice(commaIdx + 1);
+  if (/;base64,$/i.test(head)) {
+    const b64 = body.replace(/\s+/g, '');
+    return /^[A-Za-z0-9+/=]+$/.test(b64) ? (head + b64) : '';
+  }
+  const cleanBody = body.replace(/[\r\n]+/g, '').replace(/['"()\\<>]/g, (ch) => {
+    const hex = ch.charCodeAt(0).toString(16).toUpperCase();
+    return '%' + (hex.length < 2 ? '0' + hex : hex);
+  });
+  return head + cleanBody;
+}
+
+export function renderTouchControlsMarkup(project, tFn, opts) {
+  const tr = typeof tFn === 'function' ? tFn : (k) => renderTranslate('en', k);
+  const options = opts && typeof opts === 'object' ? opts : {};
+  const ctrl = (project && project.controls && typeof project.controls === 'object') ? project.controls : null;
+  const layout = (ctrl && CONTROL_LAYOUTS.indexOf(ctrl.layout) >= 0) ? ctrl.layout : 'dpad';
+  const opacity = (ctrl && ctrl.opacity !== undefined) ? clamp(Number(ctrl.opacity) || 1, 0.25, 1) : null;
+  const rawScale = (ctrl && ctrl.scale !== undefined) ? clamp(Number(ctrl.scale) || 1, 0.75, 1.35) : 1;
+  const btns = (ctrl && ctrl.buttons && typeof ctrl.buttons === 'object') ? ctrl.buttons : {};
+  const assets = (project && Array.isArray(project.assets)) ? project.assets : [];
+
+  const hasBeh = typeof options.hasBehavior === 'function'
+    ? options.hasBehavior
+    : (type) => projectHasBehaviorAny(project, type);
+
+  const showDash = hasBeh('dash');
+  const showAttack = hasBeh('melee');
+  const showParry = hasBeh('parry');
+  const showSpell = hasBeh('spell');
+
+  const slotVis = (slot, autoShow) => {
+    const sc = (CONTROL_SLOTS.indexOf(slot) >= 0 && btns[slot] && typeof btns[slot] === 'object') ? btns[slot] : null;
+    const visMode = sc && (sc.visible === true || sc.visible === false) ? sc.visible : 'auto';
+    return visMode === true ? true : visMode === false ? false : Boolean(autoShow);
+  };
+
+  const btnHtml = (slot, defIcon, ariaKey, cls, autoShow, defCol, withCd, ctxTalk) => {
+    const sc = (CONTROL_SLOTS.indexOf(slot) >= 0 && btns[slot] && typeof btns[slot] === 'object') ? btns[slot] : null;
+    const visMode = sc && (sc.visible === true || sc.visible === false) ? sc.visible : 'auto';
+    const isShown = visMode === true ? true : visMode === false ? false : Boolean(autoShow);
+    const col = (sc && typeof sc.color === 'string' && /^#[0-9a-f]{6}$/i.test(sc.color)) ? sc.color : (defCol || '');
+    const hasLbl = Boolean(sc && sc.label);
+    const isLargeAction = slot === 'action' && layout !== 'rpg-bar' && layout !== 'arcade';
+    const maxBox = (hasLbl && !isLargeAction) ? 22 : 26;
+    let inner = '';
+    if (sc && sc.assetId) {
+      const imgAsset = assets.find((a) => a && a.id === sc.assetId && a.kind === 'image' && a.src);
+      if (imgAsset) {
+        const nFrames = Math.max(1, Math.round(Number(imgAsset.frames) || 1));
+        const pxCls = imgAsset.pixelArt ? ' pixelated' : '';
+        const safeCssUrl = nFrames > 1 ? safeDataImageCssUrl(imgAsset.src) : '';
+        if (nFrames > 1 && safeCssUrl) {
+          const rawW = Number(imgAsset.width) > 0 ? Number(imgAsset.width) : 0;
+          const rawH = Number(imgAsset.height) > 0 ? Number(imgAsset.height) : 0;
+          const frameW = rawW > 0 ? (rawW / nFrames) : maxBox;
+          const frameH = rawH > 0 ? rawH : maxBox;
+          let boxW = maxBox;
+          let boxH = maxBox;
+          if (frameW > 0 && frameH > 0) {
+            if (frameW >= frameH) {
+              boxW = maxBox;
+              boxH = Math.max(1, Math.round((maxBox * (frameH / frameW)) * 10) / 10);
+            } else {
+              boxH = maxBox;
+              boxW = Math.max(1, Math.round((maxBox * (frameW / frameH)) * 10) / 10);
+            }
+          }
+          inner = '<span class="touch-btn-img touch-btn-sheet' + pxCls + '" style="width:' + boxW + 'px;height:' + boxH + 'px;background-image:url(\'' + esc(safeCssUrl) + '\');background-size:' + (nFrames * 100) + '% 100%" aria-hidden="true"></span>';
+        } else {
+          inner = '<img class="touch-btn-img' + pxCls + '" alt="" src="' + esc(imgAsset.src) + '">';
+        }
+      }
+    }
+    if (!inner) {
+      const ico = (sc && sc.icon) ? sc.icon : defIcon;
+      inner = '<span class="touch-btn-ico">' + esc(ico) + '</span>';
+    }
+    if (hasLbl) {
+      inner += '<small class="touch-btn-lbl">' + esc(sc.label) + '</small>';
+    }
+    if (withCd) {
+      inner += '<i class="cd-fill" data-cd="' + esc(slot) + '"></i>';
+    }
+    const styleStr = col ? ' style="--btn-col:' + esc(col) + '"' : '';
+    const colCls = (col ? ' has-col' : '') + (hasLbl ? ' has-lbl' : '');
+    const ctxAttr = (ctxTalk && visMode === 'auto') ? ' data-ctx-talk="1"' : '';
+    const hidAttr = isShown ? '' : ' hidden';
+    const prevAttr = options.studioPreview ? ' tabindex="-1" disabled' : '';
+    return '<button type="button" class="' + cls + colCls + '" data-key="' + esc(slot) + '"' + ctxAttr + hidAttr + prevAttr + styleStr + ' aria-label="' + esc(tr(ariaKey)) + '">' + inner + '</button>';
+  };
+
+  const forcedDirsHtml = () => {
+    const dirSpecs = [
+      ['up', '↑', 'hud.moveUp', 'up'],
+      ['left', '←', 'hud.moveLeft', 'left'],
+      ['down', '↓', 'hud.moveDown', 'down'],
+      ['right', '→', 'hud.moveRight', 'right'],
+    ];
+    const parts = [];
+    for (let i = 0; i < dirSpecs.length; i++) {
+      const ds = dirSpecs[i];
+      if (btns[ds[0]] && btns[ds[0]].visible === true) {
+        parts.push(btnHtml(ds[0], ds[1], ds[2], ds[3], true, '', false, false));
+      }
+    }
+    return parts.length ? ('<div class="touch-dpad-extra">' + parts.join('') + '</div>') : '';
+  };
+
+  const vw = Number(options.viewportWidth) > 0
+    ? Number(options.viewportWidth)
+    : (typeof window !== 'undefined' && Number(window.innerWidth) > 0 ? Number(window.innerWidth) : 0);
+  const dirsExtra = forcedDirsHtml();
+
+  let leftEstW = 104;
+  let rightEstW = 162;
+  if (layout === 'dpad') {
+    leftEstW = 134;
+    const nVis = [
+      slotVis('parry', showParry),
+      slotVis('spell', showSpell),
+      slotVis('attack', showAttack),
+      slotVis('dash', showDash),
+      slotVis('interact', true),
+      slotVis('action', true),
+    ].filter(Boolean).length;
+    rightEstW = nVis <= 1 ? 62 : nVis === 2 ? 112 : 162;
+  } else if (layout === 'arcade') {
+    leftEstW = 120;
+    rightEstW = 120 + (slotVis('parry', showParry) ? 42 : 0) + (slotVis('interact', true) ? 42 : 0);
+  } else if (layout === 'rpg-bar') {
+    leftEstW = 104;
+    const hasAnyCombat = showAttack || showSpell || showParry || showDash;
+    const visAb = [
+      slotVis('attack', hasAnyCombat ? showAttack : true),
+      slotVis('spell', hasAnyCombat ? showSpell : true),
+      slotVis('parry', showParry),
+      slotVis('dash', hasAnyCombat ? showDash : true),
+    ].filter(Boolean).length;
+    const mainAb = visAb > 3 ? 3 : visAb;
+    const nMain = mainAb + (slotVis('action', true) ? 1 : 0);
+    const nUpper = (slotVis('interact', true) ? 1 : 0) + (visAb > 3 ? visAb - 3 : 0);
+    rightEstW = Math.max(
+      nMain > 0 ? (10 + nMain * 44 + Math.max(0, nMain - 1) * 4) : 0,
+      nUpper > 0 ? (nUpper * 44 + Math.max(0, nUpper - 1) * 6) : 0
+    );
+  } else if (layout === 'minimal') {
+    leftEstW = dirsExtra ? 96 : 0;
+    const nVis = [
+      slotVis('parry', false),
+      slotVis('spell', false),
+      slotVis('attack', false),
+      slotVis('dash', false),
+      slotVis('interact', true),
+      slotVis('action', true),
+    ].filter(Boolean).length;
+    rightEstW = nVis <= 1 ? 62 : nVis === 2 ? 112 : 162;
+  } else {
+    leftEstW = 104;
+    rightEstW = 166;
+  }
+
+  let effectiveScale = rawScale;
+  if (vw > 0 && vw <= 420 && (leftEstW + rightEstW) > 0) {
+    const availW = Math.max(220, vw - (options.studioPreview ? 28 : 24));
+    const minGap = (leftEstW > 0 && rightEstW > 0) ? 12 : 0;
+    const maxFitScale = Math.max(0.75, Math.floor(((availW - minGap) / (leftEstW + rightEstW)) * 100) / 100);
+    effectiveScale = Math.min(rawScale, maxFitScale);
+  }
+
+  const scaleStyle = effectiveScale !== 1 ? ' style="transform:scale(' + effectiveScale.toFixed(2) + ')"' : '';
+  const rootStyle = opacity !== null ? ' style="opacity:' + opacity.toFixed(2) + '"' : '';
+  const previewCls = options.studioPreview ? ' studio-preview' : '';
+
+  if (layout === 'dpad') {
+    return [
+      '<div class="touch-controls layout-dpad' + previewCls + '"' + rootStyle + '>',
+      '<div class="dpad"' + scaleStyle + '>',
+      btnHtml('up', '↑', 'hud.moveUp', 'up', true, '', false, false),
+      btnHtml('left', '←', 'hud.moveLeft', 'left', true, '', false, false),
+      btnHtml('down', '↓', 'hud.moveDown', 'down', true, '', false, false),
+      btnHtml('right', '→', 'hud.moveRight', 'right', true, '', false, false),
+      '</div>',
+      '<div class="actions"' + scaleStyle + '>',
+      btnHtml('parry', '🛡', 'hud.parry', 'touch-parry', showParry, '', false, false),
+      btnHtml('spell', '🔥', 'hud.spell', 'touch-spell', showSpell, '', false, false),
+      btnHtml('attack', '⚔', 'hud.attack', 'touch-attack', showAttack, '', false, false),
+      btnHtml('dash', '»', 'hud.dash', 'touch-dash', showDash, '', false, false),
+      btnHtml('interact', 'E', 'hud.talk', 'touch-interact', true, '', false, false),
+      btnHtml('action', '✦', 'hud.action', 'touch-action', true, '', false, false),
+      '</div>',
+      '</div>',
+    ].join('');
+  }
+
+  let leftHtml = '';
+  let rightHtml = '';
+
+  if (layout === 'joystick') {
+    leftHtml = dirsExtra + '<div class="touch-stick" data-stick="1"><div class="touch-stick-nub"></div></div>';
+    rightHtml = [
+      '<div class="actions actions-arc">',
+      btnHtml('parry', '🛡', 'hud.parry', 'touch-parry', showParry, '', false, false),
+      btnHtml('spell', '🔥', 'hud.spell', 'touch-spell', showSpell, '', false, false),
+      btnHtml('attack', '⚔', 'hud.attack', 'touch-attack', showAttack, '', false, false),
+      btnHtml('dash', '»', 'hud.dash', 'touch-dash', showDash, '', false, false),
+      btnHtml('interact', 'E', 'hud.talk', 'touch-interact', true, '', false, false),
+      btnHtml('action', '✦', 'hud.action', 'touch-action', true, '', false, false),
+      '</div>',
+    ].join('');
+  } else if (layout === 'arcade') {
+    leftHtml = [
+      '<div class="dpad-arcade">',
+      btnHtml('up', '▲', 'hud.moveUp', 'up', true, '', false, false),
+      btnHtml('left', '◀', 'hud.moveLeft', 'left', true, '', false, false),
+      btnHtml('down', '▼', 'hud.moveDown', 'down', true, '', false, false),
+      btnHtml('right', '▶', 'hud.moveRight', 'right', true, '', false, false),
+      '</div>',
+    ].join('');
+    rightHtml = [
+      btnHtml('parry', '🛡', 'hud.parry', 'touch-parry', showParry, '#72b6ff', false, false),
+      btnHtml('interact', 'E', 'hud.talk', 'touch-interact', true, '', false, false),
+      '<div class="actions-diamond">',
+      btnHtml('spell', 'Y', 'hud.spell', 'dia-top touch-spell', showSpell || (!showAttack && !showDash), '#ffd166', false, false),
+      btnHtml('attack', 'X', 'hud.attack', 'dia-left touch-attack', showAttack || (!showSpell && !showDash), '#56ccf2', false, false),
+      btnHtml('dash', 'B', 'hud.dash', 'dia-right touch-dash', showDash || (!showAttack && !showSpell), '#ff6b8b', false, false),
+      btnHtml('action', 'A', 'hud.action', 'dia-bot touch-action', true, '#5be3a0', false, false),
+      '</div>',
+    ].join('');
+  } else if (layout === 'cozy') {
+    leftHtml = dirsExtra + '<div class="touch-stick cozy-stick" data-stick="1"><div class="touch-stick-nub"></div></div>';
+    rightHtml = [
+      '<div class="actions actions-cozy">',
+      btnHtml('interact', '💬', 'hud.talk', 'touch-interact cozy-talk', Boolean(options.studioPreview), '#ffd89c', false, true),
+      btnHtml('parry', '🛡', 'hud.parry', 'touch-parry', showParry, '', false, false),
+      btnHtml('spell', '🔥', 'hud.spell', 'touch-spell', showSpell, '', false, false),
+      btnHtml('attack', '⚔', 'hud.attack', 'touch-attack', showAttack, '', false, false),
+      btnHtml('dash', '»', 'hud.dash', 'touch-dash', showDash, '', false, false),
+      btnHtml('action', '✦', 'hud.action', 'touch-action', true, '#ffe29a', false, false),
+      '</div>',
+    ].join('');
+  } else if (layout === 'rpg-bar') {
+    leftHtml = dirsExtra + '<div class="touch-stick" data-stick="1"><div class="touch-stick-nub"></div></div>';
+    const hasAnyCombat = showAttack || showSpell || showParry || showDash;
+    const abilitySpecs = [
+      ['attack', '⚔', 'hud.attack', 'touch-attack', hasAnyCombat ? showAttack : true, '#ff9f68'],
+      ['spell', '🔥', 'hud.spell', 'touch-spell', hasAnyCombat ? showSpell : true, '#b388ff'],
+      ['parry', '🛡', 'hud.parry', 'touch-parry', showParry, '#72b6ff'],
+      ['dash', '»', 'hud.dash', 'touch-dash', hasAnyCombat ? showDash : true, '#7ef2c8'],
+    ];
+    const visibleAbilities = abilitySpecs.filter((sp) => slotVis(sp[0], sp[4]));
+    const hiddenAbilities = abilitySpecs.filter((sp) => !slotVis(sp[0], sp[4]));
+    const overflowCount = visibleAbilities.length > 3 ? (visibleAbilities.length - 3) : 0;
+    const upperAbilities = overflowCount > 0 ? visibleAbilities.slice(0, overflowCount) : [];
+    const mainAbilities = overflowCount > 0 ? visibleAbilities.slice(overflowCount) : visibleAbilities;
+    rightHtml = [
+      '<div class="rpg-upper-row">',
+      btnHtml('interact', '💬', 'hud.talk', 'touch-interact', Boolean(options.studioPreview), '', false, true),
+      upperAbilities.map((sp) => btnHtml(sp[0], sp[1], sp[2], sp[3], sp[4], sp[5], true, false)).join(''),
+      '</div>',
+      '<div class="actions-rpg">',
+      mainAbilities.map((sp) => btnHtml(sp[0], sp[1], sp[2], sp[3], sp[4], sp[5], true, false)).join(''),
+      hiddenAbilities.map((sp) => btnHtml(sp[0], sp[1], sp[2], sp[3], sp[4], sp[5], true, false)).join(''),
+      btnHtml('action', '✦', 'hud.action', 'touch-action', true, '#56e1f5', false, false),
+      '</div>',
+    ].join('');
+  } else {
+    // minimal (honoring any custom Always-show overrides)
+    leftHtml = dirsExtra;
+    rightHtml = [
+      '<div class="actions">',
+      btnHtml('parry', '🛡', 'hud.parry', 'touch-parry', false, '', false, false),
+      btnHtml('spell', '🔥', 'hud.spell', 'touch-spell', false, '', false, false),
+      btnHtml('attack', '⚔', 'hud.attack', 'touch-attack', false, '', false, false),
+      btnHtml('dash', '»', 'hud.dash', 'touch-dash', false, '', false, false),
+      btnHtml('interact', '💬', 'hud.talk', 'touch-interact', Boolean(options.studioPreview), '', false, true),
+      btnHtml('action', '✦', 'hud.action', 'touch-action', true, '', false, false),
+      '</div>',
+    ].join('');
+  }
+
+  return [
+    '<div class="touch-controls layout-' + layout + previewCls + '"' + rootStyle + '>',
+    '<div class="touch-left"' + scaleStyle + '>' + leftHtml + '</div>',
+    '<div class="touch-right"' + scaleStyle + '>' + rightHtml + '</div>',
+    '</div>',
+  ].join('');
+}
+
 // ---------------------------------------------------------------------------
 // GameSession Class
 // ---------------------------------------------------------------------------
@@ -419,6 +789,15 @@ export class GameSession {
     this._prevCreaturePos = new Map();
     this._spentChoices = new Set();
     this._dialogueState = null;
+    this._movePointerId = null;
+    this._lookPointerId = null;
+    this._mouseAttack = false;
+    this._mouseSpell = false;
+    this._prevGoalMet = false;
+    this._goalWasMet = false;
+    this._playerSteerAngle = 0;
+    this._lastSyncedPlAngle = undefined;
+    this._lastSecondYaw = 0;
 
     this.paused = false;
     this.muted = muted !== undefined ? Boolean(muted) : !project.sound;
@@ -430,15 +809,20 @@ export class GameSession {
     }
     this.destroyed = false;
 
-    const showDash = this._projectHasBehavior('dash');
-    const showAttack = this._projectHasBehavior('melee');
-    const showParry = this._projectHasBehavior('parry');
+    const hostWidth = (host && Number(host.clientWidth) > 0)
+      ? Number(host.clientWidth)
+      : (typeof window !== 'undefined' && Number(window.innerWidth) > 0 ? Number(window.innerWidth) : 0);
+    const touchHtml = renderTouchControlsMarkup(this.project, this.t, {
+      hasBehavior: (type) => this._projectHasBehavior(type),
+      viewportWidth: hostWidth,
+    });
     this.ui = document.createElement('div');
     this.ui.className = 'player-ui';
     this.ui.innerHTML = [
       '<div class="game-hud">',
       '<div class="hud-pill hud-title"></div>',
       '<div class="hud-spacer"></div>',
+      '<div class="hud-pill hud-race" hidden></div>',
       '<div class="hud-pill hud-keys" hidden></div>',
       '<div class="hud-pill hud-score"></div>',
       '<div class="hud-pill hud-hearts"></div>',
@@ -447,21 +831,7 @@ export class GameSession {
       '</div>',
       '<div class="hud-boss" hidden><div class="hud-boss-name"></div><div class="hud-boss-bar"><div class="hud-boss-fill" style="width:100%"></div></div></div>',
       '<div class="game-hint">' + esc(this._hintText()) + '</div>',
-      '<div class="touch-controls">',
-      '<div class="dpad">',
-      '<button type="button" class="up" data-key="up" aria-label="' + esc(this.t('hud.moveUp')) + '">↑</button>',
-      '<button type="button" class="left" data-key="left" aria-label="' + esc(this.t('hud.moveLeft')) + '">←</button>',
-      '<button type="button" class="down" data-key="down" aria-label="' + esc(this.t('hud.moveDown')) + '">↓</button>',
-      '<button type="button" class="right" data-key="right" aria-label="' + esc(this.t('hud.moveRight')) + '">→</button>',
-      '</div>',
-      '<div class="actions">',
-      '<button type="button" class="touch-parry" data-key="parry"' + (showParry ? '' : ' hidden') + ' aria-label="' + esc(this.t('hud.parry')) + '">🛡</button>',
-      '<button type="button" class="touch-attack" data-key="attack"' + (showAttack ? '' : ' hidden') + ' aria-label="' + esc(this.t('hud.attack')) + '">⚔</button>',
-      '<button type="button" class="touch-dash" data-key="dash"' + (showDash ? '' : ' hidden') + ' aria-label="' + esc(this.t('hud.dash')) + '">»</button>',
-      '<button type="button" class="touch-interact" data-key="interact" aria-label="' + esc(this.t('hud.talk')) + '">E</button>',
-      '<button type="button" class="touch-action" data-key="action" aria-label="' + esc(this.t('hud.action')) + '">✦</button>',
-      '</div>',
-      '</div>',
+      touchHtml,
       '<div class="game-flash"></div>',
       '<div class="game-floats"></div>',
       '<div class="game-overlay" hidden></div>',
@@ -477,6 +847,10 @@ export class GameSession {
     this.flashEl = this.ui.querySelector('.game-flash');
     this.floatsEl = this.ui.querySelector('.game-floats');
     this._floatPool = [];
+    this._stickEl = this.ui.querySelector('[data-stick]');
+    this._stickNub = this._stickEl ? this._stickEl.querySelector('.touch-stick-nub') : null;
+    this._ctxTalkBtns = Array.from(this.ui.querySelectorAll('[data-ctx-talk="1"]'));
+    this._cdEls = Array.from(this.ui.querySelectorAll('[data-cd]'));
 
     this.keymap = {
       q: 'turnLeft', Q: 'turnLeft',
@@ -489,6 +863,7 @@ export class GameSession {
       e: 'interact', E: 'interact', f: 'interact', F: 'interact',
       Shift: 'dash', k: 'dash', K: 'dash', x: 'dash', X: 'dash',
       j: 'attack', J: 'attack', z: 'attack', Z: 'attack',
+      u: 'spell', U: 'spell', i: 'spell', I: 'spell',
       c: 'parry', C: 'parry', l: 'parry', L: 'parry',
     };
 
@@ -499,6 +874,7 @@ export class GameSession {
         const nCh = ds.choiceBtns ? ds.choiceBtns.length : 0;
         if (e.key === 'Escape') {
           e.preventDefault();
+          this._exitPointerLock();
           this._closeDialogue();
           return;
         }
@@ -539,6 +915,7 @@ export class GameSession {
         return;
       }
       if (e.key === 'Escape') {
+        this._exitPointerLock();
         if (this._isPauseCard && !this.overlay.hidden) {
           this._closePauseCard();
           return;
@@ -589,35 +966,155 @@ export class GameSession {
     };
 
     this.blur = () => {
+      this._resetTouchStick();
+      this.lookDrag = null;
+      this._lookPointerId = null;
+      this._mouseAttack = false;
+      this._mouseSpell = false;
       clearChannel(this.channels.keyboard);
       clearChannel(this.channels.touch);
+    };
+
+    this._onGlobalPointerUp = (e) => {
+      if (!e || e.type === 'pointercancel') {
+        this._mouseAttack = false;
+        this._mouseSpell = false;
+        return;
+      }
+      if (e.button === 0) this._mouseAttack = false;
+      if (e.button === 2) this._mouseSpell = false;
+    };
+
+    this._onPointerLockChange = () => {
+      if (!this.renderer || !this.renderer.canvas || !isCursorLocked(this.renderer.canvas)) {
+        this._mouseAttack = false;
+        this._mouseSpell = false;
+      } else {
+        this.lookDrag = null;
+        this._lookPointerId = null;
+      }
+    };
+
+    this._onVisChange = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        this._exitPointerLock();
+        this.blur();
+      }
     };
 
     window.addEventListener('keydown', this.keydown);
     window.addEventListener('keyup', this.keyup);
     window.addEventListener('blur', this.blur);
+    window.addEventListener('pointerup', this._onGlobalPointerUp);
+    window.addEventListener('pointercancel', this._onGlobalPointerUp);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this._onVisChange);
+      document.addEventListener('pointerlockchange', this._onPointerLockChange);
+    }
 
     const touchBtns = this.ui.querySelectorAll('[data-key]');
     for (let i = 0; i < touchBtns.length; i++) {
       const b = touchBtns[i];
+      const slotKey = b.dataset.key;
       b.onpointerdown = (e) => {
         e.preventDefault();
+        e.stopPropagation();
         this._unlockAudio();
         this._dismissHint();
         try { b.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
-        this.channels.touch[b.dataset.key] = true;
-        if (!this.paused && this._tapLatch && Object.prototype.hasOwnProperty.call(this._tapLatch, b.dataset.key)) {
-          this._tapLatch[b.dataset.key] = true;
+        this.channels.touch[slotKey] = true;
+        if (!this.paused && this._tapLatch && Object.prototype.hasOwnProperty.call(this._tapLatch, slotKey)) {
+          this._tapLatch[slotKey] = true;
         }
         this.lastInputSource = 'touch';
       };
-      b.onpointerup = b.onpointercancel = () => {
-        this.channels.touch[b.dataset.key] = false;
+      const releaseBtn = () => {
+        this.channels.touch[slotKey] = false;
       };
+      b.onpointerup = releaseBtn;
+      b.onpointercancel = releaseBtn;
+      b.onlostpointercapture = releaseBtn;
     }
+
+    if (this._stickEl) {
+      const updateStick = (clientX, clientY) => {
+        const rect = this._stickEl.getBoundingClientRect();
+        const unscaledW = this._stickEl.offsetWidth || 112;
+        const scaleFactor = (unscaledW > 0 && rect.width > 0) ? (rect.width / unscaledW) : 1;
+        const localMaxR = Math.max(24, unscaledW * 0.38);
+        const screenMaxR = Math.max(12, localMaxR * scaleFactor);
+        const cx = rect.left + rect.width * 0.5;
+        const cy = rect.top + rect.height * 0.5;
+        const dx = clientX - cx;
+        const dy = clientY - cy;
+        const d = Math.hypot(dx, dy);
+        const frac = screenMaxR > 1e-4 ? Math.min(1, d / screenMaxR) : 0;
+        const nx = d > 1e-4 ? (dx / d) * frac : 0;
+        const nz = d > 1e-4 ? (dy / d) * frac : 0;
+        const dz = 0.12;
+        const mag = Math.hypot(nx, nz);
+        if (mag < dz) {
+          this.channels.touch.moveX = 0;
+          this.channels.touch.moveZ = 0;
+        } else {
+          const scaled = (mag - dz) / (1 - dz);
+          this.channels.touch.moveX = (nx / mag) * scaled;
+          this.channels.touch.moveZ = (nz / mag) * scaled;
+        }
+        if (this._stickNub) {
+          const localClamped = frac * localMaxR;
+          const px = d > 1e-4 ? (dx / d) * localClamped : 0;
+          const py = d > 1e-4 ? (dy / d) * localClamped : 0;
+          this._stickNub.style.transform = 'translate(' + px.toFixed(1) + 'px,' + py.toFixed(1) + 'px)';
+        }
+      };
+      this._stickEl.onpointerdown = (e) => {
+        if (this._movePointerId !== null) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this._unlockAudio();
+        this._dismissHint();
+        this._movePointerId = e.pointerId;
+        try { this._stickEl.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+        updateStick(e.clientX, e.clientY);
+        this.lastInputSource = 'touch';
+      };
+      this._stickEl.onpointermove = (e) => {
+        if (e.pointerId !== this._movePointerId) return;
+        e.preventDefault();
+        updateStick(e.clientX, e.clientY);
+      };
+      const endStick = (e) => {
+        if (e && e.pointerId !== undefined && this._movePointerId !== null && e.pointerId !== this._movePointerId) return;
+        this._resetTouchStick();
+      };
+      this._stickEl.onpointerup = endStick;
+      this._stickEl.onpointercancel = endStick;
+      this._stickEl.onlostpointercapture = endStick;
+    }
+
+    this._onContextMenu = (e) => {
+      this._mouseSpell = false;
+      if (allowContextMenu()) return;
+      const preset = this.project.camera && this.project.camera.preset;
+      if (preset === 'first' && this.renderer && e.target === this.renderer.canvas) {
+        e.preventDefault();
+      }
+    };
+    host.addEventListener('contextmenu', this._onContextMenu);
 
     this.worldClick = (e) => {
       this._unlockAudio();
+      if (e.button === 2) {
+        this._mouseSpell = false;
+        return;
+      }
+      if (e.button === 0) {
+        this._mouseAttack = false;
+      }
+      if (this.renderer && this.renderer.canvas && isCursorLocked(this.renderer.canvas)) {
+        return;
+      }
       if (this.paused || !this.sim || this.lookMoved || e.target !== this.renderer.canvas) {
         this.lookMoved = false;
         return;
@@ -625,39 +1122,179 @@ export class GameSession {
       const id = this.renderer.hit(e.clientX, e.clientY, this.sim.objects);
       const o = this.sim.objects.find((obj) => obj.id === id);
       const p = this.sim.player;
-      const inRange = o && p && (this.sim.side
-        ? (Math.abs(o.x - p.x) < 2.2 && Math.abs(o.y - p.y) < 2.2)
-        : (Math.hypot(o.x - p.x, o.z - p.z) < 2.2 && Math.abs(o.y - p.y) < 2.2));
-      if (o && has(o, 'talk') && (o.kind === 'button' || inRange)) {
+      if (o && has(o, 'talk') && (o.kind === 'button' || this._isWithinTalkRange(p, o))) {
         this._handleTalk(o);
       }
     };
     host.addEventListener('pointerup', this.worldClick);
 
+    this._syncMouseButtons = (e) => {
+      if (!e || typeof e.buttons !== 'number') return;
+      if (e.pointerType && e.pointerType !== 'mouse') return;
+      if (!(e.buttons & 1)) this._mouseAttack = false;
+      if (!(e.buttons & 2)) this._mouseSpell = false;
+      if (this.destroyed || this.paused || !this.overlay || !this.overlay.hidden || this._dialogueState) return;
+      const preset = this.project && this.project.camera && this.project.camera.preset;
+      if (preset !== 'first') return;
+      if ((e.buttons & 2) && !allowContextMenu()) {
+        if (!this._mouseSpell) {
+          this._mouseSpell = true;
+          if (this._tapLatch) this._tapLatch.spell = true;
+          this.lastInputSource = 'pointer';
+          this._dismissHint();
+        }
+      }
+      if ((e.buttons & 1) && this.renderer && this.renderer.canvas && isCursorLocked(this.renderer.canvas)) {
+        if (!this._mouseAttack) {
+          this._mouseAttack = true;
+          if (this._tapLatch) this._tapLatch.attack = true;
+          this.lastInputSource = 'pointer';
+          this._dismissHint();
+        }
+      }
+    };
+
+    this._onMouseMove = (e) => {
+      this._syncMouseButtons(e);
+      if (this.destroyed || this.paused || !this.overlay.hidden || this._dialogueState) return;
+      if (!this.renderer || !this.renderer.canvas) return;
+      if (!isCursorLocked(this.renderer.canvas)) return;
+      const preset = this.project.camera && this.project.camera.preset;
+      if (preset !== 'first' && preset !== 'third') return;
+      const mx = Number(e.movementX) || 0;
+      const my = Number(e.movementY) || 0;
+      if (!mx && !my) return;
+      const maxPitch = preset === 'first' ? 1.35 : 1.2;
+      this.renderer.cameraYaw -= mx * 0.0032;
+      this.renderer.cameraPitch = clamp(this.renderer.cameraPitch + my * 0.0028, -maxPitch, maxPitch);
+      this._dismissHint();
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('mousemove', this._onMouseMove);
+    }
+
     this.lookDown = (e) => {
       this._unlockAudio();
+      if (e.pointerId === this._movePointerId) return;
       this.lookMoved = false;
       const preset = this.project.camera && this.project.camera.preset;
-      if (this.paused || (preset !== 'first' && preset !== 'third') || e.target !== this.renderer.canvas) return;
-      this.lookDrag = { id: e.pointerId, x: e.clientX, y: e.clientY };
-      try { this.host.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      if (this.paused || !this.overlay.hidden || this._dialogueState || !this.renderer || e.target !== this.renderer.canvas) return;
+
+      if (e.button === 2 && preset === 'first') {
+        if (allowContextMenu()) return;
+        e.preventDefault();
+        this._mouseSpell = true;
+        if (this._tapLatch) this._tapLatch.spell = true;
+        this.lastInputSource = 'pointer';
+        this._dismissHint();
+        if (!this.renderer.canvas || !isCursorLocked(this.renderer.canvas)) {
+          const rmbCap = (this.renderer.canvas && typeof this.renderer.canvas.setPointerCapture === 'function')
+            ? this.renderer.canvas
+            : this.host;
+          try { rmbCap.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+        }
+        return;
+      }
+
+      if (preset !== 'first' && preset !== 'third') return;
+
+      if (preset === 'first' && this.renderer.canvas && isCursorLocked(this.renderer.canvas)) {
+        if (e.button === 0) {
+          e.preventDefault();
+          this._mouseAttack = true;
+          if (this._tapLatch) this._tapLatch.attack = true;
+          this.lastInputSource = 'pointer';
+          this._dismissHint();
+        }
+        return;
+      }
+
+      if (e.pointerType !== 'touch' && e.button === 0 && this._canPointerLock()) {
+        let clickedTalk = false;
+        if (this.sim && typeof this.renderer.hit === 'function') {
+          const hid = this.renderer.hit(e.clientX, e.clientY, this.sim.objects);
+          const ho = hid ? this.sim.objects.find((obj) => obj.id === hid) : null;
+          if (ho && has(ho, 'talk')) clickedTalk = true;
+        }
+        if (!clickedTalk && !isCursorLocked(this.renderer.canvas)) {
+          this.lookDrag = null;
+          this._lookPointerId = null;
+          lockCursor(this.renderer.canvas);
+          return;
+        }
+      }
+
+      const ctrlLayout = (this.project && this.project.controls && this.project.controls.layout) || 'dpad';
+      if (e.pointerType === 'touch' && ctrlLayout !== 'minimal') {
+        const leftCtrl = this._stickEl || (this.ui && this.ui.querySelector('.touch-left, .dpad, .dpad-arcade'));
+        if (leftCtrl && typeof leftCtrl.getBoundingClientRect === 'function') {
+          const sr = leftCtrl.getBoundingClientRect();
+          const pad = 22;
+          if (
+            sr.width > 0 &&
+            sr.height > 0 &&
+            e.clientX >= sr.left - pad &&
+            e.clientX <= sr.right + pad &&
+            e.clientY >= sr.top - pad &&
+            e.clientY <= sr.bottom + pad
+          ) {
+            return;
+          }
+        }
+      }
+
+      if (this._lookPointerId !== null && this._lookPointerId !== e.pointerId) return;
+      this._lookPointerId = e.pointerId;
+      this.lookDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY };
+      const capTarget = (this.renderer.canvas && typeof this.renderer.canvas.setPointerCapture === 'function')
+        ? this.renderer.canvas
+        : this.host;
+      try { capTarget.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
     };
     this.lookMove = (e) => {
+      this._syncMouseButtons(e);
+      if (this.renderer && this.renderer.canvas && isCursorLocked(this.renderer.canvas)) {
+        this.lookDrag = null;
+        this._lookPointerId = null;
+        return;
+      }
       if (!this.lookDrag || this.lookDrag.id !== e.pointerId) return;
+      const preset = this.project.camera && this.project.camera.preset;
+      const maxPitch = preset === 'first' ? 1.35 : 1.2;
       const dx = e.clientX - this.lookDrag.x;
       const dy = e.clientY - this.lookDrag.y;
-      if (Math.abs(dx) + Math.abs(dy) > 2) this.lookMoved = true;
+      const totalMove = Math.hypot(e.clientX - this.lookDrag.startX, e.clientY - this.lookDrag.startY);
+      if (totalMove > 6) this.lookMoved = true;
       this.renderer.cameraYaw -= dx * 0.005;
-      this.renderer.cameraPitch = clamp(this.renderer.cameraPitch + dy * 0.004, -1.2, 1.2);
+      this.renderer.cameraPitch = clamp(this.renderer.cameraPitch + dy * 0.004, -maxPitch, maxPitch);
       this.lookDrag.x = e.clientX;
       this.lookDrag.y = e.clientY;
     };
-    this.lookUp = () => { this.lookDrag = null; };
+    this.lookUp = (e) => {
+      if (e && typeof e.buttons === 'number' && (!e.pointerType || e.pointerType === 'mouse')) {
+        if (!(e.buttons & 1)) this._mouseAttack = false;
+        if (!(e.buttons & 2)) this._mouseSpell = false;
+      }
+      if (e && (e.button === 0 || e.type === 'pointercancel' || (e.type === 'lostpointercapture' && typeof e.buttons !== 'number'))) {
+        this._mouseAttack = false;
+      }
+      if (e && (e.button === 2 || e.type === 'pointercancel' || (e.type === 'lostpointercapture' && typeof e.buttons !== 'number'))) {
+        this._mouseSpell = false;
+      }
+      if (!e || !this.lookDrag || e.pointerId === this.lookDrag.id) {
+        this.lookDrag = null;
+        this._lookPointerId = null;
+      }
+    };
 
     host.addEventListener('pointerdown', this.lookDown);
     host.addEventListener('pointermove', this.lookMove);
     host.addEventListener('pointerup', this.lookUp);
     host.addEventListener('pointercancel', this.lookUp);
+    host.addEventListener('lostpointercapture', this.lookUp);
+    if (this.renderer && this.renderer.canvas && typeof this.renderer.canvas.addEventListener === 'function') {
+      this.renderer.canvas.addEventListener('lostpointercapture', this.lookUp);
+    }
 
     // Optional RedNote v9.55 wake-lock & gyroscope hooks
     if (this.platform && typeof this.platform.setKeepScreenOn === 'function') {
@@ -680,15 +1317,72 @@ export class GameSession {
     this.frame = requestAnimationFrame((ts) => this.loop(ts));
   }
 
-  _projectHasBehavior(type) {
-    const scenes = (this.project && this.project.scenes) || [];
-    for (let i = 0; i < scenes.length; i++) {
-      const objs = scenes[i].objects || [];
-      for (let j = 0; j < objs.length; j++) {
-        if (has(objs[j], type)) return true;
+  _resetTouchStick() {
+    this._movePointerId = null;
+    if (this.channels && this.channels.touch) {
+      this.channels.touch.moveX = 0;
+      this.channels.touch.moveZ = 0;
+    }
+    if (this._stickNub) {
+      this._stickNub.style.transform = 'translate(0px,0px)';
+    }
+  }
+
+  _canPointerLock() {
+    const preset = this.project && this.project.camera && this.project.camera.preset;
+    if (preset !== 'first') return false;
+    if (this.destroyed || this.paused || !this.overlay || !this.overlay.hidden || this._dialogueState) return false;
+    if (!allowPointerLock()) return false;
+    const isMobileOrCoarse =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(max-width:899px), (pointer:coarse)').matches;
+    return !isMobileOrCoarse;
+  }
+
+  _exitPointerLock() {
+    this._mouseAttack = false;
+    this._mouseSpell = false;
+    this.lookDrag = null;
+    this._lookPointerId = null;
+    unlockCursor();
+  }
+
+  _isWithinTalkRange(pl, o) {
+    if (!pl || !o || o === pl || o.removed || o.visible === false) return false;
+    const isPlanet = Boolean(this.sim && this.sim.isPlanet);
+    if (isPlanet) {
+      const d3 = Math.hypot(pl.x - o.x, pl.y - o.y, pl.z - o.z);
+      const rDiff = Math.abs(Math.hypot(pl.x, pl.y, pl.z) - Math.hypot(o.x, o.y, o.z));
+      return d3 < 2.2 && rDiff < 2;
+    }
+    const planar = (this.sim && this.sim.side) ? Math.abs(pl.x - o.x) : Math.hypot(pl.x - o.x, pl.z - o.z);
+    const vertical = Math.abs((pl.y || 0) - (o.y || 0));
+    return planar < 2.2 && vertical < 2;
+  }
+
+  _checkGoalUnlock() {
+    if (!this.sim || typeof this.sim.goalMet !== 'function') return;
+    const nowMet = Boolean(this.sim.goalMet());
+    if (nowMet && !this._prevGoalMet && !this.sim.won && !this.sim.lost) {
+      const objs = Array.isArray(this.sim.objects) ? this.sim.objects : [];
+      let hasGoalObj = false;
+      for (let i = 0; i < objs.length; i++) {
+        const g = objs[i];
+        if (g && !g.removed && g.visible !== false && has(g, 'goal')) {
+          hasGoalObj = true;
+          break;
+        }
+      }
+      if (hasGoalObj) {
+        this.note(this.t('play.portalOpen'));
       }
     }
-    return false;
+    this._prevGoalMet = nowMet;
+  }
+
+  _projectHasBehavior(type) {
+    return projectHasBehaviorAny(this.project, type);
   }
 
   _dismissHint() {
@@ -703,12 +1397,28 @@ export class GameSession {
       typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(max-width:899px), (pointer:coarse)').matches;
-    if (isTouchOrNarrow) return this.t('play.hint.touch');
+    const hasMelee = this._projectHasBehavior('melee');
+    const hasSpell = this._projectHasBehavior('spell');
+    if (isTouchOrNarrow) {
+      const layout = (this.project && this.project.controls && this.project.controls.layout) || 'dpad';
+      if (layout === 'minimal') return this.t('play.hint.touchMinimal');
+      if (layout === 'rpg-bar' || ((layout === 'joystick' || layout === 'cozy') && (hasMelee && hasSpell))) {
+        return this.t('play.hint.touchRpg');
+      }
+      if (layout === 'joystick' || layout === 'cozy') return this.t('play.hint.touchStick');
+      return this.t('play.hint.touch');
+    }
+    if (this.project.genre === 'racing' || this.project.genre === 'grandprix') return this.t('play.hint.racing');
+    if (this.project.genre === 'shooter') return this.t('play.hint.shooter');
     const preset = this.project.camera && this.project.camera.preset;
     if (preset === 'side') return this.t('play.hint.side');
-    if (preset === 'first' || preset === 'third') return this.t('play.hint.fps');
-    if (this.project.genre === 'racing') return this.t('play.hint.racing');
-    if (this.project.genre === 'shooter') return this.t('play.hint.shooter');
+    if (preset === 'first' || preset === 'third') {
+      if (hasSpell) return this.t('play.hint.rpgFps');
+      if (hasMelee) return this.t('play.hint.meleeFps');
+      return this.t('play.hint.fps');
+    }
+    if (hasSpell) return this.t('play.hint.rpg');
+    if (hasMelee) return this.t('play.hint.melee');
     return this.t('play.hint.default');
   }
 
@@ -735,6 +1445,11 @@ export class GameSession {
 
   setPaused(nextPaused) {
     const next = Boolean(nextPaused);
+    if (next) {
+      this._mouseAttack = false;
+      this._mouseSpell = false;
+      this._exitPointerLock();
+    }
     const changed = this.paused !== next;
     this.paused = next;
     if (changed && this.onPauseChange) {
@@ -820,13 +1535,22 @@ export class GameSession {
     this._prevCreaturePos.clear();
     this._spentChoices.clear();
     this._closeDialogue();
+    this._resetTouchStick();
+    this._mouseAttack = false;
+    this._mouseSpell = false;
     clearChannel(this.channels.keyboard);
     clearChannel(this.channels.touch);
     clearChannel(this.channels.gamepad);
-    this._tapLatch = { action: false, interact: false, attack: false, dash: false };
+    this._tapLatch = { action: false, interact: false, attack: false, spell: false, dash: false, parry: false };
     this.input = mergeInputChannels(this.channels);
 
+    this.sim = null;
     this.sim = new Simulation(this.project, this.startIndex, (e) => this.event(e));
+    this._prevGoalMet = Boolean(this.sim && typeof this.sim.goalMet === 'function' && this.sim.goalMet());
+    this._goalWasMet = false;
+    this._playerSteerAngle = (this.sim && this.sim.player && (this.sim.player.angle || this.sim.player.rotation)) || 0;
+    this._lastSyncedPlAngle = this._playerSteerAngle;
+    this._lastSecondYaw = ((this.project.camera && this.project.camera.yaw) || 0) * Math.PI / 180;
     this.renderer.selected = null;
     this.renderer.path = [];
     this.renderer.setScene(this.sim.scene, this.project.assets, this.project.world);
@@ -853,27 +1577,40 @@ export class GameSession {
     this._playEventSfx(e);
 
     if (e.type === 'scene') {
+      if (!this.sim) return;
       const scene = this.project.scenes[e.index];
       if (!scene) return;
+      this._creatureAnims.clear();
+      this._prevCreaturePos.clear();
       this.renderer.setScene(scene, this.project.assets, this.project.world);
-      const titleEl = this.ui.querySelector('.hud-title');
+      if (typeof this.renderer.beginPlay === 'function') {
+        this.renderer.beginPlay(this.project.camera, this.sim.player);
+      } else if (vfx && typeof vfx.clear === 'function') {
+        vfx.clear();
+      }
+      const titleEl = this.ui && this.ui.querySelector('.hud-title');
       if (titleEl) titleEl.textContent = scene.name;
-      if (this.sim) {
-        this.renderer.followPoint.set(
-          (this.sim.player && this.sim.player.x) || 0,
-          (this.sim.player && this.sim.player.y) || 0,
-          (this.sim.player && this.sim.player.z) || 0
-        );
-        this.renderer.cameraReady = false;
+      this._prevGoalMet = Boolean(typeof this.sim.goalMet === 'function' && this.sim.goalMet());
+      this._goalWasMet = false;
+      this._playerSteerAngle = (this.sim.player && (this.sim.player.angle || this.sim.player.rotation)) || 0;
+      this._lastSyncedPlAngle = this._playerSteerAngle;
+      this._lastSecondYaw = ((this.project.camera && this.project.camera.yaw) || 0) * Math.PI / 180;
+      if (vfx && Array.isArray(this.sim.objects)) {
+        for (let i = 0; i < this.sim.objects.length; i++) {
+          vfx.triggerObjectVfx('onSpawn', this.sim.objects[i], this.project.assets);
+        }
+      }
+      this.hudCache = null;
+      if (this.host && this.host.classList) {
         this.host.classList.remove('scene-fade', 'scene-slide');
         void this.host.offsetWidth;
         if (scene.transition && scene.transition !== 'none') this.host.classList.add('scene-' + scene.transition);
-        if (this.project.genre === 'story') {
-          // Chrome 61 safe replacement for queueMicrotask!
-          Promise.resolve().then(() => {
-            if (!this.destroyed) this.showStory();
-          });
-        }
+      }
+      if (this.project.genre === 'story') {
+        // Chrome 61 safe replacement for queueMicrotask!
+        Promise.resolve().then(() => {
+          if (!this.destroyed) this.showStory();
+        });
       }
       return;
     }
@@ -915,6 +1652,16 @@ export class GameSession {
       if (vfx && obj) vfx.triggerObjectVfx('onTouch', obj, this.project.assets);
     } else if (e.type === 'spawn') {
       if (vfx && obj) vfx.triggerObjectVfx('onSpawn', obj, this.project.assets);
+    } else if (e.type === 'spell') {
+      const isFirstCaster = (this.project.camera && this.project.camera.preset === 'first') &&
+        Boolean(this.sim && e.object === this.sim.player);
+      if (vfx && !isFirstCaster) {
+        const elCol = e.element === 'frost' ? '#8ce8ff' : e.element === 'arcane' ? '#c89bff' : '#ff8a4c';
+        vfx.burst('magic', ox, oy, oz, elCol, 8);
+      }
+      if (!this.sim || !e.object || e.object === this.sim.player) {
+        this._haptic('light');
+      }
     } else if (e.type === 'parry') {
       if (vfx) {
         vfx.burst('parry', ox, oy, oz, '#fff4a6', 18);
@@ -1024,6 +1771,8 @@ export class GameSession {
       setTimeout(() => this.tone(990, 0.15, 'sine'), 70);
     } else if (e.type === 'shoot') {
       this.tone(300, 0.07, 'triangle', 100);
+    } else if (e.type === 'spell') {
+      this.tone(580, 0.14, 'sine', 920);
     } else if (e.type === 'hurt') {
       this.tone(140, 0.18, 'triangle', 80);
     } else if (e.type === 'jump' || e.type === 'doubleJump') {
@@ -1361,6 +2110,7 @@ export class GameSession {
     if (didReward) {
       if (vfx && obj) vfx.emitPreset('hearts', obj.x, (obj.y || 0) + 0.8 * (obj.scale || 1), obj.z, obj.scale || 1, this.project.assets, 14);
       this._triggerCreatureAnim(obj, 'emote', 1.2);
+      this._checkGoalUnlock();
       this.updateHud();
     }
 
@@ -1389,8 +2139,12 @@ export class GameSession {
       this._tapLatch.action = false;
       this._tapLatch.interact = false;
       this._tapLatch.attack = false;
+      this._tapLatch.spell = false;
       this._tapLatch.dash = false;
+      this._tapLatch.parry = false;
     }
+    this._mouseAttack = false;
+    this._mouseSpell = false;
     const ds = this._dialogueState;
     if (!ds) {
       if (this.speechEl) this.speechEl.hidden = true;
@@ -1477,8 +2231,10 @@ export class GameSession {
   }
 
   updateHud() {
-    if (!this.sim) return;
+    if (!this.sim || !this.ui) return;
     const boss = this.sim.boss || null;
+    const ri = this.sim.raceInfo || null;
+    const raceSig = ri ? (ri.rank + '/' + ri.totalRacers + ':' + ri.lap + '/' + ri.totalLaps) : '';
     const invKeys = this.sim.inventory && this.sim.inventory.keys ? this.sim.inventory.keys : null;
     let keySig = '';
     if (invKeys) {
@@ -1500,6 +2256,7 @@ export class GameSession {
       this.sim.lives,
       Math.ceil(this.sim.time),
       boss ? boss.hp + '/' + boss.max : '',
+      raceSig,
       keySig,
     ].join(':');
     if (key === this.hudCache) return;
@@ -1508,6 +2265,34 @@ export class GameSession {
     this.ui.querySelector('.hud-title').textContent = this.sim.scene.name;
     this.ui.querySelector('.hud-score').textContent = '◆ ' + this.sim.score + (goal ? ' / ' + goal : '');
     this.ui.querySelector('.hud-hearts').textContent = '♥ '.repeat(Math.max(0, this.sim.lives)).trim();
+
+    const hudEl = this.ui.querySelector('.game-hud');
+    if (hudEl && hudEl.classList) {
+      hudEl.classList.toggle('has-race', Boolean(ri));
+    }
+    const raceEl = this.ui.querySelector('.hud-race');
+    if (raceEl) {
+      raceEl.hidden = !ri;
+      if (ri) {
+        const rk = Math.max(1, Math.round(Number(ri.rank) || 1));
+        const mod100 = rk % 100;
+        const mod10 = rk % 10;
+        const ordSuffix = (mod100 >= 11 && mod100 <= 13)
+          ? 'th'
+          : (mod10 === 1 ? 'st' : mod10 === 2 ? 'nd' : mod10 === 3 ? 'rd' : 'th');
+        const isZh = typeof this.lang === 'string' && this.lang.indexOf('zh') === 0;
+        const posLabel = isZh ? String(rk) : (rk + ordSuffix);
+        const raceTpl = this.t('hud.race', {
+          pos: posLabel,
+          total: ri.totalRacers || 1,
+          lap: ri.lap || 1,
+          laps: ri.totalLaps || 3,
+        });
+        raceEl.textContent = raceTpl === 'hud.race'
+          ? (rk + ordSuffix + ' / ' + (ri.totalRacers || 1) + ' · Lap ' + (ri.lap || 1) + '/' + (ri.totalLaps || 3))
+          : raceTpl;
+      }
+    }
 
     const timeEl = this.ui.querySelector('.hud-time');
     timeEl.hidden = !this.project.rules.timeLimit;
@@ -1536,6 +2321,54 @@ export class GameSession {
 
   _updateOverlays() {
     this._positionSpeechBubble();
+
+    // Update contextual talk buttons & RPG hotbar cooldowns
+    if (this.sim && this.sim.player) {
+      const pl = this.sim.player;
+      if (this._ctxTalkBtns && this._ctxTalkBtns.length) {
+        let nearTalk = false;
+        const objs = this.sim.objects || [];
+        for (let i = 0; i < objs.length; i++) {
+          const o = objs[i];
+          if (!o || o === pl || o.removed || !has(o, 'talk')) continue;
+          if (this._isWithinTalkRange(pl, o)) {
+            nearTalk = true;
+            break;
+          }
+        }
+        for (let i = 0; i < this._ctxTalkBtns.length; i++) {
+          this._ctxTalkBtns[i].hidden = !nearTalk;
+        }
+      }
+      if (this._cdEls && this._cdEls.length) {
+        for (let i = 0; i < this._cdEls.length; i++) {
+          const cdEl = this._cdEls[i];
+          const slot = cdEl.getAttribute('data-cd');
+          let rem = 0;
+          let maxCd = 1;
+          if (slot === 'attack') {
+            const mb = behavior(pl, 'melee');
+            rem = pl.cooldown || 0;
+            maxCd = Math.max(0.05, Number(mb && mb.cooldown) || 0.35);
+          } else if (slot === 'spell') {
+            const sb = behavior(pl, 'spell');
+            rem = pl.spellCd || 0;
+            maxCd = Math.max(0.05, Number(sb && sb.cooldown) || 0.55);
+          } else if (slot === 'dash') {
+            const db = behavior(pl, 'dash');
+            rem = pl.dashCd || 0;
+            maxCd = Math.max(0.05, Number(db && db.cooldown) || 0.6);
+          } else if (slot === 'parry') {
+            const pb = behavior(pl, 'parry');
+            rem = pl.parryCd || pl.parryT || 0;
+            maxCd = Math.max(0.05, Number(pb && pb.cooldown) || (pl.parryCd ? Math.max(0.45, pl.parryCd) : (PHYSICS.parryWindow || 0.15)));
+          }
+          const pct = rem > 0.01 ? clamp((rem / maxCd) * 100, 0, 100) : 0;
+          cdEl.style.height = pct > 0 ? pct.toFixed(0) + '%' : '0%';
+        }
+      }
+    }
+
     const vfx = this.renderer && this.renderer.vfx;
     if (!vfx) return;
 
@@ -1589,6 +2422,8 @@ export class GameSession {
       return false;
     }
     this.setPaused(!this.paused);
+    this._mouseAttack = false;
+    this._mouseSpell = false;
     clearChannel(this.channels.keyboard);
     clearChannel(this.channels.touch);
     clearChannel(this.channels.gamepad);
@@ -1609,8 +2444,9 @@ export class GameSession {
       if (!o || o.kind !== 'creature' || o.removed) continue;
       const prev = this._prevCreaturePos.get(o.id);
       const dx = prev ? o.x - prev.x : 0;
+      const dy = prev ? (o.y || 0) - (prev.y || 0) : 0;
       const dz = prev ? o.z - prev.z : 0;
-      const speed = dt > 0 ? Math.hypot(dx, dz) / dt : 0;
+      const speed = dt > 0 ? (this.sim.isPlanet ? Math.hypot(dx, dy, dz) : Math.hypot(dx, dz)) / dt : 0;
       this._prevCreaturePos.set(o.id, { x: o.x, y: o.y || 0, z: o.z });
 
       const ov = this._creatureAnims.get(o.id);
@@ -1627,6 +2463,8 @@ export class GameSession {
         o.animState = 'hurt';
       } else if (o.dashT && o.dashT > 0) {
         o.animState = 'dash';
+      } else if (o.castT && o.castT > 0) {
+        o.animState = 'cast';
       } else if (o.attackT && o.attackT > 0) {
         o.animState = 'attack';
       } else if (o.inFluid) {
@@ -1635,7 +2473,7 @@ export class GameSession {
         o.animState = 'jump';
       } else if (speed > 0.25 || Math.hypot(o.vx || 0, o.vz || 0) > 0.2) {
         o.animState = 'run';
-      } else if (!o.animState || o.animState === 'run' || o.animState === 'jump' || o.animState === 'hurt' || o.animState === 'talk' || o.animState === 'emote') {
+      } else {
         o.animState = 'idle';
       }
     }
@@ -1704,6 +2542,10 @@ export class GameSession {
 
     // P0 Fix: Merge isolated channels cleanly every frame
     const merged = mergeInputChannels(this.channels);
+    if (!this.paused) {
+      if (this._mouseAttack) merged.attack = true;
+      if (this._mouseSpell) merged.spell = true;
+    }
     this.input = merged;
 
     const hitstopped = this.renderer && this.renderer.vfx && this.renderer.vfx.consumeHitstop(dt);
@@ -1716,25 +2558,141 @@ export class GameSession {
         }
         if (this._tapLatch.interact) merged.interact = true;
         if (this._tapLatch.attack) merged.attack = true;
+        if (this._tapLatch.spell) merged.spell = true;
         if (this._tapLatch.dash) merged.dash = true;
+        if (this._tapLatch.parry) merged.parry = true;
         this._tapLatch.action = false;
         this._tapLatch.interact = false;
         this._tapLatch.attack = false;
+        this._tapLatch.spell = false;
         this._tapLatch.dash = false;
+        this._tapLatch.parry = false;
       }
-      const preset = this.project.camera && this.project.camera.preset;
+      const camCfg = (this.project && this.project.camera) || {};
+      const preset = camCfg.preset;
+      const isPlanet = Boolean(
+        (this.sim && this.sim.isPlanet) ||
+        (this.sim && this.sim.scene && this.sim.scene.map && this.sim.scene.map.worldShape === 'planet')
+      );
+      let restorePlayerSteer = false;
+      let skipPlanetCamBasis = false;
+      let planetReversePreFwd = null;
+      let planetReversePrePos = null;
+
       if (preset === 'first' || preset === 'third') {
         const yawTurn = (merged.turnLeft ? 1 : 0) - (merged.turnRight ? 1 : 0);
         const rx = merged.lookX || 0;
         const ry = merged.lookY || 0;
-        this.renderer.cameraYaw += (rx !== 0 ? -rx * 2.0 : yawTurn * 1.7) * dt;
+        const maxPitch = preset === 'first' ? 1.35 : 1.2;
+        this.renderer.cameraYaw = (this.renderer.cameraYaw || 0) + (rx !== 0 ? -rx * 2.0 : yawTurn * 1.7) * dt;
         if (ry !== 0) {
-          this.renderer.cameraPitch = clamp(this.renderer.cameraPitch + ry * 1.6 * dt, -1.2, 1.2);
+          this.renderer.cameraPitch = clamp((this.renderer.cameraPitch || 0) + ry * 1.6 * dt, -maxPitch, maxPitch);
         }
-        merged.moveYaw = this.renderer.cameraYaw;
-        merged.lookPitch = this.renderer.cameraPitch;
+        merged.moveYaw = this.renderer.cameraYaw || 0;
+        merged.lookPitch = this.renderer.cameraPitch || 0;
+      } else if (preset === 'second') {
+        const pl = this.sim && this.sim.player;
+        const cFrame = camCfg.controlFrame === 'player' ? 'player' : 'camera';
+        if (cFrame === 'player' && pl && !has(pl, 'drive')) {
+          const steer = (merged.left || merged.right)
+            ? ((merged.left ? 1 : 0) - (merged.right ? 1 : 0))
+            : -(merged.moveX || 0);
+          if (isPlanet) {
+            const rPl = Math.hypot(pl.x || 0, pl.y || 0, pl.z || 0);
+            const up = pl._up || (rPl > 1e-6 ? { x: pl.x / rPl, y: pl.y / rPl, z: pl.z / rPl } : { x: 0, y: 1, z: 0 });
+            pl._up = up;
+            const curBasis = tangentBasisFromCam(up, pl._fwd || null, null, pl._fwd || null);
+            let fwd = curBasis.forward;
+            if (steer !== 0) {
+              const rot = rodriguesRotate(fwd, up, steer * 2.6 * dt);
+              const dot = rot.x * up.x + rot.y * up.y + rot.z * up.z;
+              const tx = rot.x - up.x * dot;
+              const ty = rot.y - up.y * dot;
+              const tz = rot.z - up.z * dot;
+              const tl = Math.hypot(tx, ty, tz);
+              if (tl > 1e-6) fwd = { x: tx / tl, y: ty / tl, z: tz / tl };
+            }
+            pl._fwd = fwd;
+            merged.left = false;
+            merged.right = false;
+            merged.moveX = 0;
+            merged.camFwd = { x: fwd.x, y: fwd.y, z: fwd.z };
+            merged.camUp = { x: up.x, y: up.y, z: up.z };
+            skipPlanetCamBasis = true;
+            const isReversing = (merged.down && !merged.up) || (!merged.up && !merged.down && (merged.moveZ || 0) > 0);
+            if (isReversing) {
+              planetReversePreFwd = { x: fwd.x, y: fwd.y, z: fwd.z };
+              planetReversePrePos = { x: pl.x || 0, y: pl.y || 0, z: pl.z || 0 };
+            }
+          } else {
+            if (this._lastSyncedPlAngle !== undefined && Math.abs((pl.angle || 0) - this._lastSyncedPlAngle) > 1e-4) {
+              this._playerSteerAngle = pl.angle || 0;
+            }
+            if (steer !== 0) {
+              this._playerSteerAngle = (Number.isFinite(this._playerSteerAngle) ? this._playerSteerAngle : (pl.angle || 0)) + steer * 2.6 * dt;
+            }
+            pl.angle = Number.isFinite(this._playerSteerAngle) ? this._playerSteerAngle : (pl.angle || 0);
+            merged.left = false;
+            merged.right = false;
+            merged.moveX = 0;
+            merged.moveYaw = pl.angle + Math.PI;
+            restorePlayerSteer = true;
+          }
+        } else if (pl) {
+          const obsPos = (this.renderer && this.renderer.secondObserverPos) ||
+            (this.renderer && this.renderer.camera && this.renderer.camera.position) ||
+            null;
+          const dx = obsPos ? Number(obsPos.x) - Number(pl.x) : NaN;
+          const dz = obsPos ? Number(obsPos.z) - Number(pl.z) : NaN;
+          const dist = Math.hypot(dx, dz);
+          if (Number.isFinite(dx) && Number.isFinite(dz) && dist > 1e-4) {
+            merged.moveYaw = Math.atan2(dx, dz);
+            this._lastSecondYaw = merged.moveYaw;
+          } else {
+            merged.moveYaw = Number.isFinite(this._lastSecondYaw)
+              ? this._lastSecondYaw
+              : ((this.renderer && this.renderer.cameraYaw) || 0);
+          }
+        }
       }
+
+      if (isPlanet && !skipPlanetCamBasis) {
+        const cam = this.renderer && this.renderer.camera;
+        const el = cam && cam.matrixWorld && cam.matrixWorld.elements;
+        if (el && el.length >= 11) {
+          const rl = Math.hypot(el[0], el[1], el[2]);
+          const ul = Math.hypot(el[4], el[5], el[6]);
+          const fl = Math.hypot(el[8], el[9], el[10]);
+          if (rl > 1e-6 && fl > 1e-6) {
+            merged.camRight = { x: el[0] / rl, y: el[1] / rl, z: el[2] / rl };
+            merged.camFwd = { x: -el[8] / fl, y: -el[9] / fl, z: -el[10] / fl };
+            merged.camUp = ul > 1e-6 ? { x: el[4] / ul, y: el[5] / ul, z: el[6] / ul } : { x: 0, y: 1, z: 0 };
+          }
+        }
+        if (!merged.camFwd) {
+          const cy = merged.moveYaw || (this.renderer && this.renderer.cameraYaw) || 0;
+          merged.camFwd = { x: -Math.sin(cy), y: 0, z: -Math.cos(cy) };
+          merged.camRight = { x: Math.cos(cy), y: 0, z: -Math.sin(cy) };
+          merged.camUp = { x: 0, y: 1, z: 0 };
+        }
+      }
+
       this.sim.update(dt, merged);
+      if (restorePlayerSteer && this.sim && this.sim.player && Number.isFinite(this._playerSteerAngle)) {
+        this.sim.player.angle = this._playerSteerAngle;
+        this._lastSyncedPlAngle = this._playerSteerAngle;
+      }
+      if (planetReversePreFwd && this.sim && this.sim.player && this.sim.player._fwd) {
+        const curPl = this.sim.player;
+        const stepD = planetReversePrePos
+          ? Math.hypot((curPl.x || 0) - planetReversePrePos.x, (curPl.y || 0) - planetReversePrePos.y, (curPl.z || 0) - planetReversePrePos.z)
+          : 0;
+        const fDot = curPl._fwd.x * planetReversePreFwd.x + curPl._fwd.y * planetReversePreFwd.y + curPl._fwd.z * planetReversePreFwd.z;
+        if (stepD < 3 && fDot < 0) {
+          curPl._fwd = { x: -curPl._fwd.x, y: -curPl._fwd.y, z: -curPl._fwd.z };
+        }
+      }
+      this._checkGoalUnlock();
       this._syncCreatureAnimStates(dt);
     }
 
@@ -1812,17 +2770,33 @@ export class GameSession {
 
   destroy() {
     this.destroyed = true;
+    this._exitPointerLock();
+    this._resetTouchStick();
     this._closeDialogue();
     cancelAnimationFrame(this.frame);
     clearTimeout(this.noteTimer);
     window.removeEventListener('keydown', this.keydown);
     window.removeEventListener('keyup', this.keyup);
     window.removeEventListener('blur', this.blur);
-    this.host.removeEventListener('pointerup', this.worldClick);
-    this.host.removeEventListener('pointerdown', this.lookDown);
-    this.host.removeEventListener('pointermove', this.lookMove);
-    this.host.removeEventListener('pointerup', this.lookUp);
-    this.host.removeEventListener('pointercancel', this.lookUp);
+    window.removeEventListener('pointerup', this._onGlobalPointerUp);
+    window.removeEventListener('pointercancel', this._onGlobalPointerUp);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this._onVisChange);
+      document.removeEventListener('pointerlockchange', this._onPointerLockChange);
+      document.removeEventListener('mousemove', this._onMouseMove);
+    }
+    if (this.renderer && this.renderer.canvas && typeof this.renderer.canvas.removeEventListener === 'function') {
+      this.renderer.canvas.removeEventListener('lostpointercapture', this.lookUp);
+    }
+    if (this.host) {
+      this.host.removeEventListener('contextmenu', this._onContextMenu);
+      this.host.removeEventListener('pointerup', this.worldClick);
+      this.host.removeEventListener('pointerdown', this.lookDown);
+      this.host.removeEventListener('pointermove', this.lookMove);
+      this.host.removeEventListener('pointerup', this.lookUp);
+      this.host.removeEventListener('pointercancel', this.lookUp);
+      this.host.removeEventListener('lostpointercapture', this.lookUp);
+    }
 
     if (typeof this._stopGyro === 'function') {
       try { this._stopGyro(); } catch (e) { /* noop */ }

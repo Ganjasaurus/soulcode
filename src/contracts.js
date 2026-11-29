@@ -56,7 +56,16 @@ export const LIMITS = F({
   mapMinWidth: 8,
   mapMinDepth: 4,
   mapMax: 64,
+  mapLargeMax: 128,
   mapHeight: 16,
+  chunkSize: 16,
+  streamRadiusChunks: 3,
+  maxDeltaChunks: 512,
+  planetMinRadius: 10,
+  planetMaxRadius: 36,
+  planetDefaultRadius: 18,
+  planetMaxRes: 32,
+  infiniteExtent: 4096,
   webglMaxPixels: 2000000,
   xboxMaxDraws: 300,
   xhsZipWarnBytes: 2 * 1024 * 1024,
@@ -82,6 +91,10 @@ export const V1_STARTER_IDS = F(['quest', 'shooter', 'racing', 'story', 'platfor
 
 export const STARTER_IDS = F([
   'quest',
+  'arcane',
+  'grandprix',
+  'planetfolk',
+  'wilds',
   'platformer',
   'shooter',
   'racing',
@@ -141,10 +154,16 @@ export const SCENE_THEMES = F([
   'village',
 ]);
 
+export const WORLD_SHAPES = F(['flat', 'large', 'infinite', 'planet']);
+export const TERRAIN_BRUSH_TOOLS = F(['floor', 'block', 'wall', 'raise', 'lower', 'smooth', 'flatten', 'biome']);
+export const SKYBOX_PRESETS = F(['auto', 'meadow', 'sunset', 'aurora', 'nebula', 'midnight']);
+export const CONTROL_LAYOUTS = F(['dpad', 'joystick', 'arcade', 'cozy', 'rpg-bar', 'minimal']);
+export const CONTROL_SLOTS = F(['action', 'attack', 'spell', 'dash', 'parry', 'interact', 'up', 'down', 'left', 'right']);
+export const SPELL_ELEMENTS = F(['fire', 'arcane', 'frost']);
 export const WEATHER = F(['clear', 'rain', 'snow', 'fog', 'stars']);
 export const TRANSITIONS = F(['fade', 'slide', 'none']);
 export const VIEW_MODES = F(['2d', '3d']);
-export const CAMERA_PRESET_IDS = F(['flat', 'side', 'iso', 'first', 'third']);
+export const CAMERA_PRESET_IDS = F(['flat', 'side', 'iso', 'third', 'first', 'second']);
 export const BILLBOARDS = F(['screen', 'upright', 'flat', 'wall']);
 export const ASSET_KINDS = F(['image', 'audio', 'model', 'voxel', 'song', 'creature', 'vfx']);
 export const MODEL_FORMATS = F(['glb', 'gltf', 'obj', 'clai']);
@@ -199,6 +218,7 @@ export const KINDS = F([
   'sword',
   'shield',
   'creature',
+  'explorer',
 ]);
 
 export const OCCLUDER_KINDS = F(['tree', 'house', 'rock', 'door', 'crate', 'barrel']);
@@ -312,6 +332,8 @@ export const BEHAVIOR_PARAMS = F({
   stomp: {},
   carry: {},
   spawner: { every: [3, 0.5, 60], max: [5, 1, 20] },
+  spell: { damage: [2, 1, 10], speed: [11, 3, 24], cooldown: [0.55, 0.15, 4], range: [14, 4, 32] },
+  aiDrive: { speed: [6.2, 1, 16], skill: [0.75, 0.1, 1], laneOffset: [0, -3, 3], boost: [1.35, 1, 2] },
 });
 
 export const BEHAVIOR_IDS = F(Object.keys(BEHAVIOR_PARAMS));
@@ -326,6 +348,7 @@ export const INPUT_KEYS = F([
   'action',
   'jump',
   'attack',
+  'spell',
   'dash',
   'parry',
   'interact',
@@ -339,7 +362,7 @@ export const INPUT_KEYS = F([
 
 export const INPUT_SOURCES = F(['keyboard', 'pointer', 'touch', 'gamepad', 'gyro']);
 
-export const ANIM_STATES = F(['idle', 'run', 'jump', 'fall', 'dash', 'attack', 'hurt', 'swim']);
+export const ANIM_STATES = F(['idle', 'run', 'jump', 'fall', 'dash', 'attack', 'cast', 'hurt', 'swim']);
 
 export const SIM_EVENTS = F([
   'scene',
@@ -350,6 +373,7 @@ export const SIM_EVENTS = F([
   'land',
   'collect',
   'shoot',
+  'spell',
   'attack',
   'hit',
   'parry',
@@ -393,6 +417,7 @@ export const SFX_IDS = F([
   'merge',
   'powerup',
   'shoot',
+  'spell',
   'laser',
   'swing',
   'hit',
@@ -437,6 +462,7 @@ export const EVENT_SFX = F({
   hurt: 'hurt',
   doorOpen: 'unlock',
   shoot: 'shoot',
+  spell: 'spell',
   talk: 'talk',
   spring: 'bounce',
   splash: 'splash',
@@ -634,16 +660,17 @@ export const SLICE_APIS = F({
     logic: ['LogicVM', 'validateRules'],
     soulscript: ['parseSoulScript', 'printSoulScript'],
     codec: ['utf8Encode', 'utf8Decode', 'crc32', 'base64UrlEncode', 'base64UrlDecode', 'deflateRaw', 'inflateRaw', 'encodeShareCode', 'decodeShareCode', 'zip', 'unzip', 'CodecError'],
+    worldGeo: ['CHUNK_SIZE', 'worldNoise2D', 'fbm2D', 'worldNoise3D', 'fbm3D', 'baseHeightAt', 'baseBiomeAt', 'packInt16', 'unpackInt16', 'packUint8', 'unpackUint8', 'ChunkStore', 'dirToFaceUV', 'faceUVToDir', 'PlanetField', 'rodriguesRotate', 'planetStep', 'tangentBasisFromCam', 'expMapFlatToPlanet'],
   },
   render: {
     renderer: ['Renderer', 'exportGroupToGLB'],
     models3d: ['makeToyMesh', 'meshVoxel', 'buildVoxelGeometry'],
     sky: ['SkyDome'],
     vfx: ['VfxSystem'],
-    runtime: ['GameSession', 'playerStyles'],
+    runtime: ['GameSession', 'playerStyles', 'renderTouchControlsMarkup'],
     standalone: [],
     claiLoader: ['MAX_CLAI_BYTES', 'isClaiFilename', 'looksLikeClaiJsonBytes', 'convertClaiBytesToGlb'],
-    consoleKit: ['CONSOLE_TIER', 'isConsole', 'allowPointerLock', 'allowContextMenu', 'padConnected', 'start', 'audio', 'pad', 'onPad', 'exit', 'watchContext', 'menu'],
+    consoleKit: ['CONSOLE_TIER', 'isConsole', 'allowPointerLock', 'allowContextMenu', 'padConnected', 'start', 'readGamepads', 'syncPadState', 'audio', 'pad', 'onPad', 'exit', 'watchContext', 'menu', 'isCursorLocked', 'lockCursor', 'unlockCursor'],
   },
   studios: {
     audioSynth: ['SFX_IDS', 'MUSIC_THEMES', 'createSoundPlayer', 'openAudioStudio', 'songToWavBytes'],

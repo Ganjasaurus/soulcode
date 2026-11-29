@@ -105,13 +105,16 @@ const VFX_VERT = [
   '  vShape = code - face * 8.0;',
   '  vec3 vel = aB.xyz;',
   '  if (life <= 0.0) t = 0.0;',
-  '  float damp = max(0.35, 1.0 - min(0.6, aF.w * age));',
-  '  vec3 lin = vel * (t * damp);',
-  '  float sw = aF.y * t;',
-  '  float cs = cos(sw);',
-  '  float sn = sin(sw);',
-  '  vec2 rotXZ = vec2(lin.x * cs - lin.z * sn, lin.x * sn + lin.z * cs);',
-  '  vec3 p = aA.xyz + vec3(rotXZ.x, lin.y, rotXZ.y) + vec3(aF.x * 0.5 * t * t, -0.5 * aD.z * t * t, 0.0);',
+  '  vec3 p = aA.xyz;',
+  '  if (face < 0.5 || face > 1.5) {',
+  '    float damp = max(0.35, 1.0 - min(0.6, aF.w * age));',
+  '    vec3 lin = vel * (t * damp);',
+  '    float sw = aF.y * t;',
+  '    float cs = cos(sw);',
+  '    float sn = sin(sw);',
+  '    vec2 rotXZ = vec2(lin.x * cs - lin.z * sn, lin.x * sn + lin.z * cs);',
+  '    p = aA.xyz + vec3(rotXZ.x, lin.y, rotXZ.y) + vec3(aF.x * 0.5 * t * t, -0.5 * aD.z * t * t, 0.0);',
+  '  }',
   '  float size = life > 0.0 ? mix(aA.w, aE.w, age) : aA.w;',
   '  float fade = 1.0;',
   '  if (life > 0.0) {',
@@ -127,7 +130,12 @@ const VFX_VERT = [
   '  vec2 uvR = vec2(c.x * spC - c.y * spS, c.x * spS + c.y * spC);',
   '  vec4 mv;',
   '  if (face > 0.5 && face < 1.5) {',
-  '    mv = viewMatrix * vec4(p + vec3(c.x * size, 0.03, c.y * size), 1.0);',
+  '    float nLen = length(vel);',
+  '    vec3 gUp = nLen > 0.01 ? (vel / nLen) : vec3(0.0, 1.0, 0.0);',
+  '    vec3 gRef = abs(gUp.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);',
+  '    vec3 gT = normalize(cross(gRef, gUp));',
+  '    vec3 gB = cross(gUp, gT);',
+  '    mv = viewMatrix * vec4(p + gUp * 0.03 + (gT * c.x + gB * c.y) * size, 1.0);',
   '  } else if (face > 1.5) {',
   '    vec3 axis = normalize(vel - vec3(0.0, aD.z * t, 0.0) + vec3(0.0001));',
   '    vec3 toCam = normalize(cameraPosition - p);',
@@ -135,7 +143,10 @@ const VFX_VERT = [
   '    mv = viewMatrix * vec4(p + axis * (c.y * size) + side * (c.x * size * 0.08), 1.0);',
   '  } else {',
   '    mv = viewMatrix * vec4(p, 1.0);',
-  '    mv.xy += c * size;',
+  '    float vDist = max(0.05, -mv.z);',
+  '    float effSize = min(size, vDist * 0.24);',
+  '    fade *= smoothstep(0.35, 1.25, vDist);',
+  '    mv.xy += c * effSize;',
   '  }',
   '  vUv = (face > 0.5) ? c : uvR;',
   '  vec3 rgb = mix(aC.rgb, aE.rgb, age);',
@@ -323,7 +334,11 @@ export class VfxSystem {
     const n = Array.isArray(list) ? Math.min(KEPT, list.length) : 0;
     for (let i = 0; i < n; i++) {
       const s = list[i];
-      this._write(i, s.x, s.y || 0, s.z, s.radius || 0.5, 0, 0, 0, 0, 0.02, 0.03, 0.08, s.alpha || 0.34, 0, FACE_GROUND * 8 + SHAPE_SOFT, 0, 0);
+      const up = s.up || s._up || null;
+      const ux = up ? (up.x || 0) : (s.nx || 0);
+      const uy = up ? (up.y || 0) : (s.ny || 0);
+      const uz = up ? (up.z || 0) : (s.nz || 0);
+      this._write(i, s.x, s.y || 0, s.z, s.radius || 0.5, ux, uy, uz, 0, 0.02, 0.03, 0.08, s.alpha || 0.34, 0, FACE_GROUND * 8 + SHAPE_SOFT, 0, 0);
     }
     for (let i = n; i < prev; i++) {
       this._write(i, 0, -999, 0, 0, 0, 0, 0, -1e5, 0, 0, 0, 0, 1, 0, 0, 0);
@@ -441,8 +456,11 @@ export class VfxSystem {
     return true;
   }
 
-  ring(x, y, z, radius, color, life) {
-    this.emit(x, y, z, 0, 0, 0, radius || 0.9, color || '#80eeff', 0.2, life || 0.55, 0, FACE_GROUND, SHAPE_RING, 0, 1.2);
+  ring(x, y, z, radius, color, life, up) {
+    const ux = up ? (up.x || 0) : 0;
+    const uy = up ? (up.y || 0) : 0;
+    const uz = up ? (up.z || 0) : 0;
+    this.emit(x, y, z, ux, uy, uz, radius || 0.9, color || '#80eeff', 0.2, life || 0.55, 0, FACE_GROUND, SHAPE_RING, 0, 1.2);
   }
 
   burst(kind, x, y, z, color, count) {
@@ -500,21 +518,163 @@ export class VfxSystem {
     }
   }
 
-  /** Syncs simulation-owned particles & bullets into short-lived display slots (bullets prioritized). */
-  syncSimItems(particles, bullets) {
-    if (this.mode !== '3d') return;
+  /** Emits car turbo boost exhaust flames & sparks from twin rear pipes. */
+  emitCarBoost(o) {
+    if (!o || o.removed || o.visible === false) return;
+    const sc = o.scale || 1;
+    const speed = Math.max(2.5, Math.abs(Number(o.velocity) || 0) * 0.65);
+
+    const hasUp = Boolean(o._up && Math.hypot(o._up.x || 0, o._up.y || 0, o._up.z || 0) > 0.01);
+    let ux = 0, uy = 1, uz = 0;
+    let fx, fy, fz;
+    let rx, ry, rz;
+
+    if (hasUp) {
+      const ul = Math.hypot(o._up.x || 0, o._up.y || 0, o._up.z || 0) || 1;
+      ux = (o._up.x || 0) / ul;
+      uy = (o._up.y || 0) / ul;
+      uz = (o._up.z || 0) / ul;
+      if (o._fwd && Math.hypot(o._fwd.x || 0, o._fwd.y || 0, o._fwd.z || 0) > 1e-4) {
+        const dot = (o._fwd.x || 0) * ux + (o._fwd.y || 0) * uy + (o._fwd.z || 0) * uz;
+        fx = (o._fwd.x || 0) - ux * dot;
+        fy = (o._fwd.y || 0) - uy * dot;
+        fz = (o._fwd.z || 0) - uz * dot;
+        const fl = Math.hypot(fx, fy, fz) || 1;
+        fx /= fl; fy /= fl; fz /= fl;
+      } else {
+        const rfx = Math.abs(uy) < 0.9 ? 0 : 1;
+        const rfy = Math.abs(uy) < 0.9 ? 1 : 0;
+        fx = rfy * uz;
+        fy = -rfx * uz;
+        fz = rfx * uy - rfy * ux;
+        const fl = Math.hypot(fx, fy, fz) || 1;
+        fx /= fl; fy /= fl; fz /= fl;
+      }
+      rx = uy * fz - uz * fy;
+      ry = uz * fx - ux * fz;
+      rz = ux * fy - uy * fx;
+      const rl = Math.hypot(rx, ry, rz) || 1;
+      rx /= rl; ry /= rl; rz /= rl;
+    } else {
+      const ang = o.angle !== undefined ? o.angle : (o.rotation || 0);
+      fx = Math.sin(ang);
+      fy = 0;
+      fz = Math.cos(ang);
+      rx = fz;
+      ry = 0;
+      rz = -fx;
+    }
+
+    const bx = o.x + ux * 0.26 * sc;
+    const by = (o.y || 0) + uy * 0.26 * sc;
+    const bz = o.z + uz * 0.26 * sc;
+
+    for (let side = -1; side <= 1; side += 2) {
+      const px = bx - fx * 0.72 * sc + rx * side * 0.22 * sc;
+      const py = by - fy * 0.72 * sc + ry * side * 0.22 * sc;
+      const pz = bz - fz * 0.72 * sc + rz * side * 0.22 * sc;
+      const jR = (Math.random() - 0.5) * 0.9;
+      const jF = (Math.random() - 0.5) * 0.9;
+      const upCore = 0.35 + Math.random() * 0.6;
+      // Bright nitro-orange exhaust core
+      this.emit(
+        px, py, pz,
+        -fx * speed + rx * jR + fx * jF * 0.3 + ux * upCore,
+        -fy * speed + ry * jR + fy * jF * 0.3 + uy * upCore,
+        -fz * speed + rz * jR + fz * jF * 0.3 + uz * upCore,
+        0.2 * sc, '#fff099', 0.0, 0.18 + Math.random() * 0.1, hasUp ? 0 : -0.4,
+        FACE_CAMERA, SHAPE_SOFT, 0.2, 1.45,
+        { colorEnd: '#ff4f1f', sizeEnd: 0.04 * sc }
+      );
+      // Occasional hot blue-gold boost spark
+      if (Math.random() < 0.65 * this.density) {
+        const sR = (Math.random() - 0.5) * 1.8;
+        const sF = (Math.random() - 0.5) * 1.8;
+        const upSpk = 0.9 + Math.random() * 1.2;
+        this.emit(
+          px + ux * 0.04, py + uy * 0.04, pz + uz * 0.04,
+          -fx * (speed * 1.35) + rx * sR + fx * sF * 0.3 + ux * upSpk,
+          -fy * (speed * 1.35) + ry * sR + fy * sF * 0.3 + uy * upSpk,
+          -fz * (speed * 1.35) + rz * sR + fz * sF * 0.3 + uz * upSpk,
+          0.11 * sc, Math.random() < 0.35 ? '#7ef4ff' : '#ffd266',
+          0.0, 0.24 + Math.random() * 0.14, hasUp ? 0 : 4.5,
+          FACE_CAMERA, SHAPE_SPARKLE, 0.4, 1.5,
+          { colorEnd: '#ff642e', sizeEnd: 0.02 * sc }
+        );
+      }
+    }
+  }
+
+  /** Syncs simulation-owned particles, bullets (including fire/arcane/frost spell trails) & boosted vehicles. */
+  syncSimItems(particles, bullets, objects) {
     const pList = Array.isArray(particles) ? particles : [];
     const bList = Array.isArray(bullets) ? bullets : [];
     const bCount = Math.min(180, bList.length);
     for (let i = 0; i < bCount; i++) {
       const b = bList[i];
-      const col = b.from === 'enemy' ? '#ff7084' : (b.color || '#d8ff99');
-      this.emit(b.x, b.y || 0.5, b.z, 0, 0, 0, 0.18, col, 0.1, 0.06, 0, FACE_CAMERA, SHAPE_STAR, 0, 1.6);
+      if (!b) continue;
+      const elem = typeof b.element === 'string' ? b.element : (b.spell === true ? 'fire' : '');
+      const bx = b.x;
+      const by = b.y !== undefined ? b.y : 0.5;
+      const bz = b.z;
+      if (elem === 'fire') {
+        if (this.mode === '3d') {
+          this.emit(bx, by, bz, 0, 0, 0, 0.14, '#fff2a6', 0.0, 0.04, 0, FACE_CAMERA, SHAPE_SOFT, 0.2, 1.75, { colorEnd: '#ff621f', sizeEnd: 0.08 });
+        }
+        this.emit(
+          bx + (Math.random() - 0.5) * 0.1,
+          by + (Math.random() - 0.5) * 0.08,
+          bz + (Math.random() - 0.5) * 0.1,
+          (Math.random() - 0.5) * 0.7, 0.55 + Math.random() * 0.7, (Math.random() - 0.5) * 0.7,
+          0.14, '#ff9838', 0.0, 0.16 + Math.random() * 0.1, -1.4,
+          FACE_CAMERA, SHAPE_SOFT, 0.25, 1.35,
+          { colorEnd: '#e62e1a', sizeEnd: 0.03 }
+        );
+      } else if (elem === 'arcane') {
+        if (this.mode === '3d') {
+          this.emit(bx, by, bz, 0, 0, 0, 0.16, '#e2baff', 0.0, 0.045, 0, FACE_CAMERA, SHAPE_STAR, 0.3, 1.75, { colorEnd: '#6ef2ff', sizeEnd: 0.09 });
+        }
+        this.emit(
+          bx + (Math.random() - 0.5) * 0.12,
+          by + (Math.random() - 0.5) * 0.1,
+          bz + (Math.random() - 0.5) * 0.12,
+          (Math.random() - 0.5) * 0.8, (Math.random() - 0.5) * 0.6, (Math.random() - 0.5) * 0.8,
+          0.14, '#c48aff', 0.0, 0.2 + Math.random() * 0.12, -0.3,
+          FACE_CAMERA, SHAPE_SPARKLE, 0.45, 1.5,
+          { colorEnd: '#5cf2ff', sizeEnd: 0.03, swirl: 4.2, spin: 3.5 }
+        );
+      } else if (elem === 'frost') {
+        if (this.mode === '3d') {
+          this.emit(bx, by, bz, 0, 0, 0, 0.16, '#ffffff', 0.05, 0.045, 0, FACE_CAMERA, SHAPE_SPARKLE, 0.2, 1.65, { colorEnd: '#74e6ff', sizeEnd: 0.09 });
+        }
+        this.emit(
+          bx + (Math.random() - 0.5) * 0.12,
+          by + (Math.random() - 0.5) * 0.1,
+          bz + (Math.random() - 0.5) * 0.12,
+          (Math.random() - 0.5) * 0.65, 0.2 + Math.random() * 0.35, (Math.random() - 0.5) * 0.65,
+          0.13, '#d9faff', 0.25, 0.22 + Math.random() * 0.12, 1.4,
+          FACE_CAMERA, SHAPE_DOT, 0.2, 1.35,
+          { colorEnd: '#5ab8ff', sizeEnd: 0.03, swirl: 1.5 }
+        );
+      } else if (this.mode === '3d') {
+        const col = b.from === 'enemy' ? '#ff7084' : (b.color || '#d8ff99');
+        this.emit(bx, by, bz, 0, 0, 0, 0.16, col, 0.1, 0.05, 0, FACE_CAMERA, SHAPE_STAR, 0, 1.6);
+      }
     }
-    const pCount = Math.min(180 - bCount, pList.length);
-    for (let i = 0; i < pCount; i++) {
-      const p = pList[i];
-      this.emit(p.x, p.y || 0.3, p.z, 0, 0, 0, p.size || 0.12, p.color || '#8ef2ff', 0.25, 0.06, 0, FACE_CAMERA, SHAPE_SOFT, 0, 1.2);
+    if (this.mode === '3d') {
+      const pCount = Math.min(180 - bCount, pList.length);
+      for (let i = 0; i < pCount; i++) {
+        const p = pList[i];
+        this.emit(p.x, p.y || 0.3, p.z, 0, 0, 0, p.size || 0.12, p.color || '#8ef2ff', 0.25, 0.06, 0, FACE_CAMERA, SHAPE_SOFT, 0, 1.2);
+      }
+    }
+    if (Array.isArray(objects)) {
+      for (let i = 0; i < objects.length; i++) {
+        const o = objects[i];
+        if (o && !o.removed && o.visible !== false && o.kind === 'car' && o.boostT > 0) {
+          this.emitCarBoost(o);
+        }
+      }
     }
   }
 
@@ -522,8 +682,14 @@ export class VfxSystem {
 
   shake(intensity, duration) {
     const amt = Math.min(1, Math.max(0, Number(intensity) || 0.4));
+    const hadTrauma = this.trauma > 0 && this.shakeDecay > 0;
     this.trauma = Math.min(1, this.trauma + amt);
-    if (duration && duration > 0.05) this.shakeDecay = Math.min(this.shakeDecay, 1 / duration);
+    if (duration && duration > 0.05) {
+      const reqDecay = 1 / duration;
+      this.shakeDecay = hadTrauma ? Math.min(this.shakeDecay, reqDecay) : reqDecay;
+    } else if (!hadTrauma) {
+      this.shakeDecay = 2.6;
+    }
   }
 
   flash(color, alpha, duration) {
@@ -562,7 +728,9 @@ export class VfxSystem {
     this.clock += dt;
 
     // Trauma^2 shake decay
-    this.trauma = Math.max(0, this.trauma - this.shakeDecay * dt);
+    const decay = this.shakeDecay > 0 ? this.shakeDecay : 2.6;
+    this.trauma = Math.max(0, this.trauma - decay * dt);
+    if (this.trauma <= 0) this.shakeDecay = 0;
     const mag = this.trauma * this.trauma;
     const shakeOffset = mag > 0.001
       ? {
@@ -706,6 +874,7 @@ export class VfxSystem {
 
   clear() {
     this.trauma = 0;
+    this.shakeDecay = 0;
     this.flashTimer = 0;
     this.hitstopTimer = 0;
     this.floats.length = 0;

@@ -145,6 +145,7 @@ export const DICT = {
     'ui.logic.button.action': 'Action',
     'ui.logic.button.interact': 'Interact',
     'ui.logic.button.attack': 'Attack',
+    'ui.logic.button.spell': 'Cast spell',
 
     'ui.logic.color.gold': 'Gold',
     'ui.logic.color.red': 'Red',
@@ -194,6 +195,7 @@ export const DICT = {
     'ui.logic.kind.sword': 'Sword',
     'ui.logic.kind.shield': 'Shield',
     'ui.logic.kind.creature': 'Creature',
+    'ui.logic.kind.explorer': 'Explorer',
 
     'ui.logic.sfx.jump': 'Jump',
     'ui.logic.sfx.doubleJump': 'Double jump',
@@ -204,6 +206,7 @@ export const DICT = {
     'ui.logic.sfx.merge': 'Merge',
     'ui.logic.sfx.powerup': 'Power up',
     'ui.logic.sfx.shoot': 'Shoot',
+    'ui.logic.sfx.spell': 'Spell',
     'ui.logic.sfx.laser': 'Laser',
     'ui.logic.sfx.swing': 'Swing',
     'ui.logic.sfx.hit': 'Hit',
@@ -361,6 +364,7 @@ export const DICT = {
     'ui.logic.button.action': '动作键',
     'ui.logic.button.interact': '互动键',
     'ui.logic.button.attack': '攻击键',
+    'ui.logic.button.spell': '法术键',
 
     'ui.logic.color.gold': '金色',
     'ui.logic.color.red': '红色',
@@ -410,6 +414,7 @@ export const DICT = {
     'ui.logic.kind.sword': '宝剑',
     'ui.logic.kind.shield': '盾牌',
     'ui.logic.kind.creature': '生物',
+    'ui.logic.kind.explorer': '旅人',
 
     'ui.logic.sfx.jump': '跳跃',
     'ui.logic.sfx.doubleJump': '二段跳',
@@ -420,6 +425,7 @@ export const DICT = {
     'ui.logic.sfx.merge': '合成',
     'ui.logic.sfx.powerup': '增益',
     'ui.logic.sfx.shoot': '发射',
+    'ui.logic.sfx.spell': '法术',
     'ui.logic.sfx.laser': '激光',
     'ui.logic.sfx.swing': '挥动',
     'ui.logic.sfx.hit': '命中',

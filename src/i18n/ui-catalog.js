@@ -20,7 +20,7 @@ const KIND_ROWS = [
   ['platform', 'Platform', '平台'], ['ball', 'Ball', '皮球'], ['star', 'Star', '星星'],
   ['voxel', 'Voxel art', '像素方块'], ['puppy', 'Puppy', '小狗'], ['knight', 'Knight', '骑士'],
   ['barrel', 'Barrel', '木桶'], ['sword', 'Sword', '宝剑'], ['shield', 'Shield', '盾牌'],
-  ['creature', 'Creature', '生物']
+  ['creature', 'Creature', '生物'], ['explorer', 'Folk Explorer', '森系旅人']
 ];
 
 // [id, en name, en hint, zh name, zh hint]  (hints <= 40 chars)
@@ -68,7 +68,9 @@ const BEH_ROWS = [
   ['fly', 'Fly', 'Ignores gravity', '飞行', '在空中自由飞'],
   ['stomp', 'Stompable', 'Jump on it to defeat it', '可踩踏', '从上面踩下去击败'],
   ['carry', 'Ride on top', 'Carries whoever stands on it', '可站立', '站上去会带着走'],
-  ['spawner', 'Spawner', 'Makes new things', '生成器', '隔一会儿冒出新东西']
+  ['spawner', 'Spawner', 'Makes new things', '生成器', '隔一会儿冒出新东西'],
+  ['spell', 'Cast spell', 'Cast elemental magic', '施放法术', '施放元素魔法'],
+  ['aiDrive', 'Rival racer', 'CPU opponent follows track', '智能车手', '电脑对手沿赛道竞速']
 ];
 
 const TILE_ROWS = [
@@ -94,7 +96,7 @@ const WEATHER_ROWS = [
 
 const CAM_ROWS = [
   ['flat', '2D · top down', '2D · 俯视'], ['side', '2D · platformer', '2D · 横版'], ['iso', 'Isometric', '斜俯视角'],
-  ['first', 'First person', '第一人称'], ['third', 'Third person', '第三人称']
+  ['first', 'First person', '第一人称'], ['third', 'Third person', '第三人称'], ['second', 'Second person', '第二人称']
 ];
 
 const KEYCOLOR_ROWS = [['gold', 'Gold', '金色'], ['red', 'Red', '红色'], ['blue', 'Blue', '蓝色'], ['green', 'Green', '绿色']];

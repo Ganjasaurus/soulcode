@@ -51,11 +51,11 @@ test('SLICE_APIS.studios exports and DI registries match contracts.js', () => {
   player.destroy();
 
   const regStarters = getRegisteredStarters();
-  assert.ok(regStarters && regStarters.TEMPLATES.length === 11 && typeof regStarters.makeProject === 'function');
+  assert.ok(regStarters && regStarters.TEMPLATES.length === 15 && typeof regStarters.makeProject === 'function');
 });
 
-test('art.js covers all 43 KINDS with zero URL literals and valid SVG/Canvas output', () => {
-  assert.equal(KINDS.length, 43);
+test('art.js covers all 44 KINDS with zero URL literals and valid SVG/Canvas output', () => {
+  assert.equal(KINDS.length, 44);
   for (const kind of KINDS) {
     const svg = artMod.art(kind, '#45d9f2');
     assert.ok(svg.startsWith('<svg viewBox="0 0 80 80"'), `invalid svg start for ${kind}`);
@@ -147,8 +147,8 @@ test('voxel-studio.js encodes 10x10x10 stamps under 2 KB and picks 3D voxel face
   assert.ok(planeHit && planeHit.kind === 'plane' && planeHit.y === 0, 'expected ray hit on y=0 floor plane');
 });
 
-test('audio-synth.js synthesizes all 22 SFX, 6 themes, and valid offline RIFF WAV bytes', () => {
-  assert.equal(SFX_IDS.length, 22);
+test('audio-synth.js synthesizes all 23 SFX, 6 themes, and valid offline RIFF WAV bytes', () => {
+  assert.equal(SFX_IDS.length, 23);
   assert.equal(MUSIC_THEMES.length, 6);
 
   for (const theme of MUSIC_THEMES) {
@@ -232,7 +232,7 @@ test('audio-synth.js synthesizes all 22 SFX, 6 themes, and valid offline RIFF WA
   }
 });
 
-test('starters.js builds all 10 bilingual starters and preserves all v1 regression invariants', () => {
+test('starters.js builds all 15 bilingual starters and preserves all v1 regression invariants', () => {
   assert.deepEqual(startersMod.TEMPLATES.map((t) => t.id), [...STARTER_IDS]);
 
   for (const id of STARTER_IDS) {
@@ -243,6 +243,10 @@ test('starters.js builds all 10 bilingual starters and preserves all v1 regressi
     assert.equal(enProj.genre, id);
     if (id === 'petcare') {
       assert.deepEqual(enProj.world, { backdropAssetId: '', style: 'watercolor' }, 'petcare starter uses watercolor look');
+    } else if (id === 'arcane') {
+      assert.deepEqual(enProj.world, { backdropAssetId: '', skybox: 'aurora', hurt: 'knockback' }, 'arcane starter uses aurora skybox and knockback');
+    } else if (id === 'grandprix') {
+      assert.deepEqual(enProj.world, { backdropAssetId: '', skybox: 'sunset' }, 'grandprix starter uses sunset skybox');
     } else {
       assert.deepEqual(enProj.world, { backdropAssetId: '' }, `sparse world required for ${id}`);
     }

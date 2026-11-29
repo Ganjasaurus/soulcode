@@ -56,6 +56,32 @@ export function isConsole() {
 /** On the console a click must not grab the mouse: Edge's cursor disappears and Use game controls can't be reached. */
 export function allowPointerLock() { return !isConsole(); }
 
+/** Whether `el` currently holds desktop pointer lock. */
+export function isCursorLocked(el) {
+  return typeof document !== 'undefined' && Boolean(el) && document.pointerLockElement === el;
+}
+
+/** Request desktop pointer lock on `el` when permitted; returns false on console or unsupported targets. */
+export function lockCursor(el) {
+  if (!allowPointerLock() || !el || isCursorLocked(el) || typeof el.requestPointerLock !== 'function') return false;
+  try {
+    const p = el.requestPointerLock();
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+/** Release desktop pointer lock if currently active. */
+export function unlockCursor() {
+  try {
+    if (typeof document !== 'undefined' && document.pointerLockElement && typeof document.exitPointerLock === 'function') {
+      document.exitPointerLock();
+    }
+  } catch (e) { /* ignore */ }
+}
+
 /** On the console leave Edge's right-click menu alone: holding Menu opens it, and it holds Use game controls. */
 export function allowContextMenu() { return isConsole(); }
 

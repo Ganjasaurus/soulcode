@@ -3,6 +3,9 @@
 // WebGL1 + Chrome 61 + Xbox One (SraKmd) safe: 1 draw call, zero GLSL noise compile stall, zero textureLod.
 
 import * as THREE from 'three';
+import { SKYBOX_PRESETS } from './contracts.js';
+
+export { SKYBOX_PRESETS };
 
 const CLOUD_FACE = 64;
 const STAR_SIZE = 64;
@@ -314,6 +317,104 @@ export const SKY_PALETTES = {
   },
 };
 
+export const SKYBOX_PALETTES = {
+  meadow: {
+    zenith: [0.14, 0.52, 0.88],
+    horizon: [0.66, 0.89, 0.94],
+    glow: [1.0, 0.88, 0.58],
+    cloudLit: [1.0, 1.0, 0.98],
+    cloudDark: [0.68, 0.82, 0.92],
+    cover: 0.42,
+    stars: 0.0,
+    sunDisc: 1.0,
+    moon: 0.0,
+    sunDir: [-0.44, 0.75, 0.49],
+    sunHex: '#fff6de',
+    sunInt: 2.55,
+    hemiSky: '#ccf0ff',
+    hemiGround: '#2f5440',
+    hemiInt: 1.85,
+    fogHex: '#8bcad0',
+    fx: [0.0, 0.0, 0.0, 0.0],
+  },
+  sunset: {
+    zenith: [0.13, 0.17, 0.43],
+    horizon: [0.98, 0.48, 0.38],
+    glow: [1.0, 0.58, 0.24],
+    cloudLit: [1.0, 0.76, 0.56],
+    cloudDark: [0.36, 0.24, 0.48],
+    cover: 0.44,
+    stars: 0.32,
+    sunDisc: 1.0,
+    moon: 0.0,
+    sunDir: [-0.76, 0.21, 0.61],
+    sunHex: '#ffbe82',
+    sunInt: 2.35,
+    hemiSky: '#f5b092',
+    hemiGround: '#3d2a3d',
+    hemiInt: 1.65,
+    fogHex: '#cf745c',
+    fx: [0.0, 0.0, 0.85, 0.1],
+  },
+  aurora: {
+    zenith: [0.02, 0.05, 0.15],
+    horizon: [0.07, 0.23, 0.32],
+    glow: [0.18, 0.62, 0.58],
+    cloudLit: [0.22, 0.54, 0.56],
+    cloudDark: [0.06, 0.13, 0.24],
+    cover: 0.22,
+    stars: 0.96,
+    sunDisc: 0.0,
+    moon: 1.0,
+    sunDir: [0.42, -0.52, -0.74],
+    sunHex: '#92f0dc',
+    sunInt: 1.55,
+    hemiSky: '#58bfa8',
+    hemiGround: '#142436',
+    hemiInt: 1.48,
+    fogHex: '#153242',
+    fx: [1.0, 0.0, 0.0, 0.4],
+  },
+  nebula: {
+    zenith: [0.02, 0.02, 0.09],
+    horizon: [0.15, 0.09, 0.28],
+    glow: [0.76, 0.3, 0.72],
+    cloudLit: [0.46, 0.28, 0.66],
+    cloudDark: [0.09, 0.06, 0.2],
+    cover: 0.14,
+    stars: 1.0,
+    sunDisc: 0.0,
+    moon: 0.82,
+    sunDir: [-0.48, -0.44, 0.76],
+    sunHex: '#d4b8ff',
+    sunInt: 1.7,
+    hemiSky: '#8a72cc',
+    hemiGround: '#18142b',
+    hemiInt: 1.48,
+    fogHex: '#201538',
+    fx: [0.0, 1.0, 0.0, 0.85],
+  },
+  midnight: {
+    zenith: [0.015, 0.03, 0.11],
+    horizon: [0.08, 0.14, 0.28],
+    glow: [0.28, 0.4, 0.74],
+    cloudLit: [0.3, 0.38, 0.58],
+    cloudDark: [0.08, 0.11, 0.22],
+    cover: 0.24,
+    stars: 1.0,
+    sunDisc: 0.0,
+    moon: 1.0,
+    sunDir: [0.36, -0.58, -0.73],
+    sunHex: '#b2ccff',
+    sunInt: 1.45,
+    hemiSky: '#6a86cc',
+    hemiGround: '#141a30',
+    hemiInt: 1.38,
+    fogHex: '#14203b',
+    fx: [0.0, 0.0, 0.0, 0.65],
+  },
+};
+
 const TOD_KEYS = [
   { at: -0.35, zenith: [0.03, 0.05, 0.17], horizon: [0.11, 0.18, 0.37], glow: [0.18, 0.24, 0.48], cloudLit: [0.26, 0.32, 0.52], cloudDark: [0.09, 0.12, 0.26] },
   { at: -0.06, zenith: [0.16, 0.18, 0.46], horizon: [0.85, 0.47, 0.52], glow: [1.0, 0.44, 0.36], cloudLit: [0.96, 0.58, 0.56], cloudDark: [0.32, 0.26, 0.48] },
@@ -355,6 +456,7 @@ const SKY_FRAG = [
   'uniform vec4 uCloudP;',
   'uniform vec3 uCloudLit;',
   'uniform vec3 uCloudDark;',
+  'uniform vec4 uSkyFx;',
   'uniform float uStyleMode;',
   'uniform vec4 uStyleP1;',
   'uniform vec4 uStyleP2;',
@@ -364,6 +466,10 @@ const SKY_FRAG = [
   '  float h = d.y;',
   '  float t = smoothstep(-0.14, 0.78, h);',
   '  vec3 col = mix(uHorizon, uZenith, 1.0 - (1.0 - t) * (1.0 - t));',
+  '  if (uSkyFx.z > 0.01) {',
+  '    float alp = exp(-abs(h - 0.03) * 7.5) * uSkyFx.z;',
+  '    col += vec3(0.46, 0.16, 0.14) * alp;',
+  '  }',
   '  float sd = max(dot(d, uSkySun), 0.0);',
   '  float sd2 = sd * sd;',
   '  float sd8 = sd2 * sd2 * sd2 * sd2;',
@@ -373,6 +479,29 @@ const SKY_FRAG = [
   '  float m8 = md * md; m8 *= m8; m8 *= m8;',
   '  col += vec3(0.48, 0.56, 0.82) * (m8 * m8 * 0.35 * uSkyP.w);',
   '  col = mix(col, vec3(0.93, 0.96, 1.0), smoothstep(0.9988, 0.9995, md) * uSkyP.w);',
+  '  if (uSkyFx.y > 0.01) {',
+  '    float gPlane = abs(dot(d, normalize(vec3(0.32, 0.82, -0.46))));',
+  '    float band = exp(-gPlane * gPlane * 7.0);',
+  '    vec4 nebA = textureCube(uCloud, uCloudA * d);',
+  '    vec4 nebB = textureCube(uCloud, uCloudB * normalize(d + vec3(0.2, -0.15, 0.25)));',
+  '    float swirl = clamp(nebA.r * 0.65 + nebB.g * 0.55 - 0.22, 0.0, 1.0);',
+  '    vec3 nebCol = mix(vec3(0.16, 0.62, 0.96), vec3(0.88, 0.24, 0.72), nebB.b);',
+  '    nebCol = mix(nebCol, vec3(0.98, 0.74, 0.42), smoothstep(0.55, 0.95, nebA.g) * band);',
+  '    col += nebCol * (band * swirl * 0.72 + swirl * swirl * 0.18) * uSkyFx.y;',
+  '  }',
+  '  if (uSkyFx.x > 0.01 && h > -0.02) {',
+  '    vec2 aUv = d.xz / (max(h, 0.04) + 0.36);',
+  '    float w1 = sin(aUv.x * 2.1 + uSkyTime * 0.42 + sin(aUv.y * 1.4 - uSkyTime * 0.28) * 1.2);',
+  '    float w2 = sin(aUv.y * 2.6 - uSkyTime * 0.35 + cos(aUv.x * 1.7 + uSkyTime * 0.22) * 1.1);',
+  '    float cur1 = exp(-abs(w1) * 4.2);',
+  '    float cur2 = exp(-abs(w2 + 0.35) * 4.8);',
+  '    vec4 aN = texture2D(uNoise, vec2(aUv.x * 0.14 + uSkyTime * 0.015, aUv.y * 0.14 - uSkyTime * 0.01));',
+  '    float rays = 0.55 + 0.45 * sin(aUv.x * 9.0 + aUv.y * 5.0 + uSkyTime * 1.2 + aN.r * 6.28);',
+  '    float elevMask = smoothstep(0.02, 0.22, h) * (1.0 - smoothstep(0.52, 0.92, h));',
+  '    vec3 aCol1 = mix(vec3(0.12, 0.96, 0.64), vec3(0.16, 0.76, 0.98), smoothstep(0.12, 0.52, h));',
+  '    vec3 aCol2 = mix(vec3(0.24, 0.88, 0.78), vec3(0.72, 0.28, 0.96), smoothstep(0.15, 0.58, h));',
+  '    col += (aCol1 * cur1 + aCol2 * cur2 * 0.75) * rays * elevMask * 0.68 * uSkyFx.x;',
+  '  }',
   '  vec4 na = textureCube(uCloud, uCloudA * d);',
   '  vec4 nb = textureCube(uCloud, uCloudB * d);',
   '  float dens = na.r * 0.62 + nb.g * 0.38 + (nb.b - 0.5) * 0.24;',
@@ -390,9 +519,15 @@ const SKY_FRAG = [
   '    vec3 a = abs(d);',
   '    vec2 uv = a.x > a.y && a.x > a.z ? d.yz / max(0.001, a.x) : (a.y > a.z ? d.xz / max(0.001, a.y) : d.xy / max(0.001, a.z));',
   '    vec4 n = texture2D(uNoise, uv * 1.45 + a.zx * 0.33);',
-  "    float star = smoothstep(0.965, 1.0, n.b) * (0.55 + 0.45 * sin(uSkyTime * 2.2 + n.a * 42.0));",
-  "    col += vec3(0.9, 0.95, 1.0) * (star * uSkyP.x * smoothstep(-0.08, 0.22, h) * (1.0 - cloud));",
-  "  }",
+  '    float star = smoothstep(0.965, 1.0, n.b) * (0.55 + 0.45 * sin(uSkyTime * 2.2 + n.a * 42.0));',
+  '    if (uSkyFx.w > 0.01) {',
+  '      vec4 n2 = texture2D(uNoise, uv * 3.1 - a.xy * 0.47);',
+  '      star += smoothstep(0.955, 1.0, n2.g) * (0.5 + 0.5 * sin(uSkyTime * 3.1 + n2.r * 50.0)) * uSkyFx.w * 0.7;',
+  '    }',
+  '    float starMask = smoothstep(-0.08, 0.22, h) * (1.0 - cloud);',
+  '    if (uSkyFx.y > 0.01) starMask = max(starMask, 0.65 * (1.0 - cloud));',
+  '    col += vec3(0.9, 0.95, 1.0) * (star * uSkyP.x * starMask);',
+  '  }',
   '  if (uStyleMode > 0.5 || abs(uStyleP1.y - 1.0) > 0.02 || abs(uStyleP1.z) > 0.02 || abs(uStyleP2.x - 1.0) > 0.02) {',
   '    float lum = dot(col, vec3(0.299, 0.587, 0.114));',
   '    if (uStyleMode > 0.5 && uStyleMode < 1.5) {',
@@ -460,6 +595,7 @@ export class SkyDome {
       uCloudP: { value: new THREE.Vector4(0.55, 9, 1, 1) },
       uCloudLit: { value: new THREE.Vector3(1, 1, 1) },
       uCloudDark: { value: new THREE.Vector3(0.7, 0.78, 0.86) },
+      uSkyFx: { value: new THREE.Vector4(0, 0, 0, 0) },
       uStyleMode: { value: 0 },
       uStyleP1: { value: new THREE.Vector4(0, 1, 0, 1) },
       uStyleP2: { value: new THREE.Vector4(1, 0, 0, 0) },
@@ -484,6 +620,7 @@ export class SkyDome {
     this._m4 = new THREE.Matrix4();
     this._synProj = new THREE.PerspectiveCamera(58, 1.33, 0.1, 100);
     this._tmp = new THREE.Vector3();
+    this._todTmp = new THREE.Vector3();
     this._fogCol = new THREE.Color();
     this.theme = 'forest';
     this.weather = 'clear';
@@ -515,19 +652,22 @@ export class SkyDome {
     const time = Number.isFinite(o.time) ? o.time : 0;
     const weather = o.weather || 'clear';
     const tod = Number.isFinite(o.timeOfDay) ? o.timeOfDay : null;
+    const skybox = typeof o.skybox === 'string' && SKYBOX_PALETTES[o.skybox] ? o.skybox : 'auto';
     this.theme = SKY_PALETTES[theme] ? theme : 'forest';
     this.weather = weather;
     this.timeOfDay = tod;
+    this.skybox = skybox;
 
-    const pal = SKY_PALETTES[this.theme];
+    const pal = skybox !== 'auto' ? SKYBOX_PALETTES[skybox] : SKY_PALETTES[this.theme];
     const u = this.uniforms;
 
     let cover = pal.cover;
     let stars = pal.stars;
     let sunDisc = pal.sunDisc;
     let moon = pal.moon;
+    const fx = pal.fx || [0, 0, 0, 0];
 
-    if (tod !== null) {
+    if (tod !== null && skybox === 'auto') {
       // Continuous 0..24h cycle (12 = noon, 0/24 = midnight)
       const angle = ((tod - 6) / 24) * Math.PI * 2;
       const elev = Math.sin(angle);
@@ -548,6 +688,7 @@ export class SkyDome {
       stars = elev > 0.05 ? 0 : elev < -0.22 ? 0.95 : ((0.05 - elev) / 0.27) * 0.95;
       sunDisc = elev > -0.1 ? 1.0 : 0.0;
       moon = elev < 0.05 ? 0.95 : 0.0;
+      u.uSkyFx.value.set(0, 0, elev > -0.12 && elev < 0.16 ? 0.45 : 0, 0);
     } else {
       u.uSkySun.value.set(pal.sunDir[0], pal.sunDir[1], pal.sunDir[2]).normalize();
       u.uZenith.value.set(pal.zenith[0], pal.zenith[1], pal.zenith[2]);
@@ -555,6 +696,37 @@ export class SkyDome {
       u.uGlow.value.set(pal.glow[0], pal.glow[1], pal.glow[2]);
       u.uCloudLit.value.set(pal.cloudLit[0], pal.cloudLit[1], pal.cloudLit[2]);
       u.uCloudDark.value.set(pal.cloudDark[0], pal.cloudDark[1], pal.cloudDark[2]);
+      u.uSkyFx.value.set(fx[0], fx[1], fx[2], fx[3]);
+      if (tod !== null) {
+        // Blend timeOfDay subtly into preset skyboxes while preserving preset atmosphere
+        const angle = ((tod - 6) / 24) * Math.PI * 2;
+        const elev = Math.sin(angle);
+        const horiz = Math.cos(angle);
+        let k = 0;
+        while (k < TOD_KEYS.length - 2 && elev > TOD_KEYS[k + 1].at) k++;
+        const ka = TOD_KEYS[k];
+        const kb = TOD_KEYS[k + 1];
+        let f = (elev - ka.at) / Math.max(0.001, kb.at - ka.at);
+        f = f < 0 ? 0 : f > 1 ? 1 : f;
+        f = f * f * (3 - 2 * f);
+        const blend = 0.32;
+        this._todTmp.set(-horiz * 0.85, elev, 0.52).normalize();
+        u.uSkySun.value.lerp(this._todTmp, blend);
+        if (u.uSkySun.value.lengthSq() > 1e-6) u.uSkySun.value.normalize();
+        else u.uSkySun.value.copy(this._todTmp);
+        lerp3(this._todTmp, ka.zenith, kb.zenith, f);
+        u.uZenith.value.lerp(this._todTmp, blend);
+        lerp3(this._todTmp, ka.horizon, kb.horizon, f);
+        u.uHorizon.value.lerp(this._todTmp, blend);
+        lerp3(this._todTmp, ka.glow, kb.glow, f);
+        u.uGlow.value.lerp(this._todTmp, blend);
+        lerp3(this._todTmp, ka.cloudLit, kb.cloudLit, f);
+        u.uCloudLit.value.lerp(this._todTmp, blend);
+        lerp3(this._todTmp, ka.cloudDark, kb.cloudDark, f);
+        u.uCloudDark.value.lerp(this._todTmp, blend);
+        const todStars = elev > 0.05 ? 0 : elev < -0.22 ? 0.95 : ((0.05 - elev) / 0.27) * 0.95;
+        stars = stars + (todStars - stars) * blend;
+      }
     }
 
     // Weather atmosphere modulation
@@ -572,6 +744,7 @@ export class SkyDome {
       u.uCloudLit.value.lerp(this._tmp, overcast * 0.65);
       u.uCloudDark.value.lerp(this._tmp, overcast * 0.8).multiplyScalar(1 - overcast * 0.25);
       u.uGlow.value.multiplyScalar(1 - overcast * 0.75);
+      u.uSkyFx.value.multiplyScalar(1 - overcast * 0.65);
       cover = Math.min(0.95, cover + overcast * 0.5);
       sunDisc *= 1 - overcast * 0.85;
       stars *= 1 - overcast * 0.9;
@@ -584,10 +757,11 @@ export class SkyDome {
     u.uCloudA.value.setFromMatrix4(this._m4.makeRotationAxis(AXIS_A, time * speed));
     u.uCloudB.value.setFromMatrix4(this._m4.makeRotationAxis(AXIS_B, time * -speed * 1.45));
     const bySun = u.uSkySun.value.y > -0.1 ? 1 : -1;
-    u.uCloudP.value.set(0.61 - cover * 0.27, 1 / (0.085 + cover * 0.06), this.theme === 'space' ? 0.25 : 0.95, bySun);
+    const cloudVis = (skybox === 'nebula' || (skybox === 'auto' && this.theme === 'space')) ? 0.22 : 0.95;
+    u.uCloudP.value.set(0.61 - cover * 0.27, 1 / (0.085 + cover * 0.06), cloudVis, bySun);
 
-    // Sync lighting recommendation for Renderer
-    this._fogCol.setRGB(u.uHorizon.value.x, u.uHorizon.value.y, u.uHorizon.value.z);
+    // Sync lighting recommendation for Renderer (SkyDome uHorizon is in sRGB)
+    this._fogCol.setRGB(u.uHorizon.value.x, u.uHorizon.value.y, u.uHorizon.value.z, THREE.SRGBColorSpace);
     return {
       sunDir: u.uSkySun.value,
       sunColor: pal.sunHex,
@@ -645,7 +819,8 @@ export function drawSky2D(ctx, w, h, theme, opts) {
   const time = Number.isFinite(o.time) ? o.time : 0;
   const weather = o.weather || 'clear';
   const style = o.style || 'planetfolk';
-  const pal = SKY_PALETTES[theme] || SKY_PALETTES.forest;
+  const skybox = typeof o.skybox === 'string' && SKYBOX_PALETTES[o.skybox] ? o.skybox : 'auto';
+  const pal = skybox !== 'auto' ? SKYBOX_PALETTES[skybox] : (SKY_PALETTES[theme] || SKY_PALETTES.forest);
 
   let zCol = pal.zenith;
   let hCol = pal.horizon;
@@ -680,10 +855,53 @@ export function drawSky2D(ctx, w, h, theme, opts) {
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
 
+  // Special skybox atmosphere overlays in 2D
+  if (skybox === 'sunset') {
+    const ag = ctx.createLinearGradient(0, h * 0.55, 0, h);
+    ag.addColorStop(0, 'rgba(255,148,88,0)');
+    ag.addColorStop(0.65, 'rgba(255,112,78,0.28)');
+    ag.addColorStop(1, 'rgba(255,176,102,0.18)');
+    ctx.fillStyle = ag;
+    ctx.fillRect(0, h * 0.55, w, h * 0.45);
+  } else if (skybox === 'aurora') {
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    for (let k = 0; k < 2; k++) {
+      const ag = ctx.createLinearGradient(0, h * 0.06, 0, h * 0.48);
+      ag.addColorStop(0, k === 0 ? 'rgba(130,72,245,0.02)' : 'rgba(60,210,245,0.02)');
+      ag.addColorStop(0.55, k === 0 ? 'rgba(38,242,168,0.34)' : 'rgba(148,96,255,0.24)');
+      ag.addColorStop(1, 'rgba(24,200,175,0)');
+      ctx.fillStyle = ag;
+      ctx.beginPath();
+      ctx.moveTo(0, h * 0.48);
+      for (let i = 0; i <= 10; i++) {
+        const px = (i / 10) * w;
+        const py = h * (0.16 + k * 0.08) + Math.sin(i * 0.9 + time * (0.7 + k * 0.3) + k * 2) * h * 0.055;
+        ctx.lineTo(px, py);
+      }
+      ctx.lineTo(w, h * 0.48);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  } else if (skybox === 'nebula') {
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    const ng = ctx.createLinearGradient(0, h * 0.08, w, h * 0.65);
+    ng.addColorStop(0, 'rgba(42,160,245,0.06)');
+    ng.addColorStop(0.45, 'rgba(224,68,186,0.28)');
+    ng.addColorStop(0.75, 'rgba(64,196,248,0.22)');
+    ng.addColorStop(1, 'rgba(255,176,96,0.08)');
+    ctx.fillStyle = ng;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+  }
+
   // Stars
   const stars = weather === 'stars' ? 1 : pal.stars;
   if (stars > 0.05) {
-    for (let i = 0; i < 36; i++) {
+    const starCount = skybox === 'nebula' || skybox === 'midnight' ? 56 : 36;
+    for (let i = 0; i < starCount; i++) {
       const sx = ((i * 197 + 53) % 1000) * 0.001 * w;
       const sy = ((i * 131 + 29) % 620) * 0.001 * h;
       const tw = 0.45 + 0.55 * Math.sin(time * 2.4 + i * 3.1);

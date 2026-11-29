@@ -43,8 +43,8 @@ test('SLICE_APIS.render contract exports all match', () => {
   }
 });
 
-test('models3d.makeToyMesh builds distinct merged <= 2-draw geometries for all 43 KINDS', () => {
-  assert.equal(KINDS.length, 43);
+test('models3d.makeToyMesh builds distinct merged <= 2-draw geometries for all 44 KINDS', () => {
+  assert.equal(KINDS.length, 44);
   const occluderSet = new Set(OCCLUDER_KINDS);
 
   for (const kind of KINDS) {
