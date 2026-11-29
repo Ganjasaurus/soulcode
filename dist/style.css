@@ -545,3 +545,25 @@ html.console-kit #toast{font-size:18px}
 html.console-kit .console-note{position:fixed;left:50%;bottom:40px;transform:translateX(-50%);z-index:90;display:flex;align-items:center;max-width:92vw;width:760px;padding:10px 12px 10px 20px;border:1px solid #487589;border-radius:12px;background:#1d3647;color:#d7f7ff;font-size:18px;line-height:1.35;box-shadow:0 8px 30px rgba(0,0,0,.35)}
 html.console-kit .console-note>*+*{margin-left:16px}
 html.console-kit .console-note button{flex:none;min-height:44px;padding:8px 18px;border:0;border-radius:10px;background:#68d8f5;color:#082029;font-size:17px;font-weight:700;cursor:pointer}
+
+/* SoulCode v3.2 Ground Texture, Surface Texture, 1st-Person Hand Picker & Import Clarity */
+.compact-import-btn{height:38px;padding:0 10px;font-size:11.5px;flex-shrink:0;border-radius:10px;max-width:52%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.insp-mini-row .compact-import-btn{min-height:38px}
+.insp-mini-row select{height:40px;min-height:40px;padding:6px 10px;font-size:12.5px}
+.insp-tex-block{margin-top:10px;padding-top:8px;border-top:1px solid rgba(130,170,190,.16)}
+.insp-tex-label{margin:0 0 4px;font-size:11px}
+.cam-hand-row{margin-top:10px;padding-top:8px;border-top:1px solid rgba(130,170,190,.16)}
+.cam-hand-row .field-label{margin-top:2px}
+.upload-zone-place{height:auto;min-height:48px;padding:7px 10px;text-align:left;justify-content:flex-start}
+.upload-zone-place .icon{flex-shrink:0;color:#61dff3}
+.upload-zone-place .upload-zone-copy{display:flex;flex-direction:column;align-items:flex-start;min-width:0;flex:1}
+.upload-zone-place .upload-zone-copy strong{display:block;font-size:12px;font-weight:650;line-height:1.25;color:#d6f1fc;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.upload-zone-place .upload-zone-copy small{display:block;font-size:10.5px;line-height:1.3;color:#8bb4c8;margin-top:2px;white-space:normal;word-break:break-word}
+@media(min-width:900px){.upload-zone-place{flex-direction:row;min-height:56px;padding:8px 12px}.upload-zone-place>*+*{margin-left:9px}}
+.template-card,.template-content,.template-content>span{min-width:0}
+.template-content strong,.template-content small{overflow-wrap:break-word;word-break:break-word}
+.build-ground-settings{border-top:1px solid #334655;padding-top:10px;margin-top:12px}
+.build-ground-settings summary{display:flex;align-items:center;justify-content:space-between;cursor:pointer;list-style:none;font-size:13px;color:#b0cfde;min-height:40px}
+.build-ground-settings summary::-webkit-details-marker{display:none}
+.build-ground-settings summary .icon{width:13px;height:13px}
+html.console-kit .build-ground-settings summary{font-size:16px}

@@ -491,6 +491,27 @@ export function buildShelf(api){
     ['infinite','infinity','build.shapeInfinite'],
     ['planet','planet','build.shapePlanet']
   ];
+  const isPlainGround=m.groundStyle==='plain';
+  const curGroundTex=m.groundTextureAssetId||'';
+  const curGroundScale=(m.groundTextureScale!==undefined&&Number.isFinite(Number(m.groundTextureScale)))?clamp(Number(m.groundTextureScale),0.25,4):1;
+  const groundAssets=((api.project&&api.project.assets)||[]).filter(a=>a&&(a.kind==='image'||a.kind==='creature'||a.id===curGroundTex));
+  const groundOpen=brush.groundOpen!==false;
+  const groundTexHtml=`<details class="build-ground-settings" id="terrain-ground-details" ${groundOpen?'open':''}><summary>${t('build.groundTexture')} ${icon('down')}</summary>`+
+    `<div class="seg-row" id="terrain-ground-style" role="group" aria-label="${esc(t('build.groundTexture'))}">`+
+      `<button type="button" data-ground-style="textured" class="${!isPlainGround?'active':''}" aria-pressed="${!isPlainGround}">${esc(t('build.groundTextured'))}</button>`+
+      `<button type="button" data-ground-style="plain" class="${isPlainGround?'active':''}" aria-pressed="${isPlainGround}">${esc(t('build.groundPlain'))}</button>`+
+    `</div>`+
+    `<div class="insp-mini-row" style="margin-top:8px">`+
+      `<select id="terrain-ground-tex" aria-label="${esc(t('build.groundTexture'))}">`+
+        `<option value="" ${!curGroundTex?'selected':''}>${esc(t('build.groundDefault'))}</option>`+
+        groundAssets.map(a=>`<option value="${esc(a.id)}" ${curGroundTex===a.id?'selected':''}>${esc(a.name)}</option>`).join('')+
+      `</select>`+
+      `<button type="button" id="terrain-ground-import" class="button compact-import-btn">${esc(t('build.groundImport'))}</button>`+
+      `<input id="terrain-ground-file" type="file" accept="image/*" hidden>`+
+    `</div>`+
+    `<div style="margin-top:6px">${slider('terrain-ground-scale',t('build.groundScale'),curGroundScale,0.25,4,0.25,'×')}</div>`+
+  `</details>`;
+
   const mapSettingsHtml=`<details class="build-map-settings"><summary>${t('build.worldShape')} ${icon('down')}</summary>`+
     `<div class="world-shape-grid">${shapeCards.map(([id,ic,key])=>`<button type="button" class="world-shape-btn ${wShape===id?'active':''}" data-world-shape="${id}">${icon(ic)}<span>${t(key)}</span></button>`).join('')}</div>`+
     (wShape==='flat'||wShape==='large'?`<div class="transform-row" style="margin-top:12px"><label class="number-field"><span>W</span><input id="map-width" type="number" min="8" max="${maxDim}" step="2" value="${m.width}" aria-label="${esc(t('build.width'))}"></label><label class="number-field"><span>D</span><input id="map-depth" type="number" min="4" max="${maxDim}" step="2" value="${m.depth}" aria-label="${esc(t('build.depth'))}"></label></div><button type="button" id="resize-map" class="button wide-button">${icon('expand')}${t('build.resize')}</button>`:'')+
@@ -503,7 +524,7 @@ export function buildShelf(api){
   libraryShell(
     t('build.title'),
     t('build.sub'),
-    subtabsHtml+(isSculpt?sculptBodyHtml:blocksBodyHtml)+mapSettingsHtml+`<div class="build-meter"><span>${t('build.blockCount',{n:m.blocks.length.toLocaleString()})}</span><span>${dimLabel}</span><i style="--used:${m.blocks.length/MAX_BLOCKS*100}%"></i></div>`,
+    subtabsHtml+(isSculpt?sculptBodyHtml:blocksBodyHtml)+groundTexHtml+mapSettingsHtml+`<div class="build-meter"><span>${t('build.blockCount',{n:m.blocks.length.toLocaleString()})}</span><span>${dimLabel}</span><i style="--used:${m.blocks.length/MAX_BLOCKS*100}%"></i></div>`,
     `<div class="pill-note">${icon('hand')}${t('build.tip')}</div>`
   );
 
@@ -626,8 +647,185 @@ export function buildShelf(api){
     api.toast(t('build.resized',{w:m.width,d:m.depth}));
     render();
   };
+  const syncRendererGround=()=>{
+    if(renderer&&typeof renderer.setGroundTexture==='function'){
+      renderer.setGroundTexture(m.groundTextureAssetId||'',m.groundTextureScale||1,m.groundStyle);
+    }
+  };
+  if(q('#terrain-ground-details'))q('#terrain-ground-details').ontoggle=e=>{brush.groundOpen=e.target.open;};
+  root.querySelectorAll('[data-ground-style]').forEach(b=>b.onclick=()=>{
+    const wantPlain=b.dataset.groundStyle==='plain';
+    if(wantPlain===(m.groundStyle==='plain'))return;
+    change(()=>{
+      if(wantPlain)m.groundStyle='plain';
+      else delete m.groundStyle;
+      syncRendererGround();
+    },'terrain');
+    syncRendererGround();
+    render();
+  });
+  if(q('#terrain-ground-tex'))q('#terrain-ground-tex').onchange=e=>{
+    const val=e.target.value||'';
+    change(()=>{
+      if(val){m.groundTextureAssetId=val;delete m.groundStyle;}
+      else delete m.groundTextureAssetId;
+      syncRendererGround();
+    },'terrain');
+    syncRendererGround();
+    render();
+  };
+  if(q('#terrain-ground-import')&&q('#terrain-ground-file')){
+    const fIn=q('#terrain-ground-file');
+    q('#terrain-ground-import').onclick=()=>fIn.click();
+    fIn.onchange=e=>{
+      const files=e.target.files;
+      if(files&&files.length&&typeof api.importSlot==='function'){
+        api.importSlot(files,a=>a.kind==='image',added=>{
+          m.groundTextureAssetId=added.id;
+          delete m.groundStyle;
+          syncRendererGround();
+          if(api.changed)api.changed('terrain');
+          if(api.toast)api.toast(t('toast.groundTexApplied'));
+        });
+      }
+      fIn.value='';
+    };
+  }
+  if(q('#terrain-ground-scale')){
+    if(typeof api.bindSlider==='function'){
+      api.bindSlider('terrain-ground-scale',v=>{
+        const nv=clamp(Math.round(Number(v)*100)/100,0.25,4);
+        if(Math.abs(nv-1)<1e-6)delete m.groundTextureScale;
+        else m.groundTextureScale=nv;
+        syncRendererGround();
+      },'×',false);
+    }else{
+      const scEl=q('#terrain-ground-scale');
+      scEl.oninput=()=>{
+        const nv=clamp(Math.round(Number(scEl.value)*100)/100,0.25,4);
+        scEl.style.setProperty('--fill',`${(nv-0.25)/(4-0.25)*100}%`);
+        const outEl=q('#terrain-ground-scale-value');
+        if(outEl)outEl.textContent=nv.toFixed(2)+'×';
+        change(()=>{
+          if(Math.abs(nv-1)<1e-6)delete m.groundTextureScale;
+          else m.groundTextureScale=nv;
+          syncRendererGround();
+        },false);
+      };
+    }
+  }
   if(q('#map-skirt'))q('#map-skirt').onclick=()=>{change(()=>{if(m.skirt===false)delete m.skirt;else m.skirt=false;},'terrain');render();};
   if(q('#map-base'))q('#map-base').onclick=()=>{change(()=>{m.base=!m.base;m.decorated=false;if(api.resetTerrain)api.resetTerrain();},'terrain');render();};
+}
+
+export function renderHandPickerHtml(project,ids){
+  const cfg=ids||{};
+  const selId=cfg.selectId||'cam-hand-asset';
+  const impId=cfg.importId||'cam-hand-import';
+  const fileId=cfg.fileId||'cam-hand-file';
+  const curHand=(project&&project.camera&&project.camera.handAssetId)||'';
+  const handAssets=((project&&project.assets)||[]).filter(a=>a&&(a.kind==='model'||a.kind==='creature'||a.id===curHand));
+  return `<div class="cam-hand-row">`+
+    `<label class="field-label" for="${selId}">${t('cam.handTitle')}</label>`+
+    `<div class="insp-mini-row">`+
+      `<select id="${selId}" aria-label="${esc(t('cam.handTitle'))}">`+
+        `<option value="" ${!curHand?'selected':''}>${esc(t('cam.handDefault'))}</option>`+
+        handAssets.map(a=>`<option value="${esc(a.id)}" ${curHand===a.id?'selected':''}>${esc(a.name)}</option>`).join('')+
+      `</select>`+
+      `<button type="button" id="${impId}" class="button compact-import-btn">${esc(t('cam.handImport'))}</button>`+
+      `<input id="${fileId}" type="file" accept=".glb,.gltf,.obj,.clai,.clai.json" hidden>`+
+    `</div>`+
+    `<p class="dialog-note">${t('cam.handNote')}</p>`+
+  `</div>`;
+}
+
+export function bindHandPicker(root,api,ids){
+  if(!root||!api||!api.project)return;
+  const cfg=ids||{};
+  const selEl=root.querySelector('#'+(cfg.selectId||'cam-hand-asset'));
+  const impEl=root.querySelector('#'+(cfg.importId||'cam-hand-import'));
+  const fileEl=root.querySelector('#'+(cfg.fileId||'cam-hand-file'));
+  if(selEl){
+    selEl.onchange=e=>{
+      const val=e.target.value||'';
+      api.change(()=>{
+        if(val)api.project.camera.handAssetId=val;
+        else delete api.project.camera.handAssetId;
+        if(api.renderer&&typeof api.renderer.configure==='function')api.renderer.configure(api.project.camera);
+      },false);
+      if(api.renderer&&typeof api.renderer.configure==='function')api.renderer.configure(api.project.camera);
+      if(api.onUpdated)api.onUpdated();
+    };
+  }
+  if(impEl&&fileEl){
+    impEl.onclick=()=>fileEl.click();
+    fileEl.onchange=e=>{
+      const files=e.target.files;
+      if(files&&files.length&&typeof api.importSlot==='function'){
+        api.importSlot(files,a=>a.kind==='model'||a.kind==='creature',added=>{
+          api.project.camera.handAssetId=added.id;
+          if(api.renderer&&typeof api.renderer.configure==='function')api.renderer.configure(api.project.camera);
+          if(api.changed)api.changed(false);
+          if(api.toast)api.toast(t('toast.handModelApplied'));
+          if(api.onUpdated)api.onUpdated();
+        });
+      }
+      fileEl.value='';
+    };
+  }
+}
+
+export function renderSurfaceTexHtml(project,obj){
+  if(!obj)return '';
+  const curTex=obj.textureAssetId||'';
+  const imgAssets=((project&&project.assets)||[]).filter(a=>a&&(a.kind==='image'||a.id===curTex));
+  return `<div class="insp-tex-block">`+
+    `<label class="field-label insp-tex-label" for="insp-tex-asset">${t('insp.surfaceTex')}</label>`+
+    `<div class="insp-mini-row">`+
+      `<select id="insp-tex-asset" aria-label="${esc(t('insp.surfaceTex'))}">`+
+        `<option value="" ${!curTex?'selected':''}>${esc(t('insp.texNone'))}</option>`+
+        imgAssets.map(a=>`<option value="${esc(a.id)}" ${curTex===a.id?'selected':''}>${esc(a.name)}</option>`).join('')+
+      `</select>`+
+      `<button type="button" id="insp-tex-import" class="button compact-import-btn">${esc(t('insp.texImport'))}</button>`+
+      `<input id="insp-tex-file" type="file" accept="image/*" hidden>`+
+    `</div>`+
+  `</div>`;
+}
+
+export function bindSurfaceTex(root,api){
+  if(!root||!api)return;
+  const selEl=root.querySelector('#insp-tex-asset');
+  const impEl=root.querySelector('#insp-tex-import');
+  const fileEl=root.querySelector('#insp-tex-file');
+  if(selEl){
+    selEl.onchange=e=>{
+      const val=e.target.value||'';
+      const o=api.getSelected?api.getSelected():null;
+      if(!o)return;
+      api.change(()=>{
+        if(val)o.textureAssetId=val;
+        else delete o.textureAssetId;
+      },true);
+      if(api.onUpdated)api.onUpdated();
+    };
+  }
+  if(impEl&&fileEl){
+    impEl.onclick=()=>fileEl.click();
+    fileEl.onchange=e=>{
+      const files=e.target.files;
+      if(files&&files.length&&typeof api.importSlot==='function'){
+        api.importSlot(files,a=>a.kind==='image',added=>{
+          const o=api.getSelected?api.getSelected():null;
+          if(!o)return;
+          o.textureAssetId=added.id;
+          if(api.changed)api.changed(true);
+          if(api.toast)api.toast(t('toast.surfaceTexApplied'));
+          if(api.onUpdated)api.onUpdated();
+        });
+      }
+      fileEl.value='';
+    };
+  }
 }
 
 export function cameraDialog(api){
@@ -654,6 +852,8 @@ export function cameraDialog(api){
     const candidates=(sc.objects||[]).filter(o=>o&&o.visible!==false&&!(hasBeh(o,'control')||hasBeh(o,'drive')));
     const curWatch=config.secondMode==='vantage'?'vantage':(config.observerId?('obs:'+config.observerId):'auto');
     const curFrame=config.controlFrame==='player'?'player':'camera';
+    const hasShelfHand=Boolean(document.querySelector('#library #cam-hand-asset'));
+    const handIds=hasShelfHand?{selectId:'modal-cam-hand-asset',importId:'modal-cam-hand-import',fileId:'modal-cam-hand-file'}:undefined;
 
     let settingsHtml='';
     if(p==='flat'||p==='side'){
@@ -673,7 +873,7 @@ export function cameraDialog(api){
         `<div style="margin-top:12px">${slider('camera-height',t('cam.height'),config.height,.5,10,.1)}${slider('camera-distance',t('cam.distance'),config.distance,2,18,.5)}</div>`+
         `<div class="pill-note">${icon('eye2')}${t('cam.secondNote')}</div>`;
     }else{
-      settingsHtml=`${slider('camera-height',p==='first'?t('cam.eye'):t('cam.height'),config.height,.5,p==='first'?3:12,.1)}${p!=='first'?slider('camera-distance',t('cam.distance'),config.distance,2,24,.5):''}${slider('camera-angle',t('cam.angle'),config.angle,p==='first'?-60:0,p==='first'?60:75,1,'°')}${slider('camera-yaw',t('cam.yaw'),config.yaw,-180,180,5,'°')}<div class="pill-note">${icon('waves')}${t('cam.smooth')} ${perspective?t('cam.dragLook'):t('cam.followNote')}</div>`;
+      settingsHtml=`${slider('camera-height',p==='first'?t('cam.eye'):t('cam.height'),config.height,.5,p==='first'?3:12,.1)}${p!=='first'?slider('camera-distance',t('cam.distance'),config.distance,2,24,.5):''}${slider('camera-angle',t('cam.angle'),config.angle,p==='first'?-60:0,p==='first'?60:75,1,'°')}${slider('camera-yaw',t('cam.yaw'),config.yaw,-180,180,5,'°')}${p==='first'?renderHandPickerHtml(project,handIds):''}<div class="pill-note" style="margin-top:10px">${icon('waves')}${t('cam.smooth')} ${perspective?t('cam.dragLook'):t('cam.followNote')}</div>`;
     }
 
     showModal(
@@ -687,13 +887,18 @@ export function cameraDialog(api){
     document.querySelectorAll('[data-camera-preset]').forEach(b=>b.onclick=()=>{
       if(b.dataset.cameraPreset===config.preset)return;
       change(()=>{
+        const prevHand=project.camera&&project.camera.handAssetId;
         project.camera=cameraDefaults(b.dataset.cameraPreset);
+        if(prevHand)project.camera.handAssetId=prevHand;
         project.mode=CAMERA_PRESETS[b.dataset.cameraPreset].mode;
       },false);
       config=project.camera;
       if(api.refresh)api.refresh();
       show();
     });
+    if(p==='first'&&dlg){
+      bindHandPicker(dlg,{project,change,changed:api.changed,renderer:api.renderer,importSlot:api.importSlot,toast:api.toast,onUpdated:()=>show()},handIds);
+    }
     if(document.querySelector('#camera-follow'))document.querySelector('#camera-follow').onclick=()=>{change(()=>config.follow=!config.follow,false);show();};
     const watchSel=document.querySelector('#camera-watch-from');
     if(watchSel)watchSel.onchange=e=>{

@@ -105,6 +105,7 @@ export const STARTER_IDS = F([
   'village',
   'petcare',
   'blank',
+  'tactics',
 ]);
 
 export const VISUAL_STYLES = F([

@@ -29,7 +29,9 @@ import {
   makeToyMesh,
   buildMergedToyGeometry,
   buildViewmodelGroup,
+  setViewmodelCustomHand,
   disposeViewmodel,
+  loadModelTemplate,
   retainToyGeometry,
   releaseToyGeometry,
   releaseCachedToyGpuHandles,
@@ -38,7 +40,8 @@ import {
   exportGroupToGLB,
   renderVoxel2dThumb,
 } from './models3d.js';
-import { drawCreature2d } from './creature-runtime.js';
+import { drawCreature2d, attachCreatureToGroup } from './creature-runtime.js';
+import { decodeClip } from './forge/rig-engine.js';
 import { SkyDome, drawSky2D } from './sky.js';
 import { VfxSystem } from './vfx.js';
 import { memoryManager, detectMemoryTier } from './memory-manager.js';
@@ -426,6 +429,610 @@ function makeBoostChevronCanvas() {
 }
 
 // ---------------------------------------------------------------------------
+// Procedural Tileable 256x256 Ground Detail Textures, World-XZ UV Patch & Toy UV Projection
+// ---------------------------------------------------------------------------
+
+const SPECIAL_FLAT_TILES = { water: 1, lava: 1, bounce: 1, breakable: 1, conveyor: 1 };
+
+function makeTexRng(seed) {
+  let s = (seed >>> 0) || 1;
+  return function () {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+function isSafeImageDataUri(src) {
+  if (typeof src !== 'string') return false;
+  const s = src.trim();
+  if (!s) return false;
+  return /^data:image\//i.test(s) || /^blob:/i.test(s);
+}
+
+export function resolveGroundDetailKind(theme, tileset) {
+  const th = typeof theme === 'string' ? theme : '';
+  const ts = typeof tileset === 'string' ? tileset : '';
+  if (ts === 'brick') return 'brick';
+  if (ts === 'wood') return 'wood';
+  if (ts === 'sand') return 'sand';
+  if (ts === 'ice' || ts === 'snow') return 'snow';
+  if (ts === 'tactics') return 'metal';
+  if (th === 'race' && (ts === 'metal' || ts === 'stone' || ts === 'grass' || !ts)) return 'race';
+  if (ts === 'metal') return 'metal';
+  if (ts === 'stone' || ts === 'dungeon' || ts === 'night') return 'stone';
+  if (ts === 'race') return 'race';
+  if (ts === 'grass') return 'grass';
+  if (th === 'dungeon' || th === 'night') return 'stone';
+  if (th === 'sand') return 'sand';
+  if (th === 'snow') return 'snow';
+  if (th === 'space' || th === 'tactics') return 'metal';
+  if (th === 'race') return 'race';
+  return 'grass';
+}
+
+function wrapOffsets(v, pad, size) {
+  const out = [0];
+  if (v < pad) out.push(size);
+  if (v > size - pad) out.push(-size);
+  return out;
+}
+
+function drawWrapped(x, y, pad, size, fn) {
+  const oxs = wrapOffsets(x, pad, size);
+  const oys = wrapOffsets(y, pad, size);
+  for (let i = 0; i < oxs.length; i++) {
+    for (let j = 0; j < oys.length; j++) {
+      fn(x + oxs[i], y + oys[j]);
+    }
+  }
+}
+
+export function makeProceduralGroundCanvas(kind) {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  const S = 256;
+  c.width = S;
+  c.height = S;
+  const ctx = c && typeof c.getContext === 'function' ? c.getContext('2d') : null;
+  if (!ctx || typeof ctx.fillRect !== 'function') return null;
+  const hasPath = typeof ctx.beginPath === 'function' && typeof ctx.arc === 'function';
+  const style = resolveGroundDetailKind('', kind);
+
+  try {
+    if (style === 'stone') {
+      // Carved mossy stone flagstones & subtle cracks (high-key neutral for vertex-color modulation)
+      const rng = makeTexRng(314159);
+      ctx.fillStyle = '#c8d2dc';
+      ctx.fillRect(0, 0, S, S);
+      const rows = [
+        { y: 0, h: 64, off: 0, ws: [74, 58, 68, 56] },
+        { y: 64, h: 64, off: 32, ws: [62, 72, 54, 68] },
+        { y: 128, h: 64, off: 14, ws: [68, 54, 76, 58] },
+        { y: 192, h: 64, off: 44, ws: [56, 70, 62, 68] },
+      ];
+      const tones = ['#e9eef3', '#f2f5f8', '#dfe6ee', '#edf1f5', '#e4ebf2'];
+      for (let r = 0; r < rows.length; r++) {
+        const row = rows[r];
+        let curX = row.off;
+        for (let b = 0; b < row.ws.length; b++) {
+          const w = row.ws[b];
+          const tone = tones[(r * 5 + b * 3) % tones.length];
+          for (let wrap = -S; wrap <= 0; wrap += S) {
+            const x = curX + wrap;
+            if (x + w < 0 || x > S) continue;
+            const ix = x + 2.5;
+            const iy = row.y + 2.5;
+            const iw = w - 5;
+            const ih = row.h - 5;
+            ctx.fillStyle = tone;
+            ctx.fillRect(ix, iy, iw, ih);
+            ctx.fillStyle = 'rgba(255,255,255,0.62)';
+            ctx.fillRect(ix, iy, iw, 2.5);
+            ctx.fillRect(ix, iy, 2.5, ih);
+            ctx.fillStyle = 'rgba(130,145,162,0.45)';
+            ctx.fillRect(ix, iy + ih - 2.5, iw, 2.5);
+            ctx.fillRect(ix + iw - 2.5, iy, 2.5, ih);
+          }
+          curX = (curX + w) % S;
+        }
+      }
+      if (hasPath) {
+        ctx.lineCap = 'round';
+        for (let i = 0; i < 10; i++) {
+          const sx = rng() * S;
+          const sy = rng() * S;
+          const dx1 = (rng() - 0.5) * 26;
+          const dy1 = (rng() - 0.5) * 22;
+          const dx2 = dx1 + (rng() - 0.5) * 18;
+          const dy2 = dy1 + (rng() - 0.5) * 18;
+          drawWrapped(sx, sy, 30, S, function (px, py) {
+            ctx.strokeStyle = 'rgba(116,130,146,0.52)';
+            ctx.lineWidth = 1.25;
+            ctx.beginPath();
+            ctx.moveTo(px, py);
+            ctx.lineTo(px + dx1, py + dy1);
+            ctx.lineTo(px + dx2, py + dy2);
+            ctx.stroke();
+            ctx.strokeStyle = 'rgba(255,255,255,0.42)';
+            ctx.lineWidth = 0.9;
+            ctx.beginPath();
+            ctx.moveTo(px + 1, py + 1);
+            ctx.lineTo(px + dx1 + 1, py + dy1 + 1);
+            ctx.stroke();
+          });
+        }
+        for (let i = 0; i < 20; i++) {
+          const mx = rng() * S;
+          const my = (Math.floor(rng() * 4) * 64 + (rng() - 0.5) * 7 + S) % S;
+          const rad = 2.4 + rng() * 3.8;
+          drawWrapped(mx, my, 10, S, function (px, py) {
+            ctx.fillStyle = 'rgba(166,198,158,0.42)';
+            ctx.beginPath();
+            ctx.arc(px, py, rad, 0, Math.PI * 2);
+            ctx.fill();
+          });
+        }
+      }
+      for (let i = 0; i < 260; i++) {
+        const gx = Math.floor(rng() * S);
+        const gy = Math.floor(rng() * S);
+        const sz = 1 + (rng() < 0.35 ? 1 : 0);
+        ctx.fillStyle = rng() < 0.5 ? 'rgba(140,154,168,0.24)' : 'rgba(255,255,255,0.28)';
+        ctx.fillRect(gx, gy, sz, sz);
+      }
+    } else if (style === 'race') {
+      // Racing asphalt aggregate + fine tarmac grain (clean neutral luminance, zero cyan conflict)
+      const rng = makeTexRng(271828);
+      ctx.fillStyle = '#e2e6ea';
+      ctx.fillRect(0, 0, S, S);
+      if (hasPath) {
+        for (let i = 0; i < 24; i++) {
+          const cx = rng() * S;
+          const cy = rng() * S;
+          const r = 14 + rng() * 24;
+          const light = rng() < 0.5;
+          drawWrapped(cx, cy, r + 2, S, function (px, py) {
+            ctx.fillStyle = light ? 'rgba(250,252,255,0.16)' : 'rgba(146,154,164,0.16)';
+            ctx.beginPath();
+            ctx.arc(px, py, r, 0, Math.PI * 2);
+            ctx.fill();
+          });
+        }
+      }
+      for (let i = 0; i < 42; i++) {
+        const bx = Math.floor(rng() * S);
+        ctx.fillStyle = rng() < 0.5 ? 'rgba(168,176,186,0.13)' : 'rgba(252,254,255,0.13)';
+        ctx.fillRect(bx, 0, 2 + Math.floor(rng() * 3), S);
+      }
+      for (let i = 0; i < 460; i++) {
+        const ax = rng() * S;
+        const ay = rng() * S;
+        const w = 1.6 + rng() * 2.2;
+        const h = 1.4 + rng() * 2.0;
+        const pick = rng();
+        const col = pick < 0.42
+          ? 'rgba(122,130,140,0.46)'
+          : pick < 0.72
+            ? 'rgba(162,170,180,0.38)'
+            : 'rgba(255,255,255,0.52)';
+        drawWrapped(ax, ay, 5, S, function (px, py) {
+          ctx.fillStyle = col;
+          ctx.fillRect(px, py, w, h);
+        });
+      }
+      for (let i = 0; i < 540; i++) {
+        const gx = Math.floor(rng() * S);
+        const gy = Math.floor(rng() * S);
+        ctx.fillStyle = rng() < 0.55 ? 'rgba(108,116,126,0.34)' : 'rgba(246,249,252,0.36)';
+        ctx.fillRect(gx, gy, 1.2, 1.2);
+      }
+    } else if (style === 'sand') {
+      // Wind-carved desert sand ripples & rounded pebbles
+      const rng = makeTexRng(161803);
+      ctx.fillStyle = '#f3ece0';
+      ctx.fillRect(0, 0, S, S);
+      if (hasPath) {
+        const waves = 6;
+        const stepY = S / waves;
+        for (let w = -1; w <= waves; w++) {
+          const baseY = w * stepY + stepY * 0.5;
+          ctx.strokeStyle = 'rgba(196,172,138,0.38)';
+          ctx.lineWidth = 10;
+          ctx.beginPath();
+          for (let x = 0; x <= S; x += 8) {
+            const ang = (x / S) * Math.PI * 2;
+            const wy = baseY + 11 + Math.sin(ang * 2 + w * 0.8) * 6.5 + Math.sin(ang * 4) * 2.0;
+            if (x === 0) ctx.moveTo(x, wy);
+            else ctx.lineTo(x, wy);
+          }
+          ctx.stroke();
+          ctx.strokeStyle = 'rgba(255,253,244,0.62)';
+          ctx.lineWidth = 7;
+          ctx.beginPath();
+          for (let x = 0; x <= S; x += 8) {
+            const ang = (x / S) * Math.PI * 2;
+            const wy = baseY + Math.sin(ang * 2 + w * 0.8) * 6.5 + Math.sin(ang * 4) * 2.0;
+            if (x === 0) ctx.moveTo(x, wy);
+            else ctx.lineTo(x, wy);
+          }
+          ctx.stroke();
+          ctx.strokeStyle = 'rgba(255,255,250,0.66)';
+          ctx.lineWidth = 2.2;
+          ctx.stroke();
+        }
+        for (let i = 0; i < 24; i++) {
+          const cx = rng() * S;
+          const cy = rng() * S;
+          const r = 2.0 + rng() * 3.4;
+          drawWrapped(cx, cy, 8, S, function (px, py) {
+            ctx.fillStyle = 'rgba(166,142,108,0.4)';
+            ctx.beginPath();
+            ctx.arc(px + 1, py + 1.4, r, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = 'rgba(222,204,174,0.72)';
+            ctx.beginPath();
+            ctx.arc(px, py, r, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = 'rgba(255,253,245,0.74)';
+            ctx.beginPath();
+            ctx.arc(px - r * 0.28, py - r * 0.28, r * 0.36, 0, Math.PI * 2);
+            ctx.fill();
+          });
+        }
+      }
+      for (let i = 0; i < 320; i++) {
+        const gx = Math.floor(rng() * S);
+        const gy = Math.floor(rng() * S);
+        ctx.fillStyle = rng() < 0.5 ? 'rgba(182,158,122,0.3)' : 'rgba(255,252,240,0.46)';
+        ctx.fillRect(gx, gy, 1.5, 1.5);
+      }
+    } else if (style === 'snow') {
+      // Sparkling crystalline frost swirl & packed snow texture
+      const rng = makeTexRng(141421);
+      ctx.fillStyle = '#f1f7fc';
+      ctx.fillRect(0, 0, S, S);
+      if (hasPath) {
+        for (let i = 0; i < 26; i++) {
+          const cx = rng() * S;
+          const cy = rng() * S;
+          const r = 16 + rng() * 28;
+          const bright = rng() < 0.55;
+          drawWrapped(cx, cy, r + 2, S, function (px, py) {
+            ctx.fillStyle = bright ? 'rgba(255,255,255,0.44)' : 'rgba(198,224,244,0.34)';
+            ctx.beginPath();
+            ctx.arc(px, py, r, 0, Math.PI * 2);
+            ctx.fill();
+          });
+        }
+        ctx.lineCap = 'round';
+        for (let i = 0; i < 18; i++) {
+          const sx = rng() * S;
+          const sy = rng() * S;
+          const rad = 12 + rng() * 18;
+          const a0 = rng() * Math.PI * 2;
+          const sweep = 1.4 + rng() * 1.8;
+          drawWrapped(sx, sy, rad + 6, S, function (px, py) {
+            ctx.strokeStyle = 'rgba(182,218,242,0.44)';
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            ctx.arc(px, py, rad, a0, a0 + sweep);
+            ctx.stroke();
+            ctx.strokeStyle = 'rgba(255,255,255,0.68)';
+            ctx.lineWidth = 1.1;
+            ctx.beginPath();
+            ctx.arc(px - 1, py - 1, rad, a0, a0 + sweep * 0.85);
+            ctx.stroke();
+          });
+        }
+        for (let i = 0; i < 38; i++) {
+          const sx = rng() * S;
+          const sy = rng() * S;
+          const arm = 2.6 + rng() * 3.8;
+          drawWrapped(sx, sy, 8, S, function (px, py) {
+            ctx.fillStyle = 'rgba(176,222,250,0.45)';
+            ctx.beginPath();
+            ctx.arc(px, py, arm * 0.55, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.moveTo(px - arm, py);
+            ctx.lineTo(px + arm, py);
+            ctx.moveTo(px, py - arm);
+            ctx.lineTo(px, py + arm);
+            ctx.stroke();
+          });
+        }
+      }
+      for (let i = 0; i < 180; i++) {
+        ctx.fillStyle = rng() < 0.6 ? 'rgba(255,255,255,0.6)' : 'rgba(174,210,236,0.34)';
+        ctx.fillRect(Math.floor(rng() * S), Math.floor(rng() * S), 1.5, 1.5);
+      }
+    } else if (style === 'brick') {
+      // Warm courtyard running-bond masonry
+      const rng = makeTexRng(777331);
+      ctx.fillStyle = '#c8beb6';
+      ctx.fillRect(0, 0, S, S);
+      const bw = 64;
+      const bh = 32;
+      const tones = ['#f0e7df', '#e5d9ce', '#f5ede5', '#dfd2c6', '#ece1d7'];
+      for (let row = 0; row < 8; row++) {
+        const y = row * bh;
+        const off = (row & 1) ? 32 : 0;
+        for (let col = -1; col <= 4; col++) {
+          const x = col * bw + off;
+          if (x + bw < 0 || x > S) continue;
+          const idx = ((row * 7) + ((col + 4) % 4) * 3) % tones.length;
+          ctx.fillStyle = tones[idx];
+          ctx.fillRect(x + 2, y + 2, bw - 4, bh - 4);
+          ctx.fillStyle = 'rgba(255,250,244,0.62)';
+          ctx.fillRect(x + 2, y + 2, bw - 4, 2);
+          ctx.fillRect(x + 2, y + 2, 2, bh - 4);
+          ctx.fillStyle = 'rgba(144,126,114,0.44)';
+          ctx.fillRect(x + 2, y + bh - 4, bw - 4, 2);
+          ctx.fillRect(x + bw - 4, y + 2, 2, bh - 4);
+        }
+      }
+      for (let i = 0; i < 240; i++) {
+        ctx.fillStyle = rng() < 0.5 ? 'rgba(150,132,118,0.24)' : 'rgba(255,252,246,0.28)';
+        ctx.fillRect(Math.floor(rng() * S), Math.floor(rng() * S), 2, 1.5);
+      }
+    } else if (style === 'wood') {
+      // Warm courtyard deck / wood plank grain
+      const rng = makeTexRng(554433);
+      const plankH = 64;
+      const tones = ['#f2eae0', '#e8ddce', '#efe6d9', '#e3d7c6'];
+      const joints = [52, 168, 96, 212];
+      for (let p = 0; p < 4; p++) {
+        const py = p * plankH;
+        ctx.fillStyle = tones[p];
+        ctx.fillRect(0, py, S, plankH);
+        if (hasPath) {
+          for (let g = 0; g < 9; g++) {
+            const gy = py + 5 + g * 6.4;
+            const amp = 1.5 + rng() * 2.2;
+            const ph = rng() * Math.PI * 2;
+            ctx.strokeStyle = g % 2 === 0 ? 'rgba(170,148,122,0.34)' : 'rgba(255,250,242,0.32)';
+            ctx.lineWidth = 1.3;
+            ctx.beginPath();
+            for (let x = 0; x <= S; x += 8) {
+              const ang = (x / S) * Math.PI * 2;
+              const y = gy + Math.sin(ang + ph) * amp + Math.sin(ang * 2 + ph) * (amp * 0.35);
+              if (x === 0) ctx.moveTo(x, y);
+              else ctx.lineTo(x, y);
+            }
+            ctx.stroke();
+          }
+        }
+        ctx.fillStyle = 'rgba(255,250,242,0.58)';
+        ctx.fillRect(0, py + 2, S, 2);
+        ctx.fillStyle = 'rgba(136,118,98,0.58)';
+        ctx.fillRect(0, py, S, 2);
+        const jx = joints[p];
+        ctx.fillStyle = 'rgba(136,118,98,0.52)';
+        ctx.fillRect(jx, py, 2, plankH);
+        if (hasPath) {
+          ctx.fillStyle = 'rgba(140,120,98,0.5)';
+          const pegs = [jx - 7, jx + 9];
+          for (let k = 0; k < pegs.length; k++) {
+            const px = (pegs[k] + S) % S;
+            ctx.beginPath();
+            ctx.arc(px, py + 14, 2.1, 0, Math.PI * 2);
+            ctx.arc(px, py + plankH - 14, 2.1, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      }
+    } else if (style === 'metal') {
+      // Crisp 4x4 grid of 64x64 beveled tactical / futuristic tiles (= exact 1x1m squares at uvScale 0.25)
+      const rng = makeTexRng(909091);
+      ctx.fillStyle = '#c2ceda';
+      ctx.fillRect(0, 0, S, S);
+      const cell = 64;
+      for (let gy = 0; gy < 4; gy++) {
+        for (let gx = 0; gx < 4; gx++) {
+          const x = gx * cell;
+          const y = gy * cell;
+          const alt = ((gx + gy) & 1) === 0;
+          ctx.fillStyle = alt ? '#f3f7fb' : '#e6eef5';
+          ctx.fillRect(x + 2, y + 2, cell - 4, cell - 4);
+          ctx.fillStyle = 'rgba(255,255,255,0.85)';
+          ctx.fillRect(x + 2, y + 2, cell - 4, 2);
+          ctx.fillRect(x + 2, y + 2, 2, cell - 4);
+          ctx.fillStyle = 'rgba(132,148,166,0.56)';
+          ctx.fillRect(x + 2, y + cell - 4, cell - 4, 2);
+          ctx.fillRect(x + cell - 4, y + 2, 2, cell - 4);
+          if (typeof ctx.strokeRect === 'function') {
+            ctx.strokeStyle = alt ? 'rgba(164,182,200,0.34)' : 'rgba(148,168,188,0.38)';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(x + 7.5, y + 7.5, cell - 15, cell - 15);
+          }
+          ctx.fillStyle = 'rgba(146,166,186,0.46)';
+          ctx.fillRect(x + 5, y + 5, 2, 2);
+          ctx.fillRect(x + cell - 7, y + 5, 2, 2);
+          ctx.fillRect(x + 5, y + cell - 7, 2, 2);
+          ctx.fillRect(x + cell - 7, y + cell - 7, 2, 2);
+        }
+      }
+      for (let i = 0; i < 200; i++) {
+        const bx = Math.floor(rng() * S);
+        const by = Math.floor(rng() * S);
+        ctx.fillStyle = rng() < 0.5 ? 'rgba(255,255,255,0.22)' : 'rgba(142,158,176,0.18)';
+        ctx.fillRect(bx, by, 4, 1);
+      }
+    } else {
+      // 'grass' (default): Painterly meadow blades, clover tufts & soft organic soil stipple
+      const rng = makeTexRng(424242);
+      ctx.fillStyle = '#edf3e8';
+      ctx.fillRect(0, 0, S, S);
+      if (hasPath) {
+        for (let i = 0; i < 40; i++) {
+          const cx = rng() * S;
+          const cy = rng() * S;
+          const r = 16 + rng() * 26;
+          const warm = rng() < 0.5;
+          drawWrapped(cx, cy, r + 2, S, function (px, py) {
+            ctx.fillStyle = warm ? 'rgba(255,255,242,0.24)' : 'rgba(190,212,182,0.25)';
+            ctx.beginPath();
+            ctx.arc(px, py, r, 0, Math.PI * 2);
+            ctx.fill();
+          });
+        }
+        ctx.lineCap = 'round';
+        for (let i = 0; i < 78; i++) {
+          const gx = rng() * S;
+          const gy = rng() * S;
+          const blades = 3 + (rng() < 0.45 ? 1 : 0);
+          const lean = (rng() - 0.5) * 5;
+          const darkTuft = rng() < 0.56;
+          drawWrapped(gx, gy, 16, S, function (px, py) {
+            ctx.strokeStyle = darkTuft ? 'rgba(154,186,144,0.46)' : 'rgba(255,255,238,0.56)';
+            ctx.lineWidth = darkTuft ? 1.8 : 1.5;
+            for (let b = 0; b < blades; b++) {
+              const bx = px + (b - (blades - 1) * 0.5) * 3.2;
+              const h = 7 + ((b * 3 + i) % 6);
+              const tipX = bx + lean + (b - (blades - 1) * 0.5) * 2.2;
+              ctx.beginPath();
+              ctx.moveTo(bx, py);
+              if (typeof ctx.quadraticCurveTo === 'function') {
+                ctx.quadraticCurveTo(bx + lean * 0.4, py - h * 0.55, tipX, py - h);
+              } else {
+                ctx.lineTo(tipX, py - h);
+              }
+              ctx.stroke();
+            }
+          });
+        }
+        for (let i = 0; i < 16; i++) {
+          const cx = rng() * S;
+          const cy = rng() * S;
+          const r = 3.0 + rng() * 1.6;
+          const rot = rng() * Math.PI * 2;
+          drawWrapped(cx, cy, 12, S, function (px, py) {
+            ctx.fillStyle = 'rgba(158,192,150,0.44)';
+            for (let k = 0; k < 3; k++) {
+              const a = rot + (k * Math.PI * 2) / 3;
+              ctx.beginPath();
+              ctx.arc(px + Math.cos(a) * (r * 0.88), py + Math.sin(a) * (r * 0.88), r, 0, Math.PI * 2);
+              ctx.fill();
+            }
+            ctx.fillStyle = 'rgba(250,255,238,0.58)';
+            ctx.beginPath();
+            ctx.arc(px, py, r * 0.45, 0, Math.PI * 2);
+            ctx.fill();
+          });
+        }
+        for (let i = 0; i < 8; i++) {
+          const fx = rng() * S;
+          const fy = rng() * S;
+          drawWrapped(fx, fy, 6, S, function (px, py) {
+            ctx.fillStyle = 'rgba(255,250,224,0.62)';
+            ctx.beginPath();
+            ctx.arc(px, py, 2.2, 0, Math.PI * 2);
+            ctx.fill();
+          });
+        }
+      }
+      for (let i = 0; i < 280; i++) {
+        const sx = Math.floor(rng() * S);
+        const sy = Math.floor(rng() * S);
+        const pick = rng();
+        ctx.fillStyle = pick < 0.48
+          ? 'rgba(176,184,158,0.28)'
+          : pick < 0.8
+            ? 'rgba(255,253,238,0.34)'
+            : 'rgba(148,176,142,0.26)';
+        ctx.fillRect(sx, sy, 1.8, 1.8);
+      }
+    }
+  } catch (e) { /* keep partial canvas in minimal headless mocks */ }
+  return c;
+}
+
+function patchWorldGroundUV(material) {
+  if (!material || (material.userData && material.userData.usesWorldUv)) return material;
+  const own = (k) => Object.prototype.hasOwnProperty.call(material, k);
+  const prevCompile = own('onBeforeCompile') && typeof material.onBeforeCompile === 'function' ? material.onBeforeCompile : null;
+  const prevKeyFn = own('customProgramCacheKey') && typeof material.customProgramCacheKey === 'function' ? material.customProgramCacheKey : null;
+  let prevKeyStr = '';
+  if (prevKeyFn) {
+    try { prevKeyStr = String(prevKeyFn.call(material)); } catch (e) { prevKeyStr = ''; }
+  }
+  material.userData = material.userData || {};
+  material.userData.usesWorldUv = true;
+  material.customProgramCacheKey = () => prevKeyStr + '|sc-world-ground-uv-v1';
+  material.onBeforeCompile = (shader, glRenderer) => {
+    if (prevCompile) {
+      try { prevCompile.call(material, shader, glRenderer); } catch (e) { /* keep base */ }
+    }
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <worldpos_vertex>',
+      [
+        '#include <worldpos_vertex>',
+        '#ifdef USE_MAP',
+        '  vec4 scFloorWp = vec4( transformed, 1.0 );',
+        '  #ifdef USE_INSTANCING',
+        '    scFloorWp = instanceMatrix * scFloorWp;',
+        '  #endif',
+        '  scFloorWp = modelMatrix * scFloorWp;',
+        '  vec2 scFloorUv = abs( normal.y ) > 0.5 ? scFloorWp.xz : vec2( scFloorWp.x + scFloorWp.z, scFloorWp.y );',
+        '  vMapUv = ( mapTransform * vec3( scFloorUv * 0.25, 1.0 ) ).xy;',
+        '#endif',
+      ].join('\n')
+    );
+  };
+  return material;
+}
+
+function ensureGeometryUVs(geo) {
+  if (!geo || !geo.attributes || !geo.attributes.position) return geo;
+  const pos = geo.attributes.position;
+  const vc = pos.count;
+  if (vc <= 0) return geo;
+  if (geo.attributes.uv && geo.attributes.uv.count === vc) return geo;
+
+  if (!geo.boundingBox) geo.computeBoundingBox();
+  const bb = geo.boundingBox;
+  const minX = bb ? bb.min.x : 0;
+  const minY = bb ? bb.min.y : 0;
+  const minZ = bb ? bb.min.z : 0;
+  const szX = bb ? (bb.max.x - bb.min.x) : 1;
+  const szY = bb ? (bb.max.y - bb.min.y) : 1;
+  const szZ = bb ? (bb.max.z - bb.min.z) : 1;
+  const maxDim = Math.max(szX, szY, szZ, 0.25);
+  const uvScale = maxDim <= 1.4 ? (1 / maxDim) : (1 / Math.min(maxDim, 2.0));
+  const norm = geo.attributes.normal;
+  const uvs = new Float32Array(vc * 2);
+
+  for (let i = 0; i < vc; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    let nx = 0, ny = 1, nz = 0;
+    if (norm && i < norm.count) {
+      nx = Math.abs(norm.getX(i));
+      ny = Math.abs(norm.getY(i));
+      nz = Math.abs(norm.getZ(i));
+    }
+    let u, v;
+    if (ny >= nx && ny >= nz) {
+      u = (x - minX) * uvScale;
+      v = (z - minZ) * uvScale;
+    } else if (nx >= nz) {
+      u = (z - minZ) * uvScale;
+      v = (y - minY) * uvScale;
+    } else {
+      u = (x - minX) * uvScale;
+      v = (y - minY) * uvScale;
+    }
+    uvs[i * 2] = Number.isFinite(u) ? u : 0;
+    uvs[i * 2 + 1] = Number.isFinite(v) ? v : 0;
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  return geo;
+}
+
+// ---------------------------------------------------------------------------
 // Planetfolk/Dog Balls 4x4 Bayer Dither Occlusion Cutaway & 8-Style Shader Engine
 // ---------------------------------------------------------------------------
 
@@ -659,14 +1266,52 @@ class MaterialPool {
     this.styleUniforms = styleUniforms;
     this.cutUniforms = cutUniforms;
     this.cache = new Map();
+    this._groundTexCache = new Map();
   }
 
-  get(bucket, emissiveHex, isOccluder, doubleSided, emissiveIntensity) {
+  getProceduralGroundTexture(kind) {
+    const key = resolveGroundDetailKind('', kind);
+    const cached = this._groundTexCache.get(key);
+    if (cached) return cached;
+    const cv = makeProceduralGroundCanvas(key);
+    let tex;
+    if (cv) {
+      tex = new THREE.CanvasTexture(cv);
+    } else {
+      const data = new Uint8Array(64);
+      for (let i = 0; i < 64; i += 4) {
+        data[i] = 240; data[i + 1] = 242; data[i + 2] = 238; data[i + 3] = 255;
+      }
+      tex = new THREE.DataTexture(data, 4, 4, THREE.RGBAFormat, THREE.UnsignedByteType);
+    }
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.anisotropy = 4;
+    tex.userData.cachedModelTexture = true;
+    tex.userData.isProceduralGround = true;
+    tex.userData.groundKind = key;
+    tex.needsUpdate = true;
+    this._groundTexCache.set(key, tex);
+    return tex;
+  }
+
+  get(bucket, emissiveHex, isOccluder, doubleSided, emissiveIntensity, mapTex, texKey) {
     const emHex = emissiveHex ? String(emissiveHex).toLowerCase() : '0';
     const emInt = emissiveHex ? Math.round((Number(emissiveIntensity) || 0.26) * 100) : 0;
-    const key = bucket + '|' + emHex + '|' + emInt + '|' + (isOccluder ? 1 : 0) + '|' + (doubleSided ? 1 : 0);
+    const tKey = mapTex ? String(texKey || mapTex.uuid || 'tex') : '0';
+    const key = bucket + '|' + emHex + '|' + emInt + '|' + (isOccluder ? 1 : 0) + '|' + (doubleSided ? 1 : 0) + '|' + tKey;
     const existing = this.cache.get(key);
-    if (existing) return existing;
+    if (existing) {
+      if (mapTex && existing.map !== mapTex) {
+        existing.map = mapTex;
+        existing.needsUpdate = true;
+      }
+      return existing;
+    }
 
     let mat;
     if (bucket === 'water') {
@@ -703,6 +1348,9 @@ class MaterialPool {
         metalness: bucket === 'metal' ? 0.35 : bucket === 'gem' ? 0.2 : 0.04,
         side: doubleSided ? THREE.DoubleSide : THREE.FrontSide,
       };
+      if (mapTex) {
+        opts.map = mapTex;
+      }
       if (bucket === 'transparent') {
         opts.transparent = true;
         opts.opacity = 0.88;
@@ -720,22 +1368,26 @@ class MaterialPool {
     return mat;
   }
 
-  getForToyKind(kind, effectiveColor, isOccluder) {
+  getForToyKind(kind, effectiveColor, isOccluder, mapTex, texKey) {
     if (kind === 'crystal' || kind === 'star' || kind === 'sparkles' || kind === 'torch') {
-      return this.get('gem', effectiveColor, isOccluder, false, kind === 'sparkles' ? 0.55 : 0.26);
+      return this.get('gem', effectiveColor, isOccluder, false, kind === 'sparkles' ? 0.55 : 0.26, mapTex, texKey);
     }
     if (kind === 'coin' || kind === 'key' || kind === 'sword' || kind === 'shield' || kind === 'spike') {
-      return this.get('metal', 0, isOccluder, false, 0);
+      return this.get('metal', 0, isOccluder, false, 0, mapTex, texKey);
     }
     if (kind === 'ghost') {
-      return this.get('transparent', effectiveColor, isOccluder, false, 0.16);
+      return this.get('transparent', effectiveColor, isOccluder, false, 0.16, mapTex, texKey);
     }
-    return this.get('matte', 0, isOccluder, false, 0);
+    return this.get('matte', 0, isOccluder, false, 0, mapTex, texKey);
   }
 
   dispose() {
     this.cache.forEach((m) => { try { m.dispose(); } catch (e) {} });
     this.cache.clear();
+    if (this._groundTexCache) {
+      this._groundTexCache.forEach((t) => { try { t.dispose(); } catch (e) {} });
+      this._groundTexCache.clear();
+    }
   }
 }
 
@@ -765,16 +1417,20 @@ class BatchManager {
     return !UNBATCHED_KINDS[o.kind];
   }
 
-  _ensurePool(key, kind, effectiveColor, extraKey, needed) {
+  _ensurePool(key, kind, effectiveColor, extraKey, needed, mapTex, texKey) {
     const isOccluder = OCCLUDER_SET.has(kind);
     let entry = this.pools.get(key);
     const reqCap = nextPow2(Math.max(4, needed));
-    if (entry && entry.capacity >= needed) return entry;
+    if (entry && entry.capacity >= needed) {
+      if (mapTex && entry.geo) ensureGeometryUVs(entry.geo);
+      return entry;
+    }
 
     const isNewPool = !entry;
     const geo = entry ? entry.geo : buildMergedToyGeometry(kind, effectiveColor, extraKey);
+    if (mapTex) ensureGeometryUVs(geo);
     if (isNewPool) retainToyGeometry(geo);
-    const mat = entry ? entry.mat : this.materialPool.getForToyKind(kind, effectiveColor, isOccluder);
+    const mat = entry ? entry.mat : this.materialPool.getForToyKind(kind, effectiveColor, isOccluder, mapTex, texKey);
     if (entry && entry.mesh) {
       this.root.remove(entry.mesh);
       entry.mesh.dispose();
@@ -838,12 +1494,12 @@ class BatchManager {
     return this._ringPool;
   }
 
-  syncObjects(objects, t, simulation, isPlanet, hiddenIds) {
+  syncObjects(objects, t, simulation, isPlanet, hiddenIds, resolveTexture) {
     this.objectMap.clear();
     this.batchedCount = 0;
     this.activeBatches = 0;
 
-    // Group visible eligible objects by (kind, effectiveColor, extraKey)
+    // Group visible eligible objects by (kind, effectiveColor, extraKey, textureAssetId, isOccluder)
     const buckets = new Map();
     const crystalRings = [];
 
@@ -856,10 +1512,13 @@ class BatchManager {
       const effCol = getEffectiveToyColor(o);
       const extraKey = getToyExtraKey(o);
       const isOcc = OCCLUDER_SET.has(o.kind) ? 1 : 0;
-      const key = o.kind + '|' + effCol + '|' + extraKey + '|' + isOcc;
+      const rawTexId = (o.textureAssetId && typeof o.textureAssetId === 'string') ? o.textureAssetId : '';
+      const mapTex = (rawTexId && typeof resolveTexture === 'function') ? resolveTexture(rawTexId) : null;
+      const texKey = mapTex ? (rawTexId + '@' + (mapTex.userData && mapTex.userData._ver ? mapTex.userData._ver : 0)) : '';
+      const key = o.kind + '|' + effCol + '|' + extraKey + '|' + texKey + '|' + isOcc;
       let list = buckets.get(key);
       if (!list) {
-        list = { kind: o.kind, effCol, extraKey, items: [] };
+        list = { kind: o.kind, effCol, extraKey, mapTex, texKey, items: [] };
         buckets.set(key, list);
       }
       list.items.push(o);
@@ -880,7 +1539,7 @@ class BatchManager {
     // Populate active instance matrices + accurate bounding volumes
     buckets.forEach((bkt, key) => {
       const items = bkt.items;
-      const entry = this._ensurePool(key, bkt.kind, bkt.effCol, bkt.extraKey, items.length);
+      const entry = this._ensurePool(key, bkt.kind, bkt.effCol, bkt.extraKey, items.length, bkt.mapTex, bkt.texKey);
       const mesh = entry.mesh;
       const ids = entry.ids;
       ids.length = items.length;
@@ -1208,6 +1867,7 @@ class ChunkMeshManager {
     const pos = (reuse && reuse.posArr) || memoryManager.poolBuffer('f32', CHUNK_VERTS * 3);
     const norm = (reuse && reuse.normArr) || memoryManager.poolBuffer('f32', CHUNK_VERTS * 3);
     const col = (reuse && reuse.colArr) || memoryManager.poolBuffer('f32', CHUNK_VERTS * 3);
+    const uv = (reuse && reuse.uvArr) || memoryManager.poolBuffer('f32', CHUNK_VERTS * 2);
     const idxArr = (reuse && reuse.idxArr) || memoryManager.poolBuffer('u16', CHUNK_SIZE * CHUNK_SIZE * 6);
 
     const store = this.chunkStore;
@@ -1219,6 +1879,7 @@ class ChunkMeshManager {
     const z0 = cz * CHUNK_SIZE;
     const seed = (map && Number.isFinite(Number(map.seed)) ? (Number(map.seed) >>> 0) : 1337);
     const fallbackTile = (map && map.tileset) || 'grass';
+    const uvScale = 0.25;
 
     const stoneCol = _tmpCol2.set('#74838d');
 
@@ -1230,11 +1891,14 @@ class ChunkMeshManager {
         const cxClamped = isInf ? wx : clamp(wx, -halfW, halfW);
         const vi = lz * CHUNK_STRIDE + lx;
         const o3 = vi * 3;
+        const o2 = vi * 2;
 
         const h = store.getHeightAtGrid(cxClamped, czClamped);
         pos[o3] = cxClamped;
         pos[o3 + 1] = h;
         pos[o3 + 2] = czClamped;
+        uv[o2] = cxClamped * uvScale;
+        uv[o2 + 1] = czClamped * uvScale;
 
         // Shared-border seamless normal from neighbor grid samples
         const hL = store.getHeightAtGrid(cxClamped - 1, czClamped);
@@ -1368,7 +2032,7 @@ class ChunkMeshManager {
       }
     }
 
-    return { pos, norm, col, idxArr, scatter, hasVoid, drawCount, indexDirty };
+    return { pos, norm, col, uv, idxArr, scatter, hasVoid, drawCount, indexDirty };
   }
 
   buildChunk(cx, cz) {
@@ -1381,6 +2045,8 @@ class ChunkMeshManager {
       geo.attributes.position.needsUpdate = true;
       geo.attributes.normal.needsUpdate = true;
       geo.attributes.color.needsUpdate = true;
+      if (geo.attributes.uv) geo.attributes.uv.needsUpdate = true;
+      else geo.setAttribute('uv', new THREE.BufferAttribute(data.uv, 2));
       if (data.indexDirty && geo.index) {
         geo.index.needsUpdate = true;
       }
@@ -1397,6 +2063,7 @@ class ChunkMeshManager {
     geo.setAttribute('position', new THREE.BufferAttribute(data.pos, 3));
     geo.setAttribute('normal', new THREE.BufferAttribute(data.norm, 3));
     geo.setAttribute('color', new THREE.BufferAttribute(data.col, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(data.uv, 2));
     geo.setIndex(new THREE.BufferAttribute(data.idxArr, 1));
     geo.setDrawRange(0, data.drawCount);
     geo.computeBoundingBox();
@@ -1416,6 +2083,7 @@ class ChunkMeshManager {
       posArr: data.pos,
       normArr: data.norm,
       colArr: data.col,
+      uvArr: data.uv,
       idxArr: data.idxArr,
       scatter: data.scatter,
       hasVoidCells,
@@ -1435,6 +2103,7 @@ class ChunkMeshManager {
     if (entry.posArr) memoryManager.releaseBuffer(entry.posArr);
     if (entry.normArr) memoryManager.releaseBuffer(entry.normArr);
     if (entry.colArr) memoryManager.releaseBuffer(entry.colArr);
+    if (entry.uvArr) memoryManager.releaseBuffer(entry.uvArr);
     if (entry.idxArr) memoryManager.releaseBuffer(entry.idxArr);
     this.chunks.delete(key);
     this.scatterDirty = true;
@@ -1629,7 +2298,19 @@ function buildPlanetGeometry(planet) {
   const positions = new Float32Array(vCount * 3);
   const normals = new Float32Array(vCount * 3);
   const colors = new Float32Array(vCount * 3);
+  const uvs = new Float32Array(vCount * 2);
   const indices = new Uint16Array(6 * res * res * 6);
+  const faceRep = Math.max(2, Math.round(((planet.radius || 18) * Math.PI * 0.5) / 4));
+
+  for (let f = 0; f < 6; f++) {
+    for (let iy = 0; iy < stride; iy++) {
+      for (let ix = 0; ix < stride; ix++) {
+        const vi = (f * stride + iy) * stride + ix;
+        uvs[vi * 2] = (ix / res) * faceRep;
+        uvs[vi * 2 + 1] = (iy / res) * faceRep;
+      }
+    }
+  }
 
   let ip = 0;
   for (let f = 0; f < 6; f++) {
@@ -1651,6 +2332,7 @@ function buildPlanetGeometry(planet) {
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geo.setIndex(new THREE.BufferAttribute(indices, 1));
   updatePlanetGeometryAttributes(geo, planet);
   return geo;
@@ -1845,6 +2527,7 @@ function buildHorizonSkirtMesh(map, theme, materialPool, horizonColor, opts) {
   const vCount = (rings + 1) * (segs + 1);
   const pos = new Float32Array(vCount * 3);
   const col = new Float32Array(vCount * 3);
+  const uv = new Float32Array(vCount * 2);
   const shadeArr = new Float32Array(vCount);
   const ri1Wave = new Float32Array(segs + 1);
   const idx = new Uint16Array(rings * segs * 6);
@@ -1981,6 +2664,8 @@ function buildHorizonSkirtMesh(map, theme, materialPool, horizonColor, opts) {
       pos[vi * 3] = wx;
       pos[vi * 3 + 1] = wy;
       pos[vi * 3 + 2] = wz;
+      uv[vi * 2] = (anchorX + wx) * 0.25;
+      uv[vi * 2 + 1] = (anchorZ + wz) * 0.25;
       shadeArr[vi] = shade;
 
       if (ri === 0) {
@@ -2014,6 +2699,7 @@ function buildHorizonSkirtMesh(map, theme, materialPool, horizonColor, opts) {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   geo.setIndex(new THREE.BufferAttribute(idx, 1));
   geo.computeBoundingBox();
   geo.computeBoundingSphere();
@@ -2032,6 +2718,8 @@ function buildHorizonSkirtMesh(map, theme, materialPool, horizonColor, opts) {
   const updateInnerHeights = (ax, az) => {
     const posAttr = geo.attributes.position;
     const arr = posAttr.array;
+    const uvAttr = geo.attributes.uv;
+    const uvArr = uvAttr ? uvAttr.array : null;
     const baseAx = Number.isFinite(ax) ? ax : 0;
     const baseAz = Number.isFinite(az) ? az : 0;
     const ring1Offset = (segs + 1) * 3;
@@ -2045,6 +2733,13 @@ function buildHorizonSkirtMesh(map, theme, materialPool, horizonColor, opts) {
         arr[o3 + 1] = hasHills ? (edgeY - 0.04) : -0.32;
         arr[ring1Offset + o3 + 1] = (hasHills ? Math.min(edgeY - 0.15, 0.4) : -0.45) + ri1Wave[si];
       }
+    }
+    if (uvArr) {
+      for (let i = 0; i < vCount; i++) {
+        uvArr[i * 2] = (baseAx + arr[i * 3]) * 0.25;
+        uvArr[i * 2 + 1] = (baseAz + arr[i * 3 + 2]) * 0.25;
+      }
+      uvAttr.needsUpdate = true;
     }
     posAttr.needsUpdate = true;
     geo.computeBoundingBox();
@@ -2120,6 +2815,12 @@ export class Renderer {
     this._pixelScale = 1;
     this._terrainGeoCache = new Map();
     this._tileTexCache = new Map();
+    this._groundAssetTexCache = new Map();
+    this._objectAssetTexCache = new Map();
+    this._groundTexState = { assetId: '', scale: 1, groundStyle: 'textured' };
+    this._texVerSeq = 0;
+    this._handLoadGen = 0;
+    this._appliedHandSig = '';
     this._lastTerrainVersion = -1;
     this._lastObjects = [];
     this._lastSim = null;
@@ -2243,20 +2944,7 @@ export class Renderer {
       patchSoulMaterial(mat, this._styleUniforms, this._cutUniforms, Boolean(isOcc));
     };
     this.viewmodel = buildViewmodelGroup(onStyleMat, (this.w || 800) / Math.max(1, this.h || 600));
-    this.viewmodel.renderOrder = 999;
-    this.viewmodel.traverse((node) => {
-      if (node.isMesh) {
-        node.renderOrder = 999;
-        node.onBeforeRender = (glRenderer) => {
-          const gl = glRenderer && typeof glRenderer.getContext === 'function' ? glRenderer.getContext() : null;
-          if (gl && typeof gl.depthRange === 'function') gl.depthRange(0, 0.1);
-        };
-        node.onAfterRender = (glRenderer) => {
-          const gl = glRenderer && typeof glRenderer.getContext === 'function' ? glRenderer.getContext() : null;
-          if (gl && typeof gl.depthRange === 'function') gl.depthRange(0, 1);
-        };
-      }
-    });
+    this._patchViewmodelDepthHooks();
     this.perspective.add(this.viewmodel);
 
     this.hemi = new THREE.HemisphereLight('#c0e6f0', '#243d3e', 1.8);
@@ -2363,6 +3051,7 @@ export class Renderer {
         clearTimeout(this._contextTimer);
         this.contextLost = false;
         this._lastTerrainVersion = -1;
+        this._appliedHandSig = '';
         if (this.sky) this.sky.reupload();
         if (this.vfx) this.vfx.reupload();
         if (this.scene) {
@@ -2440,6 +3129,20 @@ export class Renderer {
       this._tileTexCache.forEach((t) => { try { t.dispose(); } catch (e) {} });
       this._tileTexCache.clear();
     }
+    if (this._groundAssetTexCache) {
+      this._groundAssetTexCache.forEach((entry) => {
+        if (entry && entry.tex) { try { entry.tex.dispose(); } catch (e) {} }
+      });
+      this._groundAssetTexCache.clear();
+    }
+    if (this._objectAssetTexCache) {
+      this._objectAssetTexCache.forEach((entry) => {
+        if (entry && entry.tex) { try { entry.tex.dispose(); } catch (e) {} }
+      });
+      this._objectAssetTexCache.clear();
+    }
+    this._handLoadGen = (this._handLoadGen || 0) + 1;
+    this._appliedHandSig = '';
     // Detach this dying renderer's dispose listeners from module-level cached toy/voxel geometries
     // (geometries stay intact & reusable for future Renderers without pinning old WebGL contexts)
     try { releaseCachedToyGpuHandles(); } catch (e) { /* noop */ }
@@ -2583,8 +3286,476 @@ export class Renderer {
     if (this.viewmodel && this.camConfig.preset !== 'first') {
       this.viewmodel.visible = false;
     }
+    this._syncCustomViewmodelHand();
     this.sideCenter = 4;
     if (this.scene) this.cacheTerrain2d();
+  }
+
+  _patchViewmodelDepthHooks() {
+    if (!this.viewmodel || typeof this.viewmodel.traverse !== 'function') return;
+    this.viewmodel.renderOrder = 999;
+    this.viewmodel.traverse((node) => {
+      if (node.isMesh) {
+        node.renderOrder = 999;
+        node.onBeforeRender = (glRenderer) => {
+          const gl = glRenderer && typeof glRenderer.getContext === 'function' ? glRenderer.getContext() : null;
+          if (gl && typeof gl.depthRange === 'function') gl.depthRange(0, 0.1);
+        };
+        node.onAfterRender = (glRenderer) => {
+          const gl = glRenderer && typeof glRenderer.getContext === 'function' ? glRenderer.getContext() : null;
+          if (gl && typeof gl.depthRange === 'function') gl.depthRange(0, 1);
+        };
+      }
+    });
+  }
+
+  _syncCustomViewmodelHand() {
+    if (!this.renderer || !this.viewmodel || this._destroyed) return;
+    const rawId = this.camConfig && typeof this.camConfig.handAssetId === 'string'
+      ? this.camConfig.handAssetId.trim()
+      : '';
+    const list = Array.isArray(this.assets) ? this.assets : [];
+    const asset = rawId
+      ? list.find((a) => a && a.id === rawId && (a.kind === 'model' || a.kind === 'creature' || a.kind === 'voxel'))
+      : null;
+
+    let sig = '';
+    if (asset) {
+      let payloadSig = '';
+      if (asset.kind === 'model') {
+        const s = typeof asset.src === 'string' ? asset.src : '';
+        payloadSig = (asset.format || '') + '|' + s.length + ':' + s.slice(0, 32) + ':' + s.slice(-32);
+      } else if (asset.kind === 'creature') {
+        const cl = asset.creature && asset.creature.clay ? asset.creature.clay : null;
+        payloadSig = cl
+          ? (cl.preset || '') + '|' + (cl.color || '') + '|' + (cl.data ? cl.data.length + ':' + cl.data.slice(-16) : '') + '|' + (Array.isArray(cl.strokes) ? cl.strokes.length : 0)
+          : '';
+      } else if (asset.kind === 'voxel') {
+        const vx = asset.voxel;
+        payloadSig = vx ? (String(vx.cells || '') + '|' + (Array.isArray(vx.pal) ? vx.pal.join(',') : '')) : '0';
+      }
+      sig = asset.id + '|' + asset.kind + '|' + payloadSig;
+    }
+
+    if (sig === this._appliedHandSig) return;
+    this._appliedHandSig = sig;
+    const gen = ++this._handLoadGen;
+
+    const onStyleMat = (mat, isOcc) => {
+      patchSoulMaterial(mat, this._styleUniforms, this._cutUniforms, Boolean(isOcc));
+    };
+    const apply = (customObj) => {
+      if (this._destroyed || !this.viewmodel || gen !== this._handLoadGen) return;
+      if (typeof setViewmodelCustomHand === 'function') {
+        setViewmodelCustomHand(this.viewmodel, customObj || null, onStyleMat);
+        this._patchViewmodelDepthHooks();
+      }
+    };
+
+    if (!asset) {
+      apply(null);
+      return;
+    }
+
+    if (asset.kind === 'model') {
+      if (!asset.src) {
+        apply(null);
+        return;
+      }
+      loadModelTemplate(
+        asset,
+        (entry) => {
+          if (this._destroyed || !this.viewmodel || gen !== this._handLoadGen) return;
+          if (entry && entry.status === 'ready' && entry.scene) {
+            apply(entry.scene);
+          } else {
+            apply(null);
+          }
+        },
+        () => {
+          apply(null);
+        }
+      );
+      return;
+    }
+
+    if (asset.kind === 'creature') {
+      const tmp = new THREE.Group();
+      try {
+        attachCreatureToGroup(
+          tmp,
+          { id: 'vm-custom-hand', kind: 'creature', assetId: asset.id, color: '#ff9ec4' },
+          asset,
+          { onMaterial: onStyleMat }
+        );
+        const staticWrap = new THREE.Group();
+        const tmpMats = [];
+        tmp.traverse((n) => {
+          if (n.isMesh && n.geometry) {
+            const hasCol = Boolean(n.geometry.attributes && n.geometry.attributes.color);
+            const mat = new THREE.MeshStandardMaterial({
+              color: '#ffffff',
+              vertexColors: hasCol,
+              roughness: 0.72,
+              metalness: 0.04,
+            });
+            tmpMats.push(mat);
+            staticWrap.add(new THREE.Mesh(n.geometry, mat));
+          }
+        });
+        apply(staticWrap.children.length ? staticWrap : null);
+        for (let i = 0; i < tmpMats.length; i++) {
+          try { tmpMats[i].dispose(); } catch (e) {}
+        }
+      } catch (e) {
+        apply(null);
+      } finally {
+        this.disposeTree(tmp);
+      }
+      return;
+    }
+
+    if (asset.kind === 'voxel' && asset.voxel) {
+      const tmp = makeToyMesh(
+        { id: 'vm-custom-hand', kind: 'voxel', assetId: asset.id, color: '#69dfef' },
+        list,
+        { onMaterial: onStyleMat }
+      );
+      try {
+        apply(tmp);
+      } finally {
+        this.disposeTree(tmp);
+      }
+      return;
+    }
+
+    apply(null);
+  }
+
+  _resolveAssetImageSource(assetId) {
+    if (!assetId || typeof assetId !== 'string') return null;
+    const list = Array.isArray(this.assets) ? this.assets : [];
+    const asset = list.find((a) => a && a.id === assetId);
+    if (!asset) return null;
+    let src = '';
+    let frames = 1;
+    let pixelArt = false;
+    if (asset.kind === 'image' && typeof asset.src === 'string' && isSafeImageDataUri(asset.src)) {
+      src = asset.src;
+      frames = clamp(Math.round(Number(asset.frames) || 1), 1, 16);
+      pixelArt = Boolean(asset.pixelArt);
+    } else if (asset.kind === 'creature') {
+      const flip = asset.creature && asset.creature.flipnote ? asset.creature.flipnote : null;
+      if (flip && typeof flip.src === 'string' && isSafeImageDataUri(flip.src)) {
+        src = flip.src;
+        frames = clamp(Math.round(Number(flip.frames) || 1), 1, 16);
+        pixelArt = true;
+      } else if (typeof asset.thumb === 'string' && isSafeImageDataUri(asset.thumb)) {
+        src = asset.thumb;
+        frames = 1;
+        pixelArt = true;
+      }
+    }
+    if (!src) return null;
+    const srcSig = src.length + ':' + src.slice(0, 48) + ':' + src.slice(-48) + '|f=' + frames + '|p=' + (pixelArt ? 1 : 0);
+    return { src, frames, pixelArt, srcSig };
+  }
+
+  _buildPotAssetTexture(cacheMap, assetId) {
+    if (!cacheMap || !assetId) return null;
+    const info = this._resolveAssetImageSource(assetId);
+    if (!info) return null;
+
+    const existing = cacheMap.get(assetId);
+    if (existing && existing.srcSig === info.srcSig && existing.tex) {
+      return existing.tex;
+    }
+    if (existing && existing.tex) {
+      try { existing.tex.dispose(); } catch (e) {}
+      cacheMap.delete(assetId);
+    }
+
+    const ver = ++this._texVerSeq;
+    let tex = null;
+    const hasDom = typeof document !== 'undefined' && typeof document.createElement === 'function';
+    if (hasDom) {
+      const cv = document.createElement('canvas');
+      cv.width = 256;
+      cv.height = 256;
+      const ctx = cv && typeof cv.getContext === 'function' ? cv.getContext('2d') : null;
+      if (ctx && typeof ctx.fillRect === 'function') {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, 256, 256);
+        tex = new THREE.CanvasTexture(cv);
+        if (typeof Image !== 'undefined') {
+          const im = new Image();
+          im.onload = () => {
+            if (this._destroyed) return;
+            const cur = cacheMap.get(assetId);
+            if (!cur || cur.tex !== tex) return;
+            const iw = im.naturalWidth || im.width || 0;
+            const ih = im.naturalHeight || im.height || 0;
+            if (!iw || !ih) return;
+            const sw = info.frames > 1 ? Math.max(1, iw / info.frames) : iw;
+            const sh = ih;
+            const dim = Math.max(sw, sh) >= 384 ? 512 : 256;
+            if (cv.width !== dim || cv.height !== dim) {
+              cv.width = dim;
+              cv.height = dim;
+            }
+            const g2 = cv.getContext('2d');
+            if (!g2) return;
+            g2.fillStyle = '#ffffff';
+            g2.fillRect(0, 0, dim, dim);
+            g2.imageSmoothingEnabled = !info.pixelArt;
+            g2.drawImage(im, 0, 0, sw, sh, 0, 0, dim, dim);
+            tex.needsUpdate = true;
+          };
+          im.src = info.src;
+        }
+      }
+    }
+    if (!tex) {
+      const px = new Uint8Array([255, 255, 255, 255]);
+      tex = new THREE.DataTexture(px, 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+      tex.needsUpdate = true;
+    }
+
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = info.pixelArt ? THREE.NearestFilter : THREE.LinearFilter;
+    tex.anisotropy = 4;
+    tex.userData.cachedModelTexture = true;
+    tex.userData.isCustomAssetTexture = true;
+    tex.userData.assetId = assetId;
+    tex.userData._ver = ver;
+    tex.needsUpdate = true;
+
+    cacheMap.set(assetId, { tex, srcSig: info.srcSig, ver });
+    return tex;
+  }
+
+  _getGroundAssetTexture(assetId) {
+    return this._buildPotAssetTexture(this._groundAssetTexCache, assetId);
+  }
+
+  _getObjectAssetTexture(assetId) {
+    return this._buildPotAssetTexture(this._objectAssetTexCache, assetId);
+  }
+
+  _refreshCustomAssetTextures(assets) {
+    const list = Array.isArray(assets) ? assets : [];
+    const ids = new Set();
+    for (let i = 0; i < list.length; i++) {
+      if (list[i] && list[i].id) ids.add(list[i].id);
+    }
+    const caches = [this._groundAssetTexCache, this._objectAssetTexCache];
+    for (let ci = 0; ci < caches.length; ci++) {
+      const cacheMap = caches[ci];
+      if (!cacheMap) continue;
+      const toRemove = [];
+      cacheMap.forEach((entry, aid) => {
+        if (!ids.has(aid)) {
+          toRemove.push(aid);
+        } else {
+          const info = this._resolveAssetImageSource(aid);
+          if (!info || info.srcSig !== entry.srcSig) toRemove.push(aid);
+        }
+      });
+      for (let i = 0; i < toRemove.length; i++) {
+        const old = cacheMap.get(toRemove[i]);
+        if (old && old.tex) { try { old.tex.dispose(); } catch (e) {} }
+        cacheMap.delete(toRemove[i]);
+      }
+    }
+  }
+
+  setGroundTexture(assetId, scale, groundStyle) {
+    const m = this.map || {};
+    const resolvedId = assetId !== undefined
+      ? (typeof assetId === 'string' ? assetId.trim() : '')
+      : (typeof m.groundTextureAssetId === 'string' ? m.groundTextureAssetId.trim() : '');
+    const rawScale = scale !== undefined ? scale : m.groundTextureScale;
+    const safeScale = (rawScale !== undefined && rawScale !== null && rawScale !== '' && Number.isFinite(Number(rawScale)))
+      ? clamp(Number(rawScale), 0.25, 8)
+      : 1;
+    const resolvedStyle = groundStyle !== undefined
+      ? (groundStyle === 'plain' ? 'plain' : 'textured')
+      : (m.groundStyle === 'plain' ? 'plain' : 'textured');
+
+    this._groundTexState = {
+      assetId: resolvedId,
+      scale: safeScale,
+      groundStyle: resolvedStyle,
+    };
+    if (!this.renderer || !this.materialPool) return this._groundTexState;
+
+    const isPlain = resolvedStyle === 'plain';
+    const customTex = (!isPlain && resolvedId) ? this._getGroundAssetTexture(resolvedId) : null;
+    if (customTex) {
+      customTex.repeat.set(safeScale, safeScale);
+    }
+    const sceneTheme = this.scene && this.scene.theme ? this.scene.theme : '';
+    const mapTileset = (this.map && this.map.tileset) || 'grass';
+    const procKind = resolveGroundDetailKind(sceneTheme, mapTileset);
+    const procTex = isPlain ? null : this.materialPool.getProceduralGroundTexture(procKind);
+    if (procTex) {
+      procTex.repeat.set(safeScale, safeScale);
+    }
+    const activeTex = isPlain ? null : (customTex || procTex);
+
+    // 1) Streamed heightfield chunks (ChunkMeshManager) & Spherical planetMesh
+    const terrainMat = this.materialPool.get('terrain', 0, false, false, 0);
+    if (terrainMat) {
+      const wantVCol = !customTex;
+      const matChanged = terrainMat.map !== activeTex || terrainMat.vertexColors !== wantVCol;
+      terrainMat.map = activeTex || null;
+      terrainMat.vertexColors = wantVCol;
+      terrainMat.color.set('#ffffff');
+      if (matChanged) terrainMat.needsUpdate = true;
+    }
+
+    // 2) Annular horizon skirt (always keeps vertexColors for horizon fade!)
+    const skirtMat = this.materialPool.get('skirt', 0, false, false, 0);
+    if (skirtMat) {
+      const wantSkirtMap = isPlain ? null : activeTex;
+      const skirtChanged = skirtMat.map !== wantSkirtMap;
+      skirtMat.map = wantSkirtMap;
+      skirtMat.vertexColors = true;
+      if (skirtChanged) skirtMat.needsUpdate = true;
+    }
+
+    // 3) Flat base floor batches & race road overlay inside terrainGroup
+    if (this.terrainGroup && Array.isArray(this.terrainGroup.children)) {
+      const ch = this.terrainGroup.children;
+      for (let i = 0; i < ch.length; i++) {
+        const node = ch[i];
+        if (!node || !node.material || !node.userData) continue;
+        if (node.userData.isFlatFloor) {
+          const mat = node.material;
+          const tile = node.userData.tile || mapTileset;
+          const isSpecial = Boolean(SPECIAL_FLAT_TILES[tile]);
+          let wantMap = null;
+          let wantColorHex = tileBaseHex(tile);
+          if (isPlain) {
+            wantMap = null;
+            wantColorHex = tileBaseHex(tile);
+          } else if (customTex && (!isSpecial || tile === mapTileset)) {
+            wantMap = customTex;
+            wantColorHex = tile === mapTileset ? '#ffffff' : tileBaseHex(tile);
+          } else if (isSpecial) {
+            wantMap = this._tileTexCache.get(tile) || null;
+            wantColorHex = wantMap ? '#ffffff' : tileBaseHex(tile);
+          } else {
+            const tileProc = this.materialPool.getProceduralGroundTexture(resolveGroundDetailKind(sceneTheme, tile));
+            if (tileProc) tileProc.repeat.set(safeScale, safeScale);
+            wantMap = tileProc;
+            wantColorHex = tileBaseHex(tile);
+          }
+          const changed = mat.map !== wantMap;
+          mat.map = wantMap;
+          mat.color.set(wantColorHex);
+          if (changed) mat.needsUpdate = true;
+        } else if (node.userData.isRaceRoadOverlay) {
+          const mat = node.material;
+          const roadTex = isPlain ? null : (customTex || this.materialPool.getProceduralGroundTexture('race'));
+          if (roadTex) roadTex.repeat.set(safeScale, safeScale);
+          const changed = mat.map !== roadTex;
+          mat.map = roadTex;
+          mat.color.set(customTex ? '#ffffff' : '#344653');
+          if (changed) mat.needsUpdate = true;
+        }
+      }
+    }
+
+    return this._groundTexState;
+  }
+
+  _applyGroundTextureFromMap() {
+    const m = this.map || {};
+    const aid = typeof m.groundTextureAssetId === 'string' ? m.groundTextureAssetId : '';
+    const sc = (m.groundTextureScale !== undefined && m.groundTextureScale !== null && Number.isFinite(Number(m.groundTextureScale)))
+      ? Number(m.groundTextureScale)
+      : 1;
+    const st = m.groundStyle === 'plain' ? 'plain' : 'textured';
+    this.setGroundTexture(aid, sc, st);
+  }
+
+  _applyTextureToUnsharedMeshes(root, tex, kind) {
+    if (!root || !tex || typeof root.traverse !== 'function') return;
+    root.traverse((node) => {
+      if (!node.isMesh || !node.geometry) return;
+      if (kind !== 'creature') {
+        ensureGeometryUVs(node.geometry);
+      }
+      const mats = node.material ? (Array.isArray(node.material) ? node.material : [node.material]) : [];
+      for (let i = 0; i < mats.length; i++) {
+        const m = mats[i];
+        if (!m || (m.userData && m.userData.sharedMaterial)) continue;
+        // Preserve translucent accent rings/veils (portal veil, crystal ground halo)
+        if (m.transparent && m.opacity !== undefined && m.opacity < 0.5) continue;
+        if (m.map !== tex) {
+          m.map = tex;
+          m.needsUpdate = true;
+        }
+      }
+    });
+  }
+
+  _attachCreatureWaveClip(g, o) {
+    if (!g || !o || o.kind !== 'creature') return;
+    const ctrl = g.userData && g.userData.creatureCtrl;
+    if (!ctrl || !ctrl.decodedClips) return;
+    const list = Array.isArray(this.assets) ? this.assets : [];
+    const asset = o.assetId ? list.find((a) => a && a.id === o.assetId && a.kind === 'creature') : null;
+    const rawWave = asset && asset.creature && asset.creature.clips ? asset.creature.clips.wave : null;
+    g.userData._origIdleClip = ctrl.decodedClips.idle || null;
+    g.userData._waveClip = null;
+    if (!rawWave) return;
+    try {
+      const dec = decodeClip(rawWave);
+      if (dec && Array.isArray(dec.frames) && dec.frames.length > 0 && dec.boneCount > 0) {
+        g.userData._waveClip = dec;
+        if (!g.userData._origIdleClip) {
+          ctrl.decodedClips.idle = dec;
+        }
+      }
+    } catch (e) { /* keep procedural idle fallback */ }
+  }
+
+  _makeObjectGroup(o, onMaterial) {
+    const texId = (o && typeof o.textureAssetId === 'string') ? o.textureAssetId.trim() : '';
+    const objTex = (texId && o.kind !== 'image') ? this._getObjectAssetTexture(texId) : null;
+    const texKey = objTex ? (texId + '@' + (objTex.userData && objTex.userData._ver ? objTex.userData._ver : 0)) : '';
+    const getMaterial = (bucket, emHex, isOcc, dbl, emInt) => (
+      this.materialPool.get(bucket, emHex, isOcc, dbl, emInt, objTex, texKey)
+    );
+    const g = makeToyMesh(o, this.assets, {
+      onMaterial,
+      getMaterial,
+      onModelReady: (grp) => {
+        if (objTex && grp && !grp.userData.disposed) {
+          this._applyTextureToUnsharedMeshes(grp, objTex, o.kind);
+        }
+      },
+    });
+    if (objTex) {
+      g.traverse((node) => {
+        if (node.isMesh && node.geometry && o.kind !== 'creature') {
+          ensureGeometryUVs(node.geometry);
+        }
+      });
+      this._applyTextureToUnsharedMeshes(g, objTex, o.kind);
+    }
+    g.userData.textureAssetId = texId;
+    g.userData._texKey = texKey;
+    if (o.kind === 'creature') {
+      this._attachCreatureWaveClip(g, o);
+    }
+    return g;
   }
 
   resize() {
@@ -3553,11 +4724,14 @@ export class Renderer {
       }
     }
 
+    this._refreshCustomAssetTextures(assets);
     this.setBackdrop(this.worldConfig.backdropAssetId || '', assets);
     this.setWorldStyle(this.worldConfig.style || 'planetfolk', this.worldConfig.styleParams);
     this._applyAtmosphere(0);
     this.setTerrain(s);
     if (!this.renderer) return;
+
+    this._syncCustomViewmodelHand();
 
     this.disposeTree(this.content);
     this.content.clear();
@@ -3567,9 +4741,7 @@ export class Renderer {
     const onMaterial = (mat, isOccluder) => {
       patchSoulMaterial(mat, this._styleUniforms, this._cutUniforms, Boolean(isOccluder));
     };
-    const getMaterial = (bucket, emHex, isOcc, dbl, emInt) => (
-      this.materialPool.get(bucket, emHex, isOcc, dbl, emInt)
-    );
+    const resolveObjTex = (texId) => this._getObjectAssetTexture(texId);
 
     const objs = s.objects || [];
     for (let i = 0; i < objs.length; i++) {
@@ -3577,13 +4749,13 @@ export class Renderer {
       if (this._batchingEnabled && this.batchManager && this.batchManager.canBatch(o)) {
         continue;
       }
-      const g = makeToyMesh(o, assets, { onMaterial, getMaterial });
+      const g = this._makeObjectGroup(o, onMaterial);
       this.content.add(g);
       this.meshes.set(o.id, g);
     }
 
     if (this._batchingEnabled && this.batchManager) {
-      this.batchManager.syncObjects(objs, 0, null, this.isPlanet, null);
+      this.batchManager.syncObjects(objs, 0, null, this.isPlanet, null, resolveObjTex);
       this.batchManager.shrinkUnused();
     } else if (this.batchManager) {
       this.batchManager.shrinkUnused();
@@ -4143,6 +5315,7 @@ export class Renderer {
 
       this._addPlacedBlocks(m);
       this._rebuildHorizonSkirt();
+      this._applyGroundTextureFromMap();
 
       if (this.grid) {
         this.world.remove(this.grid);
@@ -4247,8 +5420,24 @@ export class Renderer {
         if (shape === 'floor') {
           material = floorMaterials.get(tile);
           if (!material) {
-            material = new THREE.MeshStandardMaterial(baseOptsMap.get(tile));
+            const isSpecial = Boolean(SPECIAL_FLAT_TILES[tile]);
+            const floorOpts = Object.assign({}, baseOptsMap.get(tile));
+            if (m.groundStyle === 'plain') {
+              floorOpts.map = null;
+              floorOpts.color = tileBaseHex(tile);
+            } else if (!isSpecial) {
+              const initProc = this.materialPool.getProceduralGroundTexture(resolveGroundDetailKind(s.theme, tile));
+              floorOpts.map = initProc;
+              floorOpts.color = tileBaseHex(tile);
+            }
+            material = new THREE.MeshStandardMaterial(floorOpts);
+            if (!isSpecial) {
+              patchWorldGroundUV(material);
+            }
             patchSoulMaterial(material, this._styleUniforms, this._cutUniforms, false);
+            material.userData.isFlatFloorMat = true;
+            material.userData.tile = tile;
+            material.userData.isSpecialFlatTile = isSpecial;
             floorMaterials.set(tile, material);
           }
         } else {
@@ -4275,6 +5464,8 @@ export class Renderer {
         batch.receiveShadow = true;
         batch.instanceMatrix.needsUpdate = true;
         batch.userData.terrain = true;
+        batch.userData.isFlatFloor = shape === 'floor';
+        batch.userData.tile = tile;
         batch.userData.isPlacedBlock = shape !== 'floor';
         batch.userData.shape = shape;
         batch.userData.cells = cells;
@@ -4286,6 +5477,7 @@ export class Renderer {
 
     if (m.decorated && m.base && s.theme === 'race' && !hasHeightfield) {
       const roadMat = new THREE.MeshStandardMaterial({ color: '#344653', roughness: 0.78, side: THREE.DoubleSide });
+      patchWorldGroundUV(roadMat);
       patchSoulMaterial(roadMat, this._styleUniforms, this._cutUniforms, false);
       const road = new THREE.Mesh(
         new THREE.RingGeometry(2.9, 5.1, 4, 1, Math.PI / 4),
@@ -4294,10 +5486,12 @@ export class Renderer {
       road.rotation.x = -Math.PI / 2;
       road.position.y = 0.018;
       road.scale.set(1.35, 0.9, 1);
+      road.userData.isRaceRoadOverlay = true;
       this.terrainGroup.add(road);
     }
 
     this._rebuildHorizonSkirt();
+    this._applyGroundTextureFromMap();
 
     if (this.grid) {
       this.world.remove(this.grid);
@@ -5295,9 +6489,7 @@ export class Renderer {
       const onMaterial = (mat, isOccluder) => {
         patchSoulMaterial(mat, this._styleUniforms, this._cutUniforms, Boolean(isOccluder));
       };
-      const getMaterial = (bucket, emHex, isOcc, dbl, emInt) => (
-        this.materialPool.get(bucket, emHex, isOcc, dbl, emInt)
-      );
+      const resolveObjTex = (texId) => this._getObjectAssetTexture(texId);
 
       // Hide player in 1st-person and active observer in 2nd-person
       const hiddenIds = new Set();
@@ -5333,7 +6525,7 @@ export class Renderer {
 
       // 1) Update auto-batched objects in InstancedMesh pools
       if (this._batchingEnabled && this.batchManager) {
-        this.batchManager.syncObjects(objects, t, simulation, isPlanet, hiddenIds);
+        this.batchManager.syncObjects(objects, t, simulation, isPlanet, hiddenIds, resolveObjTex);
       } else if (this.batchManager && (this.batchManager.batchedCount > 0 || this.batchManager.activeBatches > 0)) {
         this.batchManager.clearAll();
         this.batchManager.shrinkUnused();
@@ -5357,17 +6549,22 @@ export class Renderer {
           continue;
         }
 
+        const wantTexId = (o && typeof o.textureAssetId === 'string') ? o.textureAssetId.trim() : '';
+        const wantTex = (wantTexId && o.kind !== 'image') ? this._getObjectAssetTexture(wantTexId) : null;
+        const wantTexKey = wantTex ? (wantTexId + '@' + (wantTex.userData && wantTex.userData._ver ? wantTex.userData._ver : 0)) : '';
+
         let g = this.meshes.get(o.id);
         if (
           !g ||
           (o.kind === 'fruit' && Number.isFinite(o.mergeTier) && g.userData.fruitTier !== o.mergeTier) ||
-          (o.kind === 'creature' && (g.userData.creatureAssetId || '') !== (o.assetId || ''))
+          (o.kind === 'creature' && (g.userData.creatureAssetId || '') !== (o.assetId || '')) ||
+          (g.userData._texKey || '') !== wantTexKey
         ) {
           if (g) {
             this.content.remove(g);
             this.disposeTree(g);
           }
-          g = makeToyMesh(o, this.assets, { onMaterial, getMaterial });
+          g = this._makeObjectGroup(o, onMaterial);
           this.content.add(g);
           this.meshes.set(o.id, g);
         }
@@ -5459,7 +6656,13 @@ export class Renderer {
         }
 
         if (g.userData.mixer) g.userData.mixer.update(dt);
-        if (g.userData.creatureCtrl && g.userData.creatureCtrl.update) g.userData.creatureCtrl.update(dt, t, o);
+        if (g.userData.creatureCtrl && g.userData.creatureCtrl.update) {
+          if (g.userData._waveClip && g.userData.creatureCtrl.decodedClips) {
+            const wantWave = o.animState === 'wave' || !g.userData._origIdleClip;
+            g.userData.creatureCtrl.decodedClips.idle = wantWave ? g.userData._waveClip : g.userData._origIdleClip;
+          }
+          g.userData.creatureCtrl.update(dt, t, o);
+        }
 
         if (o.kind === 'image') {
           for (let j = 0; j < g.children.length; j++) {

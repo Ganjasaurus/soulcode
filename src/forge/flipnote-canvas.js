@@ -10,6 +10,7 @@ import {
 import { deflateRaw, inflateRaw, crc32 } from '../codec.js';
 import { rgba, rgbaToHex } from '../pixels.js';
 import { icon as defaultIcon, esc as defaultEsc } from '../art.js';
+import { encodeClip } from './rig-engine.js';
 
 export { FLIP_BRUSHES, FLIP_PROJECTIONS, FLIP_EXPRESSIONS };
 
@@ -908,12 +909,14 @@ export function makeDefaultFlipnote(preset, rawSize) {
   });
 
   const inkCol = style === 'robot' ? '#41d9f2' : '#231c2e';
+  const irisTint = style === 'robot' ? '#a985ff' : '#5e4682';
   const cheekCol = style === 'robot' ? '#a985ff' : '#ff5983';
+  const sparkleCol = '#ffe066';
   const shineCol = '#ffffff';
-  const penW = Math.max(2, Math.round(2.5 * k));
+  const penW = Math.max(2, Math.round(2.4 * k));
 
   for (let f = 0; f < 4; f++) {
-    // Layer 0 (Fill): Rosy dithered Flipnote blush cheeks!
+    // Layer 0 (Fill): Rosy dithered Flipnote blush cheeks + cute nose dot
     flipDrawBrush(doc, {
       frame: f,
       layer: 0,
@@ -922,16 +925,28 @@ export function makeDefaultFlipnote(preset, rawSize) {
       ditherLevel: 2,
       color: cheekCol,
       brushSize: 1,
-      x0: Math.round(11 * k),
-      y0: Math.round(34 * k),
-      x1: Math.round(21 * k),
-      y1: Math.round(41 * k),
+      x0: Math.round(10 * k),
+      y0: Math.round(37 * k),
+      x1: Math.round(20 * k),
+      y1: Math.round(44 * k),
       mirrorX: true,
+    });
+    flipDrawBrush(doc, {
+      frame: f,
+      layer: 0,
+      brush: 'oval',
+      filled: true,
+      color: '#ff6d94',
+      brushSize: 1,
+      x0: Math.round(30 * k),
+      y0: Math.round(36 * k),
+      x1: Math.round(34 * k),
+      y1: Math.round(39 * k),
     });
 
     // Eyes on Layer 1 (Ink) + Eye sparkles on Layer 2 (FX)
     if (f === 0 || f === 3) {
-      // Big expressive kawaii oval eyes + white specular sparkle
+      // Big expressive anime/chibi oval eyes + iris glow + dual specular highlights
       flipDrawBrush(doc, {
         frame: f,
         layer: 1,
@@ -939,10 +954,23 @@ export function makeDefaultFlipnote(preset, rawSize) {
         filled: true,
         color: inkCol,
         brushSize: 1,
-        x0: Math.round(17 * k),
-        y0: Math.round(21 * k),
+        x0: Math.round(16 * k),
+        y0: Math.round(23 * k),
         x1: Math.round(25 * k),
-        y1: Math.round(32 * k),
+        y1: Math.round(35 * k),
+        mirrorX: true,
+      });
+      flipDrawBrush(doc, {
+        frame: f,
+        layer: 1,
+        brush: 'oval',
+        filled: true,
+        color: irisTint,
+        brushSize: 1,
+        x0: Math.round(18 * k),
+        y0: Math.round(30 * k),
+        x1: Math.round(23 * k),
+        y1: Math.round(34 * k),
         mirrorX: true,
       });
       flipDrawBrush(doc, {
@@ -952,38 +980,63 @@ export function makeDefaultFlipnote(preset, rawSize) {
         filled: true,
         color: shineCol,
         brushSize: 1,
-        x0: Math.round(19 * k),
-        y0: Math.round(23 * k),
+        x0: Math.round(18 * k),
+        y0: Math.round(25 * k),
         x1: Math.round(22 * k),
-        y1: Math.round(26 * k),
+        y1: Math.round(29 * k),
+        mirrorX: true,
+      });
+      flipDrawBrush(doc, {
+        frame: f,
+        layer: 2,
+        brush: 'oval',
+        filled: true,
+        color: shineCol,
+        brushSize: 1,
+        x0: Math.round(22 * k),
+        y0: Math.round(31 * k),
+        x1: Math.round(24 * k),
+        y1: Math.round(33 * k),
         mirrorX: true,
       });
     } else if (f === 1) {
-      // Blink closed serene eyes
+      // Serene curved closed blink eyes with cute eyelash flick
       flipDrawBrush(doc, {
         frame: f,
         layer: 1,
         brush: 'line',
         color: inkCol,
         brushSize: penW,
-        x0: Math.round(16 * k),
-        y0: Math.round(28 * k),
+        x0: Math.round(15 * k),
+        y0: Math.round(30 * k),
         x1: Math.round(25 * k),
-        y1: Math.round(28 * k),
+        y1: Math.round(31 * k),
+        mirrorX: true,
+      });
+      flipDrawBrush(doc, {
+        frame: f,
+        layer: 1,
+        brush: 'line',
+        color: inkCol,
+        brushSize: Math.max(1, penW - 1),
+        x0: Math.round(14 * k),
+        y0: Math.round(28 * k),
+        x1: Math.round(17 * k),
+        y1: Math.round(30 * k),
         mirrorX: true,
       });
     } else if (f === 2) {
-      // Happy ^ ^ arched eyes + star sparkle
+      // Happy ^ ^ arched eyes + golden starry FX sparkles
       flipDrawBrush(doc, {
         frame: f,
         layer: 1,
         brush: 'line',
         color: inkCol,
         brushSize: penW,
-        x0: Math.round(16 * k),
-        y0: Math.round(29 * k),
-        x1: Math.round(21 * k),
-        y1: Math.round(23 * k),
+        x0: Math.round(15 * k),
+        y0: Math.round(31 * k),
+        x1: Math.round(20 * k),
+        y1: Math.round(25 * k),
         mirrorX: true,
       });
       flipDrawBrush(doc, {
@@ -992,31 +1045,80 @@ export function makeDefaultFlipnote(preset, rawSize) {
         brush: 'line',
         color: inkCol,
         brushSize: penW,
-        x0: Math.round(21 * k),
-        y0: Math.round(23 * k),
+        x0: Math.round(20 * k),
+        y0: Math.round(25 * k),
         x1: Math.round(25 * k),
-        y1: Math.round(29 * k),
+        y1: Math.round(31 * k),
+        mirrorX: true,
+      });
+      // Starry cheek sparkles (sits cleanly over cheeks, clear of ear base)
+      flipDrawBrush(doc, {
+        frame: f,
+        layer: 2,
+        brush: 'line',
+        color: sparkleCol,
+        brushSize: Math.max(1, Math.round(1.5 * k)),
+        x0: Math.round(11 * k),
+        y0: Math.round(33 * k),
+        x1: Math.round(15 * k),
+        y1: Math.round(33 * k),
+        mirrorX: true,
+      });
+      flipDrawBrush(doc, {
+        frame: f,
+        layer: 2,
+        brush: 'line',
+        color: sparkleCol,
+        brushSize: Math.max(1, Math.round(1.5 * k)),
+        x0: Math.round(13 * k),
+        y0: Math.round(31 * k),
+        x1: Math.round(13 * k),
+        y1: Math.round(35 * k),
         mirrorX: true,
       });
     }
 
     // Mouth per frame
     if (f === 0 || f === 1) {
-      // Cute subtle cat-smile
+      // Cheerful bunny w-smile
       flipDrawBrush(doc, {
         frame: f,
         layer: 1,
         brush: 'line',
         color: inkCol,
         brushSize: penW,
-        x0: Math.round(28 * k),
-        y0: Math.round(37 * k),
+        x0: Math.round(26 * k),
+        y0: Math.round(41 * k),
+        x1: Math.round(29 * k),
+        y1: Math.round(43 * k),
+        mirrorX: true,
+      });
+      flipDrawBrush(doc, {
+        frame: f,
+        layer: 1,
+        brush: 'line',
+        color: inkCol,
+        brushSize: penW,
+        x0: Math.round(29 * k),
+        y0: Math.round(43 * k),
         x1: Math.round(32 * k),
         y1: Math.round(40 * k),
         mirrorX: true,
       });
     } else if (f === 2) {
-      // Big cheerful grin
+      // Big cheerful grin with pink inner smile
+      flipDrawBrush(doc, {
+        frame: f,
+        layer: 0,
+        brush: 'oval',
+        filled: true,
+        color: '#ff7096',
+        brushSize: 1,
+        x0: Math.round(26 * k),
+        y0: Math.round(41 * k),
+        x1: Math.round(38 * k),
+        y1: Math.round(47 * k),
+      });
       flipDrawBrush(doc, {
         frame: f,
         layer: 1,
@@ -1024,9 +1126,9 @@ export function makeDefaultFlipnote(preset, rawSize) {
         color: inkCol,
         brushSize: penW,
         x0: Math.round(25 * k),
-        y0: Math.round(36 * k),
+        y0: Math.round(40 * k),
         x1: Math.round(32 * k),
-        y1: Math.round(42 * k),
+        y1: Math.round(46 * k),
         mirrorX: true,
       });
     } else {
@@ -1039,9 +1141,9 @@ export function makeDefaultFlipnote(preset, rawSize) {
         color: '#ff5983',
         brushSize: 1,
         x0: Math.round(28 * k),
-        y0: Math.round(36 * k),
+        y0: Math.round(40 * k),
         x1: Math.round(36 * k),
-        y1: Math.round(44 * k),
+        y1: Math.round(48 * k),
       });
       flipDrawBrush(doc, {
         frame: f,
@@ -1051,9 +1153,9 @@ export function makeDefaultFlipnote(preset, rawSize) {
         color: inkCol,
         brushSize: penW,
         x0: Math.round(27 * k),
-        y0: Math.round(35 * k),
+        y0: Math.round(39 * k),
         x1: Math.round(37 * k),
-        y1: Math.round(45 * k),
+        y1: Math.round(49 * k),
       });
     }
   }
@@ -1061,13 +1163,39 @@ export function makeDefaultFlipnote(preset, rawSize) {
   return doc;
 }
 
+function makeJoyfulWaveClip() {
+  // 10-bone biped rig: 0:root, 1:spine, 2:head, 3:armL, 4:handL, 5:armR, 6:handR, 7:legL, 8:legR, 9:tail
+  const frames = [];
+  const count = 16;
+  for (let f = 0; f < count; f++) {
+    const a = (f / count) * Math.PI * 2;
+    const wave = Math.sin(a * 2);
+    const sway = Math.sin(a);
+    frames.push([
+      [0.04 * Math.sin(a * 2), 0, 0.06 * sway],                 // root
+      [-0.04, 0, 0.1 * sway],                                   // spine
+      [-0.08 + 0.04 * Math.cos(a * 2), 0.14 * sway, -0.16 * sway], // head
+      [0, 0, -0.22 + 0.1 * sway],                               // armL
+      [0, 0, -0.12],                                            // handL
+      [-0.28, 0, 1.25 + 0.36 * wave],                           // armR (raised high & waving!)
+      [-0.1, 0, 0.25 + 0.42 * Math.sin(a * 2 + 0.45)],          // handR
+      [0.08 * sway, 0, 0],                                      // legL
+      [-0.08 * sway, 0, 0],                                     // legR
+      [0.12, 0.55 * wave, 0],                                   // tail wag
+    ]);
+  }
+  return encodeClip(frames, { fps: 12, boneCount: 10 });
+}
+
 export function makeShowcaseCreature(lang) {
   const isZh = typeof lang === 'string' && lang.indexOf('zh') === 0;
   const doc = makeDefaultFlipnote('mochi', 64);
   const baked = bakeFlipnoteStrip(doc);
 
-  // Build crisp 64x64 Mochi portrait thumbnail (pink chibi silhouette + frame 0 face)
+  // Build crisp 64x64 Mochi portrait thumbnail (pink chibi bunny silhouette + pink inner ear tips + frame 0 face)
   const thumbDoc = createFlipnoteDoc({ size: 64, frames: 1, fps: 6 });
+  // Head
+  thumbDoc.frames[0].layers[0].fill(0);
   flipDrawBrush(thumbDoc, {
     frame: 0,
     layer: 0,
@@ -1076,11 +1204,11 @@ export function makeShowcaseCreature(lang) {
     color: '#ff9ec4',
     brushSize: 1,
     x0: 10,
-    y0: 10,
+    y0: 14,
     x1: 54,
-    y1: 54,
+    y1: 56,
   });
-  // Ears
+  // Tall bunny ears + pink inner ear tips
   flipDrawBrush(thumbDoc, {
     frame: 0,
     layer: 0,
@@ -1088,10 +1216,23 @@ export function makeShowcaseCreature(lang) {
     filled: true,
     color: '#ff9ec4',
     brushSize: 1,
-    x0: 13,
-    y0: 4,
+    x0: 14,
+    y0: 2,
     x1: 24,
-    y1: 18,
+    y1: 20,
+    mirrorX: true,
+  });
+  flipDrawBrush(thumbDoc, {
+    frame: 0,
+    layer: 0,
+    brush: 'oval',
+    filled: true,
+    color: '#ff5983',
+    brushSize: 1,
+    x0: 16,
+    y0: 5,
+    x1: 22,
+    y1: 16,
     mirrorX: true,
   });
   const faceComp = compositeFlipnoteFrame(doc, 0);
@@ -1099,6 +1240,7 @@ export function makeShowcaseCreature(lang) {
   const thumbPng = encodeRgbaToPngBytes(64, 64, compositeFlipnoteFrame(thumbDoc, 0));
   const thumb = 'data:image/png;base64,' + bytesToB64(thumbPng);
 
+  const waveClip = makeJoyfulWaveClip();
   const name = isZh ? '团子精灵' : 'Mochi';
   return {
     id: makeUid(),
@@ -1119,7 +1261,10 @@ export function makeShowcaseCreature(lang) {
       rig: {
         preset: 'biped',
       },
-      clips: {},
+      clips: {
+        wave: waveClip,
+        emote: waveClip,
+      },
     },
   };
 }

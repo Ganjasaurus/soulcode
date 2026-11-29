@@ -779,6 +779,11 @@ export async function runBuild() {
   });
   await writeFile(resolve(distDir, 'worker.js'), workerCode, 'utf8');
 
+  const srcStylePath = resolve(repoRoot, 'src', 'style.css');
+  if (existsSync(srcStylePath)) {
+    await copyFile(srcStylePath, resolve(distDir, 'style.css'));
+  }
+
   const fontSrc = resolveFontSourcePath();
   if (fontSrc) {
     const distFontA = resolve(distDir, 'fonts', 'dm-sans.woff2');

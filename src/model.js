@@ -209,6 +209,7 @@ export function normalizeCamera(c,mode='3d'){
   out.observerId=typeof c.observerId==='string'&&!BAD_PROP_KEYS.has(c.observerId)?c.observerId.slice(0,40):'';
   out.controlFrame=c.controlFrame==='player'?'player':'camera';
  }
+ if(c&&typeof c.handAssetId==='string'&&/^[a-z0-9_-]{1,60}$/i.test(c.handAssetId))out.handAssetId=c.handAssetId;
  return out;
 }
 const B64_RE=/^[A-Za-z0-9+/=_-]*$/;
@@ -461,8 +462,9 @@ function validateRig(rig){
 function validateClips(clips){
  const out={};
  if(!clips||typeof clips!=='object')return out;
- for(let i=0;i<CLIP_SLOTS.length;i++){
-  const slot=CLIP_SLOTS[i],val=clips[slot];
+ const allowedSlots=CLIP_SLOTS.concat(['wave']);
+ for(let i=0;i<allowedSlots.length;i++){
+  const slot=allowedSlots[i],val=clips[slot];
   if(!val)continue;
   if(typeof val==='string'){
    if(val.length>8192||!B64_RE.test(val))continue;
@@ -720,6 +722,7 @@ export function validateProject(raw){
    const oid=typeof o.id==='string'&&o.id&&o.id.length<=64&&!BAD_PROP_KEYS.has(o.id)&&!objectIds.has(o.id)?o.id:uid();objectIds.add(oid);
    const obj=Object.assign(object(o.kind),{id:oid,name:String(o.name||o.kind).slice(0,50),x:num(o.x,0,limit.minX,limit.maxX),z:num(o.z,0,limit.minZ,limit.maxZ),y:num(o.y,0,yMin,yMax),scale:num(o.scale,1,.2,3),rotation:num(o.rotation,0,-100,100),color:/^#[0-9a-f]{6}$/i.test(o.color)?o.color:'#50ddeb',visible:o.visible!==false,billboard:BILLBOARDS.indexOf(o.billboard)>=0?o.billboard:'upright',assetId:String(o.assetId||''),soundId:String(o.soundId||''),path:(Array.isArray(o.path)?o.path:[]).filter(pt=>pt&&typeof pt==='object').slice(0,LIMITS.pathPoints).map(pt=>({x:num(pt.x,0,limit.minX,limit.maxX),z:num(pt.z,0,limit.minZ,limit.maxZ),y:num(pt.y,0,yMin,yMax)})),behaviors:(Array.isArray(o.behaviors)?o.behaviors:[]).filter(b=>b&&BEHAVIOR_PARAMS[b.type]).slice(0,LIMITS.behaviorsPerObject).map(validateBehavior)});
    if(o.group!==undefined){const g=cleanGroup(o.group);if(g)obj.group=g;}
+   if(typeof o.textureAssetId==='string'&&/^[a-z0-9_-]{1,60}$/i.test(o.textureAssetId))obj.textureAssetId=o.textureAssetId;
    if(o.hp!==undefined)obj.hp=Math.round(num(o.hp,3,1,99));
    if(o.value!==undefined)obj.value=num(o.value,1,0,100);
    const voice=validateVoice(o.voice);if(voice)obj.voice=voice;

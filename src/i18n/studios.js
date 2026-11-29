@@ -129,7 +129,7 @@ const en = {
   'create.sfx.win': 'Victory Fanfare',
   'create.sfx.lose': 'Try Again',
 
-  // Starter Templates (15)
+  // Starter Templates (16)
   'starter.quest.name': 'Meadow Explorer',
   'starter.quest.tag': 'Open 3D meadow adventure',
   'starter.platformer.name': 'Sky Steps',
@@ -160,6 +160,8 @@ const en = {
   'starter.planetfolk.tag': 'Walk around a 3D globe',
   'starter.wilds.name': 'Endless Wilds',
   'starter.wilds.tag': 'Infinite streaming hills',
+  'starter.tactics.name': 'Starlight Tactics',
+  'starter.tactics.tag': 'Isometric turn-based tactics',
   'create.sprite.flipH': 'Flip H',
   'create.sprite.flipV': 'Flip V',
   'create.sprite.flipHTip': 'Flip horizontal',
@@ -325,6 +327,8 @@ const zhCN = {
   'starter.planetfolk.tag': '漫步 3D 小星球 · 自由雕琢',
   'starter.wilds.name': '无尽旷野',
   'starter.wilds.tag': '无尽山川 · 萌犬相伴',
+  'starter.tactics.name': '星光战棋',
+  'starter.tactics.tag': '等距回合制战棋',
   'create.sprite.flipH': '水平翻转',
   'create.sprite.flipV': '垂直翻转',
   'create.sprite.flipHTip': '水平镜像翻转',

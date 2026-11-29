@@ -193,6 +193,23 @@ export function normalizeMap(value, theme = 'forest') {
     out.hills = false;
   }
   if (value && value.skirt === false) out.skirt = false;
+  if (value && typeof value.groundTextureAssetId === 'string' && /^[a-z0-9_-]{1,60}$/i.test(value.groundTextureAssetId)) {
+    out.groundTextureAssetId = value.groundTextureAssetId;
+  }
+  if (
+    value &&
+    value.groundTextureScale !== undefined &&
+    value.groundTextureScale !== null &&
+    value.groundTextureScale !== '' &&
+    typeof value.groundTextureScale !== 'boolean' &&
+    Number.isFinite(Number(value.groundTextureScale))
+  ) {
+    const gts = Math.round(clamp(Number(value.groundTextureScale), 0.25, 8) * 1000) / 1000;
+    if (gts !== 1) out.groundTextureScale = gts;
+  }
+  if (value && value.groundStyle === 'plain') {
+    out.groundStyle = 'plain';
+  }
   if (value && value.planetUnmapScale !== undefined && value.planetUnmapScale !== null && value.planetUnmapScale !== '' && Number.isFinite(Number(value.planetUnmapScale))) {
     out.planetUnmapScale = Math.round(clamp(Number(value.planetUnmapScale), 0.05, 5) * 10000) / 10000;
   }

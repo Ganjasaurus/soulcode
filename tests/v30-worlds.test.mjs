@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 import {
   KINDS,
@@ -37,6 +39,10 @@ import { TEMPLATES, makeProject as makeStarterProject } from '../src/starters.js
 import * as THREE from 'three';
 import { SkyDome } from '../src/sky.js';
 import { buildClayMeshData, createClayVolume } from '../src/forge/clay-engine.js';
+import { buildCroguelHandGeometry } from '../src/croguel-hands.js';
+import { buildViewmodelGroup, setViewmodelCustomHand, disposeViewmodel } from '../src/models3d.js';
+import { createMocapEngine } from '../src/forge/mocap-engine.js';
+import { buildFallbackRigPreset } from '../src/forge/creature-forge.js';
 
 test('v3.0 world-geo: deterministic noise, packed arrays, negative ChunkStore seams, and PlanetField pole-free math', () => {
   assert.equal(CHUNK_SIZE, 16);
@@ -218,8 +224,8 @@ test('v3.0 simulation: spherical globe motion/combat, 3 spell elements, and dete
   assert.ok(rivals.some((r) => (r.velocity || 0) > 1 && Math.hypot(r.x - r.home.x, r.z - r.home.z) > 1), 'CPU rivals actively drive along track');
 });
 
-test('v3.0 starters: all 15 starters validate bilingually with zero AI copy and upgraded default quest', () => {
-  assert.equal(TEMPLATES.length, 15);
+test('v3.0 starters: all 16 starters validate bilingually with zero AI copy and upgraded default quest', () => {
+  assert.equal(TEMPLATES.length, 16);
   assert.deepEqual(TEMPLATES.map((t) => t.id), [...STARTER_IDS]);
 
   const quest = makeStarterProject('quest', 'en');
@@ -407,4 +413,86 @@ test('Phase 2 v3.1 regressions: grandprix launch pace, skybox matrix sync, and c
   assert.ok(meshData.transform && Number.isFinite(meshData.transform.scale) && meshData.transform.scale > 0);
   const frozenData = buildClayMeshData(vol, 'face', meshData.transform);
   assert.deepEqual(frozenData.transform, meshData.transform);
+});
+
+test('Phase 2 v3.2 regressions: CROGUEL hands, custom hand swap, sparse textures, Virtual Trainer mocap, and tactics starter', () => {
+  // 1. src/croguel-hands.js module size, geometry indices, outward normals & non-NaN bounds
+  const croguelSrc = readFileSync(resolve(process.cwd(), 'src/croguel-hands.js'), 'utf8');
+  assert.ok(Buffer.byteLength(croguelSrc, 'utf8') < 55 * 1024, 'src/croguel-hands.js stays under 55 KB');
+  for (const side of ['right', 'left']) {
+    const geo = buildCroguelHandGeometry(side);
+    const pos = geo.getAttribute('position');
+    const norm = geo.getAttribute('normal');
+    const col = geo.getAttribute('color');
+    const idx = geo.getIndex();
+    assert.ok(pos && pos.count >= 250, `${side} hand has baked vertices`);
+    assert.ok(norm && norm.count === pos.count);
+    assert.ok(col && col.count === pos.count);
+    assert.ok(idx && idx.count >= 600);
+    for (let i = 0; i < pos.array.length; i++) {
+      assert.ok(Number.isFinite(pos.array[i]), `${side} pos finite`);
+      assert.ok(Number.isFinite(norm.array[i]), `${side} norm finite`);
+    }
+    for (let i = 0; i < idx.array.length; i++) {
+      assert.ok(idx.array[i] < pos.count, `${side} index in bounds`);
+    }
+    geo.dispose();
+  }
+
+  // 2. buildViewmodelGroup + setViewmodelCustomHand custom hand swap & restore
+  const vm = buildViewmodelGroup(null, 16 / 9);
+  assert.ok(vm.vmSword && vm.vmSword.userData.defaultHand);
+  assert.ok(vm.vmSpell && vm.vmSpell.userData.defaultHand);
+  const customGroup = new THREE.Group();
+  customGroup.add(new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.8, 0.4), new THREE.MeshStandardMaterial()));
+  setViewmodelCustomHand(vm, customGroup, null);
+  assert.ok(vm.vmSword.userData.customHand && vm.vmSword.userData.defaultHand.visible === false);
+  assert.ok(vm.vmSpell.userData.customHand && vm.vmSpell.userData.defaultHand.visible === false);
+  setViewmodelCustomHand(vm, null, null);
+  assert.equal(vm.vmSword.userData.customHand, null);
+  assert.equal(vm.vmSword.userData.defaultHand.visible, true);
+  disposeViewmodel(vm);
+
+  // 3. Sparse groundTextureAssetId / groundTextureScale / groundStyle / camera.handAssetId / object.textureAssetId
+  const p = makeProject('blank');
+  const cleanVal = validateProject(p);
+  assert.equal(cleanVal.camera.handAssetId, undefined);
+  assert.equal(cleanVal.scenes[0].map.groundTextureAssetId, undefined);
+  assert.equal(cleanVal.scenes[0].map.groundStyle, undefined);
+  assert.equal(cleanVal.scenes[0].objects[0].textureAssetId, undefined);
+
+  p.camera.handAssetId = 'customHand1';
+  p.scenes[0].map.groundTextureAssetId = 'texGround1';
+  p.scenes[0].map.groundTextureScale = 2.5;
+  p.scenes[0].map.groundStyle = 'plain';
+  p.scenes[0].objects[0].textureAssetId = 'texObj1';
+  const richVal = validateProject(p);
+  assert.equal(richVal.camera.handAssetId, 'customHand1');
+  assert.equal(richVal.scenes[0].map.groundTextureAssetId, 'texGround1');
+  assert.equal(richVal.scenes[0].map.groundTextureScale, 2.5);
+  assert.equal(richVal.scenes[0].map.groundStyle, 'plain');
+  assert.equal(richVal.scenes[0].objects[0].textureAssetId, 'texObj1');
+
+  // 4. Virtual Trainer offline mocap engine wave emission + clean stop
+  const poses = [];
+  const mc = createMocapEngine({
+    bones: buildFallbackRigPreset('biped'),
+    onPose: (ev) => poses.push(ev),
+  });
+  mc.startPoseTrainer(null);
+  mc.stepTrainerFrame(0.35);
+  mc.stepTrainerFrame(2.0);
+  assert.ok(poses.length >= 3 && poses.every((e) => e.source === 'trainer'));
+  assert.ok(Math.max(...poses.map((e) => e.tracking.rightArm)) > 0.4, 'Virtual Trainer raises waving arm');
+  mc.stopPoseTrainer();
+  assert.equal(mc.getStatus(), 'idle');
+  mc.destroy();
+
+  // 5. Starlight Tactics (16th starter) & Sky Steps 8-bit invariants
+  const tac = makeStarterProject('tactics', 'zh-CN');
+  assert.equal(tac.camera.preset, 'iso');
+  assert.ok(tac.assets.some((a) => a.kind === 'creature'));
+  const plat = makeStarterProject('platformer', 'en');
+  assert.equal(plat.scenes[0].map.width, 40);
+  assert.equal(plat.world.style, 'retro64');
 });

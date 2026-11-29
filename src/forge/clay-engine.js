@@ -164,17 +164,27 @@ function evalStarter(starterId, x, y, z) {
     return { d: d, accent: nub < base ? 1 : 0 };
   }
   if (starterId === 'chibi') {
-    const head = sdEllipsoid(x, y, z, 0, 0.44, 0.02, 0.62, 0.56, 0.56);
-    const ear = sdCapsule(ax, y, z, 0.34, 0.84, 0, 0.42, 1.12, -0.04, 0.16);
-    const torso = sdEllipsoid(x, y, z, 0, -0.30, 0, 0.46, 0.48, 0.40);
-    const arm = sdCapsule(ax, y, z, 0.42, -0.14, 0.02, 0.72, -0.44, 0.08, 0.15);
-    const leg = sdCapsule(ax, y, z, 0.22, -0.68, 0.02, 0.24, -1.04, 0.04, 0.17);
-    let d = smin(head, torso, 0.14);
-    d = smin(d, ear, 0.12);
-    d = smin(d, arm, 0.10);
-    d = smin(d, leg, 0.10);
-    const isBelly = sdSphere(x, y, z, 0, -0.32, 0.28, 0.30) < 0.02;
-    return { d: d, accent: isBelly ? 1 : 0 };
+    // Rounded Chibi Clai Bunny: plump cheeks, tall curved ears, soft belly, stubby rounded limbs & fluffy tail
+    const head = sdEllipsoid(x, y, z, 0, 0.38, 0.02, 0.60, 0.50, 0.52);
+    const cheeks = sdEllipsoid(ax, y, z, 0.25, 0.25, 0.21, 0.22, 0.17, 0.20);
+    const earLow = sdCapsule(ax, y, z, 0.25, 0.74, -0.01, 0.33, 1.06, -0.04, 0.14);
+    const earTop = sdCapsule(ax, y, z, 0.33, 1.06, -0.04, 0.37, 1.32, 0.01, 0.125);
+    const ear = smin(earLow, earTop, 0.06);
+    const torso = sdEllipsoid(x, y, z, 0, -0.35, 0, 0.45, 0.44, 0.40);
+    const arm = sdCapsule(ax, y, z, 0.36, -0.25, 0.02, 0.64, -0.50, 0.10, 0.14);
+    const leg = sdCapsule(ax, y, z, 0.21, -0.66, 0.02, 0.23, -0.96, 0.05, 0.155);
+    const foot = sdEllipsoid(ax, y, z, 0.23, -0.98, 0.14, 0.16, 0.12, 0.22);
+    const tail = sdSphere(x, y, z, 0, -0.52, -0.40, 0.16);
+    let d = smin(head, cheeks, 0.12);
+    d = smin(d, torso, 0.12);
+    d = smin(d, ear, 0.10);
+    d = smin(d, arm, 0.06);
+    d = smin(d, smin(leg, foot, 0.08), 0.09);
+    d = smin(d, tail, 0.08);
+    const isBelly = sdSphere(x, y, z, 0, -0.37, 0.28, 0.28) < 0.02;
+    const isInnerEar = ear < 0.03 && z > 0.02 && y > 0.78 && ax > 0.18;
+    const isTail = tail < 0.03 && z < -0.34;
+    return { d: d, accent: (isBelly || isInnerEar || isTail) ? 1 : 0 };
   }
   if (starterId === 'pet') {
     const body = sdCapsule(x, y, z, 0, -0.18, -0.42, 0, -0.14, 0.36, 0.42);

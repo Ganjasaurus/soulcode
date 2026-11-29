@@ -1,7 +1,7 @@
-// 15 Bilingual (en + zh-CN) Starter Templates for SoulCode v3.0.
+// 16 Bilingual (en + zh-CN) Starter Templates for SoulCode v3.2.
 // Preserves all v1/v2 starter invariants (Meadow Explorer 23-object scene 0, Sky Steps width-40 side route,
 // Moon Door story/music:null, sparse world:{backdropAssetId:''}) while adding Arcane Vale RPG,
-// Grand Horizon 3D Racing, Tiny Planetfolk, and Endless Wilds.
+// Grand Horizon 3D Racing, Tiny Planetfolk, Endless Wilds, and Starlight Tactics.
 
 import {
   FORMAT,
@@ -307,6 +307,17 @@ export const TEMPLATES = [
     mode: '3d',
     artKinds: ['sparkles'],
   },
+  {
+    id: 'tactics',
+    name: 'Starlight Tactics',
+    title: { en: 'Starlight Tactics', 'zh-CN': '星光战棋' },
+    tag: 'Isometric turn-based tactics',
+    subtitle: { en: 'Isometric turn-based tactics', 'zh-CN': '等距回合制战棋' },
+    icon: 'grid',
+    color: '#6ce8ff',
+    mode: '3d',
+    artKinds: ['creature', 'knight', 'boss'],
+  },
 ];
 
 export const STARTERS = TEMPLATES;
@@ -402,6 +413,7 @@ export function makeProject(type = 'quest', lang = 'en') {
   } else if (genre === 'platformer') {
     // Exact traversable layout verified by tests/world.test.mjs:21 & browser-world.mjs:44
     p.camera = cameraDefaults('side');
+    p.world = { backdropAssetId: '', style: 'retro64', styleParams: { pixelScale: 2, contrast: 1.08, outline: 0.35 } };
     p.rules.targetScore = 4;
     const s = makeScene(isZh ? '跃向云端' : 'A hop into the sky', 'forest', [
       makeObj('hero', -17, 0.5, {
@@ -780,6 +792,7 @@ export function makeProject(type = 'quest', lang = 'en') {
       if (petAsset.creature.rig) {
         petAsset.creature.rig.preset = 'quadruped';
       }
+      petAsset.creature.clips = {};
     }
     p.assets.push(petAsset);
 
@@ -881,7 +894,7 @@ export function makeProject(type = 'quest', lang = 'en') {
     }, isZh);
     p.scenes = [s];
   } else if (genre === 'arcane') {
-    // 1st-Person Arcane Vale RPG: aurora night skybox, 3D sword + fireball viewmodel, stone castle arches & Shadow Warden
+    // 1st-Person Arcane Vale RPG: aurora night skybox, sculpted 3D arms + sword/fireball, clear courtyard sightlines & Chibi Bunny companion
     p.camera = cameraDefaults('first');
     p.world = { backdropAssetId: '', skybox: 'aurora', hurt: 'knockback' };
     p.controls = { layout: 'rpg-bar' };
@@ -895,28 +908,47 @@ export function makeProject(type = 'quest', lang = 'en') {
       depth: 64,
       tileset: 'stone',
       decorated: false,
-      hills: { amp: 2.6, freq: 0.04, octaves: 3, flatRadius: 12 },
+      hills: { amp: 2.6, freq: 0.04, octaves: 3, flatRadius: 16 },
       blocks: [],
       tiles: [],
     });
     const hy = (x, z) => Math.round(baseHeightAt(map, x, z) * 100) / 100;
 
-    // Stone causeway & castle gate arches leading north (-Z)
-    for (let z = -16; z <= 10; z++) {
-      for (let x = -2; x <= 2; x++) {
-        map.tiles.push({ x, z, tile: 'brick' });
+    // Textured stone & brick courtyard leading north (-Z) with clear unobstructed center sightline
+    for (let z = -18; z <= 10; z++) {
+      for (let x = -4; x <= 4; x++) {
+        const isCenterPath = Math.abs(x) <= 2;
+        map.tiles.push({ x, z, tile: isCenterPath ? 'brick' : 'stone' });
       }
     }
-    for (const zGate of [3, -4, -11]) {
-      const gy = Math.max(0, Math.round(hy(0, zGate)));
-      for (const px of [-2, 2]) {
-        map.blocks.push({ x: px, y: gy, z: zGate, shape: 'pillar', tile: 'stone' });
-        map.blocks.push({ x: px, y: gy + 1, z: zGate, shape: 'pillar', tile: 'stone' });
-      }
-      for (let lx = -2; lx <= 2; lx++) {
-        map.blocks.push({ x: lx, y: gy + 2, z: zGate, shape: 'cube', tile: 'stone' });
+    // Flanking textured stone ruin columns & broken low walls (keep center x = -3..3 wide open for level 1st-person combat)
+    for (const zRuin of [4, 0, -5, -10, -15]) {
+      const gy = Math.max(0, Math.round(hy(4, zRuin)));
+      for (const px of [-4, 4]) {
+        map.blocks.push({ x: px, y: gy, z: zRuin, shape: 'pillar', tile: 'stone' });
+        map.blocks.push({ x: px, y: gy + 1, z: zRuin, shape: 'pillar', tile: 'stone' });
+        if (zRuin === 0 || zRuin === -10) {
+          map.blocks.push({ x: px, y: gy + 2, z: zRuin, shape: 'slab', tile: 'stone' });
+        }
       }
     }
+    for (const [rx, rz] of [[-5, 2], [5, 2], [-5, -3], [5, -3], [-5, -8], [5, -8], [-5, -13], [5, -13]]) {
+      const gy = Math.max(0, Math.round(hy(rx, rz)));
+      map.blocks.push({ x: rx, y: gy, z: rz, shape: 'cube', tile: 'stone' });
+      map.blocks.push({ x: rx, y: gy + 1, z: rz, shape: 'slab', tile: 'brick' });
+    }
+
+    // Scenic Chibi Bunny Companion beside Sage Lyra
+    const auroraBunny = makeShowcaseCreature(lang);
+    auroraBunny.name = isZh ? '星光兔伙伴' : 'Aurora Bunny';
+    if (auroraBunny.creature) {
+      auroraBunny.creature.voice = { style: 'cozy', pitch: 1.32 };
+      if (auroraBunny.creature.clay) {
+        auroraBunny.creature.clay.color = '#ffd6ec';
+        auroraBunny.creature.clay.palette = ['#ffd6ec', '#fff5fa', '#7ce8ff', '#231c2e', '#ffffff'];
+      }
+    }
+    p.assets.push(auroraBunny);
 
     const objs = [
       makeObj('explorer', 0, 9.5, {
@@ -931,54 +963,95 @@ export function makeProject(type = 'quest', lang = 'en') {
           makeBehavior('dash', { speed: 12, cooldown: 0.6 }),
         ],
       }, isZh),
-      makeObj('npc', -2.4, 6.5, {
-        y: hy(-2.4, 6.5),
+      makeObj('npc', -2.8, 6.2, {
+        y: hy(-2.8, 6.2),
         name: isZh ? '星辉贤者' : 'Sage Lyra',
       }, isZh),
-      makeObj('boss', 0, -14.5, {
-        y: hy(0, -14.5),
+      makeObj('creature', -1.5, 6.6, {
+        y: hy(-1.5, 6.6),
+        name: auroraBunny.name,
+        assetId: auroraBunny.id,
+        color: '#ffd6ec',
+        scale: 0.95,
+        behaviors: [makeBehavior('talk')],
+        voice: { style: 'cozy', pitch: 1.32 },
+        vfx: { preset: 'sparkle', trigger: 'onTalk' },
+        dialogue: {
+          mode: 'bubble',
+          speaker: auroraBunny.name,
+          voice: { style: 'cozy', pitch: 1.32 },
+          text: isZh
+            ? '噗啾~ 前方庭院里聚集着暗影魔物与暗影守卫！正前方挥剑或施放火球就能直接击中它们！'
+            : 'Puchu~ Shadow foes and the Shadow Warden wait straight ahead down the courtyard! Strike or cast fireballs right down the path!',
+          choices: [
+            {
+              id: 'bunny_cheer',
+              text: isZh ? '摸摸兔耳（+1 爱心）' : 'Pet Bunny (+1 ♥)',
+              action: 'heal',
+              value: 1,
+              once: true,
+              reply: isZh ? '元气满满！祝你大获全胜！' : 'Sparkling with courage! Go win the courtyard!',
+            },
+            {
+              id: 'bunny_go',
+              text: isZh ? '迎战庭院！' : 'Into the courtyard!',
+              action: 'close',
+            },
+          ],
+        },
+      }, isZh),
+      // Enemies positioned directly forward down the courtyard sightlines BEFORE the portal (-8..-16)
+      ...[
+        [0, 1.5],
+        [-2.0, -3.5],
+        [2.0, -6.5],
+      ].map(([x, z]) => makeObj('slime', x, z, {
+        y: hy(x, z),
+        behaviors: [
+          makeBehavior('chase', { speed: 1.9, range: 8 }),
+          makeBehavior('hazard'),
+          makeBehavior('health', { hp: 2 }),
+        ],
+      }, isZh)),
+      ...[
+        [-1.8, -9.0],
+        [1.8, -11.5],
+      ].map(([x, z]) => makeObj('bat', x, z, {
+        y: hy(x, z) + 0.45,
+        behaviors: [
+          makeBehavior('patrol', { speed: 2.2 }),
+          makeBehavior('fly'),
+          makeBehavior('hazard'),
+          makeBehavior('health', { hp: 2 }),
+        ],
+        path: [
+          { x: x - 1.8, z, y: hy(x - 1.8, z) + 0.45 },
+          { x: x + 1.8, z, y: hy(x + 1.8, z) + 0.45 },
+        ],
+      }, isZh)),
+      makeObj('boss', 0, -14.0, {
+        y: hy(0, -14.0),
         scale: 1.5,
         value: 5,
         name: isZh ? '暗影守卫' : 'Shadow Warden',
         behaviors: [
           makeBehavior('boss', { phases: 3 }),
           makeBehavior('health', { hp: 8 }),
-          makeBehavior('chase', { speed: 2.1, range: 11 }),
+          makeBehavior('chase', { speed: 2.0, range: 11 }),
           makeBehavior('projectile', { speed: 6, cooldown: 1.9, range: 12 }),
           makeBehavior('hazard'),
         ],
       }, isZh),
-      makeObj('portal', 0, -19.5, {
-        y: hy(0, -19.5),
+      makeObj('portal', 0, -18.5, {
+        y: hy(0, -18.5),
         vfx: { preset: 'magic', trigger: 'always' },
       }, isZh),
-      ...[[-3.6, 1.5], [3.8, -1.5], [-4.2, -7.2]].map(([x, z]) => makeObj('slime', x, z, {
-        y: hy(x, z),
-        behaviors: [
-          makeBehavior('chase', { speed: 2.0, range: 7 }),
-          makeBehavior('hazard'),
-          makeBehavior('health', { hp: 2 }),
-        ],
-      }, isZh)),
-      ...[[-2.8, -5.5], [2.8, -8.5]].map(([x, z]) => makeObj('bat', x, z, {
-        y: hy(x, z) + 0.8,
-        behaviors: [
-          makeBehavior('patrol', { speed: 2.3 }),
-          makeBehavior('fly'),
-          makeBehavior('hazard'),
-          makeBehavior('health', { hp: 2 }),
-        ],
-        path: [
-          { x: x - 2, z, y: hy(x - 2, z) + 0.8 },
-          { x: x + 2, z, y: hy(x + 2, z) + 0.8 },
-        ],
-      }, isZh)),
-      ...[[-1.6, 4.2], [1.6, -0.5], [0, -6.5], [-3.2, -11.5], [3.2, -11.5]].map(([x, z]) => makeObj('crystal', x, z, {
+      ...[[-1.6, 4.2], [1.6, -0.8], [0, -7.8], [-2.6, -12.5], [2.6, -12.5]].map(([x, z]) => makeObj('crystal', x, z, {
         y: hy(x, z),
       }, isZh)),
-      makeObj('heart', -3.0, -3.2, { y: hy(-3.0, -3.2) }, isZh),
-      makeObj('heart', 3.0, -9.2, { y: hy(3.0, -9.2) }, isZh),
-      ...[[-2.6, 3.2], [2.6, 3.2], [-2.6, -3.8], [2.6, -3.8], [-2.6, -10.8], [2.6, -10.8]].map(([x, z]) => makeObj('torch', x, z, {
+      makeObj('heart', -2.8, -2.2, { y: hy(-2.8, -2.2) }, isZh),
+      makeObj('heart', 2.8, -9.8, { y: hy(2.8, -9.8) }, isZh),
+      ...[[-3.6, 4.0], [3.6, 4.0], [-3.6, -5.0], [3.6, -5.0], [-3.6, -14.5], [3.6, -14.5]].map(([x, z]) => makeObj('torch', x, z, {
         y: hy(x, z),
         vfx: { preset: 'fire', trigger: 'always' },
       }, isZh)),
@@ -995,14 +1068,14 @@ export function makeProject(type = 'quest', lang = 'en') {
       story: {
         title: isZh ? '奥术幽谷' : 'Arcane Vale RPG',
         text: isZh
-          ? '抬头仰望极光夜空！按 J/Z 挥动宝剑，按 U/I 或右键施放炽焰法球，净化石拱门间的魔物并击败暗影守卫！'
-          : 'Gaze up at the shimmering aurora! Swing your blade (J/Z) and cast blazing fireballs (U/I or right-click) to vanquish the Shadow Warden.',
+          ? '踏入极光石柱庭院！正前方魔物列阵迎敌，按 J/Z 挥动星光剑，按 U/I 或右键施放炽焰法球，直面并击败暗影守卫！'
+          : 'Step into the torchlit stone courtyard! Foes await straight ahead — swing your blade (J/Z) and cast blazing fireballs (U/I or right-click) to vanquish the Shadow Warden.',
         choices: [{ text: isZh ? '咏唱出发' : 'Enter the vale', target: 'close' }],
       },
     }, isZh);
     p.scenes = [s];
   } else if (genre === 'grandprix') {
-    // Grand Horizon 3D Racing: low chase cam, 64x64 sweeping circuit, conveyor boost pads & 3 CPU rival cars!
+    // Grand Horizon 3D Racing: low chase cam, 64x64 sweeping circuit, apex kerbs, checkered start/finish, boost pads & 3 CPU rival cars!
     p.camera = Object.assign(cameraDefaults('third'), { angle: 16, distance: 6.4, height: 2.8 });
     p.world = { backdropAssetId: '', skybox: 'sunset' };
     p.music = 'theme:circuit';
@@ -1022,20 +1095,37 @@ export function makeProject(type = 'quest', lang = 'en') {
     });
     const hy = (x, z) => Math.round(baseHeightAt(map, x, z) * 100) / 100;
 
-    // Sweeping rounded-rectangle asphalt track (rx ~ 19, rz ~ 13, band width ~ 5)
-    for (let z = -17; z <= 17; z++) {
-      for (let x = -23; x <= 23; x++) {
+    // Sweeping rounded-rectangle asphalt track (rx ~ 19, rz ~ 13, band width ~ 5) + Corners 1 & 2 red/white brick apex kerbs + checkered start/finish strip
+    for (let z = -18; z <= 18; z++) {
+      for (let x = -24; x <= 24; x++) {
         const cx = Math.max(-13, Math.min(13, x));
         const cz = Math.max(-7, Math.min(7, z));
         const dist = Math.hypot(x - cx, z - cz);
         if (dist >= 4.2 && dist <= 9.2) {
+          const isStartFinish = x <= -15 && x >= -23 && (z === -2 || z === -3);
           const isBoost =
             (Math.abs(z - 13) <= 1 && x >= -3 && x <= 1) ||
             (Math.abs(z + 13) <= 1 && x >= -1 && x <= 3) ||
-            (Math.abs(x + 19) <= 1 && z >= -3 && z <= 0);
-          map.tiles.push({ x, z, tile: isBoost ? 'conveyor' : 'stone' });
+            (Math.abs(x + 19) <= 1 && z >= 0 && z <= 2);
+          if (isStartFinish) {
+            map.tiles.push({ x, z, tile: ((x + z) & 1) === 0 ? 'brick' : 'stone' });
+          } else {
+            map.tiles.push({ x, z, tile: isBoost ? 'conveyor' : 'stone' });
+          }
+        } else {
+          // Corner 1 (NW: x <= -12, z <= -6) & Corner 2 (NE: x >= 12, z <= -6) red/white apex & exit kerbs
+          const isCorner1 = x <= -12 && z <= -6;
+          const isCorner2 = x >= 12 && z <= -6;
+          if ((isCorner1 || isCorner2) && ((dist >= 3.0 && dist < 4.2) || (dist > 9.2 && dist <= 10.2))) {
+            map.tiles.push({ x, z, tile: ((x + z) & 1) === 0 ? 'brick' : 'stone' });
+          }
         }
       }
+    }
+    // Low 3D apex kerb slabs tucked safely inside the inner grass apex of Corners 1 & 2 (never snagging the racing lane)
+    for (const [kx, kz] of [[-15, -9], [-14, -10], [-13, -10], [15, -9], [14, -10], [13, -10]]) {
+      const ky = Math.max(0, Math.round(hy(kx, kz)));
+      map.blocks.push({ x: kx, y: ky, z: kz, shape: 'slab', tile: ((kx + kz) & 1) === 0 ? 'brick' : 'stone' });
     }
     // Start/finish gate spanning west straight at z = -2 (world center z = -1.5): outer pillars at x = -23, -15 + overhead crossbar at y: gy + 3
     const gy = Math.max(0, Math.round(hy(-19.5, -2)));
@@ -1156,9 +1246,20 @@ export function makeProject(type = 'quest', lang = 'en') {
 
     const mochiAsset = makeShowcaseCreature(lang);
     p.assets.push(mochiAsset);
+    const cloverBunny = makeShowcaseCreature(lang);
+    cloverBunny.name = isZh ? '糯米小兔' : 'Clover Bunny';
+    if (cloverBunny.creature) {
+      cloverBunny.creature.voice = { style: 'chirp', pitch: 1.35 };
+      if (cloverBunny.creature.clay) {
+        cloverBunny.creature.clay.color = '#e3f9ec';
+        cloverBunny.creature.clay.palette = ['#e3f9ec', '#ffffff', '#ff9ec4', '#231c2e', '#7ce8ff'];
+      }
+    }
+    p.assets.push(cloverBunny);
 
     const pHero = onGlobe(0, 1, 0.22);
     const pMochi = onGlobe(0.18, 0.96, 0.12);
+    const pClover = onGlobe(-0.24, 0.92, -0.22);
     const pNpc = onGlobe(-0.22, 0.95, 0.14);
     const pPortal = onGlobe(0, -0.92, -0.38);
 
@@ -1195,6 +1296,31 @@ export function makeProject(type = 'quest', lang = 'en') {
             {
               id: 'go_mochi',
               text: isZh ? '一起去寻宝' : 'Let’s find them!',
+              action: 'close',
+            },
+          ],
+        },
+      }, isZh),
+      makeObj('creature', pClover.x, pClover.z, {
+        y: pClover.y,
+        name: cloverBunny.name,
+        assetId: cloverBunny.id,
+        color: '#e3f9ec',
+        scale: 0.95,
+        behaviors: [makeBehavior('wander', { speed: 1.6 }), makeBehavior('talk')],
+        voice: { style: 'chirp', pitch: 1.35 },
+        vfx: { preset: 'sparkle', trigger: 'onTalk' },
+        dialogue: {
+          mode: 'bubble',
+          speaker: cloverBunny.name,
+          voice: { style: 'chirp', pitch: 1.35 },
+          text: isZh
+            ? '嗨！我在星球北半球蹦蹦跳跳挥手呢！试着用「地形」画笔在脚下隆起一座小山坡吧！'
+            : 'Hi there! Hopping and waving around the sunny globe! Try raising a little hill right on the sphere with the Terrain brush!',
+          choices: [
+            {
+              id: 'wave_clover',
+              text: isZh ? '挥挥手！' : 'Wave back!',
               action: 'close',
             },
           ],
@@ -1354,6 +1480,186 @@ export function makeProject(type = 'quest', lang = 'en') {
           ? '带着暖阳小狗踏入向远方无限延展的起伏山野！无论走多远都会实时生成新地形，也可随时用地形画笔雕琢天地。'
           : 'Set out with Sunny Pup across an endless streaming frontier! Hills and biomes unfold as far as you roam, ready to explore and sculpt.',
         choices: [{ text: isZh ? '踏入旷野' : 'Roam free', target: 'close' }],
+      },
+    }, isZh);
+    p.scenes = [s];
+  } else if (genre === 'tactics') {
+    // Starlight Tactics: Isometric 12x12 tactical board with luminous cyan move tiles, Playable Chibi Clai Bunny Mage + Silver Paladin vs Shadow Golem & Jellies
+    p.camera = cameraDefaults('iso');
+    p.controls = { layout: 'rpg-bar' };
+    p.music = 'theme:moonlight';
+    p.rules.lives = 5;
+    p.rules.targetScore = 4;
+
+    const map = Object.assign({}, defaultMap('night'), {
+      width: 12,
+      depth: 12,
+      base: true,
+      tileset: 'stone',
+      decorated: false,
+      tiles: [],
+      blocks: [],
+    });
+
+    // Clean 12x12 stone + grass checkerboard board with luminous metal/cyan move highlight tiles around hero squad (x in [-2..2], z in [1..3])
+    for (let z = -6; z <= 5; z++) {
+      for (let x = -6; x <= 5; x++) {
+        const isMoveHighlight = x >= -2 && x <= 2 && z >= 1 && z <= 3;
+        const tile = isMoveHighlight ? 'metal' : (((x + z) & 1) === 0 ? 'stone' : 'grass');
+        map.tiles.push({ x, z, tile });
+      }
+    }
+    // Elevated tactical corner bastions, flank cover slabs & northern sanctuary dais
+    for (const [bx, bz] of [[-6, -6], [5, -6], [-6, 5], [5, 5]]) {
+      map.blocks.push({ x: bx, y: 0, z: bz, shape: 'cube', tile: 'stone' });
+      map.blocks.push({ x: bx, y: 1, z: bz, shape: 'slab', tile: 'grass' });
+    }
+    for (const [sx, sz] of [[-5, -1], [-5, 0], [4, -1], [4, 0], [-2, -6], [-1, -6], [0, -6], [1, -6]]) {
+      map.blocks.push({ x: sx, y: 0, z: sz, shape: 'slab', tile: 'stone' });
+    }
+
+    const bunnyMage = makeShowcaseCreature(lang);
+    bunnyMage.name = isZh ? '星光兔法师' : 'Bunny Mage';
+    if (bunnyMage.creature) {
+      bunnyMage.creature.voice = { style: 'bell', pitch: 1.24 };
+      if (bunnyMage.creature.clay) {
+        bunnyMage.creature.clay.color = '#f6e8ff';
+        bunnyMage.creature.clay.palette = ['#f6e8ff', '#ffe5f2', '#6ce8ff', '#2a2240', '#ffffff'];
+      }
+    }
+    p.assets.push(bunnyMage);
+
+    const objs = [
+      makeObj('creature', -0.5, 2.5, {
+        name: bunnyMage.name,
+        assetId: bunnyMage.id,
+        color: '#f6e8ff',
+        scale: 1.15,
+        behaviors: [
+          makeBehavior('control', { speed: 4.4 }),
+          makeBehavior('jump', { power: 6.2 }),
+          makeBehavior('spell', { damage: 3, speed: 12, cooldown: 0.45, range: 14, element: 'arcane' }),
+          makeBehavior('melee', { damage: 2, range: 1.5, cooldown: 0.35 }),
+        ],
+        voice: { style: 'bell', pitch: 1.24 },
+      }, isZh),
+      makeObj('knight', 1.5, 2.5, {
+        name: isZh ? '银辉圣骑士' : 'Silver Paladin',
+        color: '#9ecbff',
+        behaviors: [
+          makeBehavior('follow', { speed: 2.4 }),
+          makeBehavior('talk'),
+        ],
+        voice: { style: 'bell', pitch: 0.95 },
+        vfx: { preset: 'sparkle', trigger: 'onTalk' },
+        dialogue: {
+          mode: 'card',
+          speaker: isZh ? '银辉圣骑士' : 'Silver Paladin',
+          voice: { style: 'bell', pitch: 0.95 },
+          text: isZh
+            ? '青光移动格已就绪！暗影魔像与史莱姆正守卫北方传送阵，请下达本回合战术指令：'
+            : 'Cyan move tiles are lit! The Shadow Golem and Jellies hold the northern board — choose your tactical command:',
+          choices: [
+            {
+              id: 'tac_attack',
+              text: isZh ? '⚔ 突击进攻（Attack · +1 分）' : '⚔ Attack (+1 pt)',
+              action: 'score',
+              value: 1,
+              once: true,
+              reply: isZh ? '前锋出击！圣剑撕开敌阵防线，趁势压进中盘！' : 'Vanguard strike! Enemy formation breaks — press forward across the grid!',
+            },
+            {
+              id: 'tac_arcane',
+              text: isZh ? '✦ 星光奥术（Cast Arcane · +2 分）' : '✦ Cast Arcane (+2 pts)',
+              action: 'score',
+              value: 2,
+              once: true,
+              reply: isZh ? '星光奥术命中暗影魔像！按 U/I 继续连发奥术弹！' : 'Starlight arcane bolts pierce the Shadow Golem! Press U/I to keep casting!',
+            },
+            {
+              id: 'tac_guard',
+              text: isZh ? '🛡 圣盾防御（Guard · +1 爱心）' : '🛡 Guard (+1 ♥)',
+              action: 'heal',
+              value: 1,
+              reply: isZh ? '星光壁垒展开，小队士气高涨、恢复体力！' : 'Aegis shield raised! Your squad braces and recovers vitality!',
+            },
+            {
+              id: 'tac_end',
+              text: isZh ? '继续行动' : 'Move Squad',
+              action: 'close',
+            },
+          ],
+        },
+      }, isZh),
+      makeObj('boss', 0, -2.5, {
+        name: isZh ? '暗影魔像' : 'Shadow Golem',
+        color: '#8064d6',
+        scale: 1.4,
+        value: 2,
+        behaviors: [
+          makeBehavior('boss', { phases: 2 }),
+          makeBehavior('health', { hp: 6 }),
+          makeBehavior('chase', { speed: 1.5, range: 6 }),
+          makeBehavior('projectile', { speed: 5.5, cooldown: 2.2, range: 9 }),
+          makeBehavior('hazard'),
+        ],
+      }, isZh),
+      ...[
+        [-2.5, -1.5, -3.5, -1.5],
+        [2.5, -1.5, 3.5, -1.5],
+      ].map(([x, z, px, pz]) => makeObj('slime', x, z, {
+        name: isZh ? '棋盘史莱姆' : 'Board Jelly',
+        color: '#a88bff',
+        value: 1,
+        behaviors: [
+          makeBehavior('patrol', { speed: 1.4 }),
+          makeBehavior('health', { hp: 2 }),
+          makeBehavior('hazard'),
+        ],
+        path: [
+          { x, z, y: 0 },
+          { x: px, z: pz, y: 0 },
+          { x: px, z: pz - 1.5, y: 0 },
+          { x, z: z - 1.5, y: 0 },
+        ],
+      }, isZh)),
+      makeObj('crystal', -3.5, 0.5, { name: isZh ? '星光符石' : 'Starlight Rune' }, isZh),
+      makeObj('crystal', 3.5, 0.5, { name: isZh ? '星光符石' : 'Starlight Rune' }, isZh),
+      makeObj('heart', -3.5, 3.5, {}, isZh),
+      ...[[-4.8, -4.8], [4.8, -4.8], [-4.8, 4.5], [4.8, 4.5]].map(([x, z]) => makeObj('torch', x, z, {
+        vfx: { preset: 'magic', trigger: 'always' },
+      }, isZh)),
+      makeObj('portal', 0, -4.8, {
+        name: isZh ? '胜利星门' : 'Victory Gate',
+        vfx: { preset: 'portal', trigger: 'always' },
+      }, isZh),
+    ];
+
+    const s = makeScene(isZh ? '星光棋盘要塞' : 'Starlight Tactics Board', 'night', objs, {
+      map,
+      weather: 'stars',
+      logic: [
+        {
+          id: uid(),
+          when: { type: 'defeat', args: { kind: 'boss' } },
+          if: [],
+          do: [
+            { type: 'score', args: { value: 2 } },
+            { type: 'say', args: { text: isZh ? '暗影魔像已被击破！步入北方星门夺取胜利！' : 'Shadow Golem defeated! Step into the northern Starlight Gate to claim victory!' } },
+          ],
+          once: true,
+        },
+      ],
+      story: {
+        title: isZh ? '星光战棋' : 'Starlight Tactics',
+        text: isZh
+          ? '指挥星光兔法师与银辉圣骑士踏上 12×12 等距棋盘！与身旁的圣骑士对话下达「Attack / Cast Arcane / Guard」战术指令，收集符石并击败暗影魔像开启胜利星门！'
+          : 'Command Bunny Mage and Silver Paladin on the 12×12 isometric tactics board! Talk to your Paladin for turn-based commands (Attack, Cast Arcane, Guard), defeat the Shadow Golem & Jellies, and claim the Victory Gate!',
+        choices: [
+          { text: isZh ? '⚔ 突击开局 (Attack)' : '⚔ Open with Attack', target: 'close' },
+          { text: isZh ? '✦ 咏唱奥术 (Cast Arcane)' : '✦ Cast Arcane Opening', target: 'close' },
+          { text: isZh ? '🛡 稳守阵型 (Guard)' : '🛡 Hold Guard Formation', target: 'close' },
+        ],
       },
     }, isZh);
     p.scenes = [s];

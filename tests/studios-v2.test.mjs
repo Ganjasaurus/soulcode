@@ -51,7 +51,7 @@ test('SLICE_APIS.studios exports and DI registries match contracts.js', () => {
   player.destroy();
 
   const regStarters = getRegisteredStarters();
-  assert.ok(regStarters && regStarters.TEMPLATES.length === 15 && typeof regStarters.makeProject === 'function');
+  assert.ok(regStarters && regStarters.TEMPLATES.length === 16 && typeof regStarters.makeProject === 'function');
 });
 
 test('art.js covers all 44 KINDS with zero URL literals and valid SVG/Canvas output', () => {
@@ -232,7 +232,7 @@ test('audio-synth.js synthesizes all 23 SFX, 6 themes, and valid offline RIFF WA
   }
 });
 
-test('starters.js builds all 15 bilingual starters and preserves all v1 regression invariants', () => {
+test('starters.js builds all 16 bilingual starters and preserves all v1 regression invariants', () => {
   assert.deepEqual(startersMod.TEMPLATES.map((t) => t.id), [...STARTER_IDS]);
 
   for (const id of STARTER_IDS) {
@@ -243,6 +243,8 @@ test('starters.js builds all 15 bilingual starters and preserves all v1 regressi
     assert.equal(enProj.genre, id);
     if (id === 'petcare') {
       assert.deepEqual(enProj.world, { backdropAssetId: '', style: 'watercolor' }, 'petcare starter uses watercolor look');
+    } else if (id === 'platformer') {
+      assert.deepEqual(enProj.world, { backdropAssetId: '', style: 'retro64', styleParams: { pixelScale: 2, contrast: 1.08, outline: 0.35 } }, 'platformer starter uses 8-bit retro64 look');
     } else if (id === 'arcane') {
       assert.deepEqual(enProj.world, { backdropAssetId: '', skybox: 'aurora', hurt: 'knockback' }, 'arcane starter uses aurora skybox and knockback');
     } else if (id === 'grandprix') {

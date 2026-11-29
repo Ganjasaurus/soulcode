@@ -8,7 +8,88 @@ const dicts = {en: {}, 'zh-CN': {}};
 const listeners = [];
 let lang = EN;
 
-export function registerDict(dict) {
+export const V32_DICT = {
+  en: {
+    'place.uploadSub': 'Import 3D (.glb/.clai/.obj), textures & audio',
+    'starter.tactics.name': 'Starlight Tactics',
+    'starter.tactics.tag': 'Isometric turn-based tactics',
+    'build.groundTexture': 'Ground Texture',
+    'build.groundTextured': 'Textured',
+    'build.groundPlain': 'Plain',
+    'build.groundDefault': 'Default Theme Texture',
+    'build.groundImport': '+ Import Texture',
+    'build.groundScale': 'Tile Scale',
+    'toast.groundTexApplied': 'Ground texture applied',
+    'world.cameraTitle': 'Camera · {preset}',
+    'world.openCamera': 'Full camera settings…',
+    'cam.handTitle': '1st-Person Hands',
+    'cam.handDefault': 'Default Sculpted Arms',
+    'cam.handImport': '+ Import Hand 3D',
+    'cam.handNote': 'Used in 1st-Person view to hold your blade and spell orb.',
+    'toast.handModelApplied': 'Custom 1st-person hand model equipped',
+    'insp.surfaceTex': 'Surface Texture',
+    'insp.texNone': 'None',
+    'insp.texImport': '+ Texture',
+    'toast.surfaceTexApplied': 'Surface texture applied',
+    'forge.clip.wave': 'Wave',
+    'forge.mocap.sourceTitle': 'MOTION SOURCE',
+    'forge.mocap.trainer': 'Virtual Trainer',
+    'forge.mocap.touchPuppet': 'Touch Puppet',
+    'forge.mocap.camStart': 'Start Camera',
+    'forge.mocap.camStop': 'Stop Camera',
+    'forge.mocap.cameraNote': 'Runs 100% on-device at 80×60. Video never leaves your screen.',
+    'forge.mocap.trainerStart': 'Virtual Trainer',
+    'forge.mocap.trainerStop': 'Stop Trainer',
+    'forge.mocap.startTrainer': 'Virtual Trainer',
+    'forge.mocap.stopTrainer': 'Stop Trainer',
+    'forge.mocap.trainerTitle': 'Virtual Pose Trainer',
+    'forge.mocap.trainerNote': 'Virtual Trainer active — creature mirrors waves, cheers & stretches live. 100% offline.',
+    'forge.mocap.trainerHint': 'Offline studio athlete drives live waves, stretches & expressions.',
+    'forge.mocap.trainerActive': 'Virtual Trainer · 60Hz',
+    'forge.mocap.livePill': 'MOCAP · 60Hz'
+  },
+  'zh-CN': {
+    'place.uploadSub': '导入任意 3D 模型 (.glb/.clai/.obj)、贴图或音效',
+    'starter.tactics.name': '星光战棋',
+    'starter.tactics.tag': '等距回合制战棋',
+    'build.groundTexture': '地面纹理',
+    'build.groundTextured': '纹理质感',
+    'build.groundPlain': '纯色积木',
+    'build.groundDefault': '默认主题纹理',
+    'build.groundImport': '+ 导入地面贴图',
+    'build.groundScale': '平铺密度',
+    'toast.groundTexApplied': '已应用地面贴图',
+    'world.cameraTitle': '游戏镜头 · {preset}',
+    'world.openCamera': '打开完整镜头设置…',
+    'cam.handTitle': '第一人称手臂模型',
+    'cam.handDefault': '默认雕塑手臂',
+    'cam.handImport': '+ 导入自定义手臂模型',
+    'cam.handNote': '在第一人称视角中握持刀剑与法术光球。',
+    'toast.handModelApplied': '已切换自定义第一人称手臂模型',
+    'insp.surfaceTex': '表面贴图',
+    'insp.texNone': '默认着色',
+    'insp.texImport': '+ 导入表面贴图',
+    'toast.surfaceTexApplied': '已应用物体表面贴图',
+    'forge.clip.wave': '挥手',
+    'forge.mocap.sourceTitle': '动捕驱动来源',
+    'forge.mocap.trainer': '虚拟动作示范',
+    'forge.mocap.touchPuppet': '触控木偶',
+    'forge.mocap.camStart': '开启摄像头',
+    'forge.mocap.camStop': '关闭摄像头',
+    'forge.mocap.cameraNote': '100% 本地 80×60 轻量追踪，画面绝不上传。',
+    'forge.mocap.trainerStart': '虚拟动作示范',
+    'forge.mocap.trainerStop': '停止动作示范',
+    'forge.mocap.startTrainer': '虚拟动作示范',
+    'forge.mocap.stopTrainer': '停止动作示范',
+    'forge.mocap.trainerTitle': '虚拟替身动捕',
+    'forge.mocap.trainerNote': '虚拟动作示范运行中：角色实时同步挥手、欢呼与拉伸，100% 本地离线。',
+    'forge.mocap.trainerHint': '内置虚拟教练实时驱动挥手、伸展与表情。',
+    'forge.mocap.trainerActive': '实时动捕 · 60Hz',
+    'forge.mocap.livePill': '实时动捕'
+  }
+};
+
+function applyDict(dict) {
   if (!dict) return;
   for (const l of LANGS) {
     const src = dict[l];
@@ -18,7 +99,14 @@ export function registerDict(dict) {
   }
 }
 
-for (let i = 0; i < ALL_DICTS.length; i++) registerDict(ALL_DICTS[i]);
+export function registerDict(dict) {
+  if (!dict) return;
+  applyDict(dict);
+  if (ALL_DICTS.indexOf(dict) >= 0) applyDict(V32_DICT);
+}
+
+for (let i = 0; i < ALL_DICTS.length; i++) applyDict(ALL_DICTS[i]);
+applyDict(V32_DICT);
 
 export function allKeys() {
   return {en: new Set(Object.keys(dicts.en)), 'zh-CN': new Set(Object.keys(dicts['zh-CN']))};

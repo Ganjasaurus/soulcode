@@ -20,6 +20,7 @@ import { playVoice } from '../audio-synth.js';
 import { icon as artIcon, esc as artEsc } from '../art.js';
 import { validateCreature } from '../model.js';
 import * as flipModDefault from './flipnote-canvas.js';
+import * as mocapModDefault from './mocap-engine.js';
 
 export const FORGE_TABS = ['sculpt', 'flipnote', 'rig', 'mocap'];
 
@@ -729,7 +730,7 @@ export function openCreatureForge(ctx) {
   const flipMod = opts.flipnoteMod || _deps.flipnoteMod || flipModDefault;
   const clayEng = opts.clayEngine || _deps.clayEngine;
   const rigEng = opts.rigEngine || _deps.rigEngine;
-  const mocapEng = opts.mocapEngine || _deps.mocapEngine;
+  const mocapEng = opts.mocapEngine || _deps.mocapEngine || mocapModDefault;
   const memMgr = opts.memoryManager || _deps.memoryManager;
 
   // Editable state
@@ -819,6 +820,7 @@ export function openCreatureForge(ctx) {
   let gyroEnabled = false;
   let stopGyroFn = null;
   let cameraActive = false;
+  let trainerActive = false;
   let cameraStream = null;
   let cameraVideo = null;
   let mocapInstance = null;
@@ -873,6 +875,7 @@ export function openCreatureForge(ctx) {
     '    <div class="cf-stage" id="forge-stage">',
     '      <canvas id="forge-preview-canvas" class="cf-canvas"></canvas>',
     '      <canvas id="forge-gizmo-canvas" class="cf-gizmo"></canvas>',
+    '      <canvas id="cf-mocap-pip" class="cf-mocap-pip" width="160" height="160" hidden></canvas>',
     '      <div class="cf-stage-pills">',
     '        <button type="button" class="cf-pill active" data-stage-mode="act" id="forge-mode-act" title="' + esc(tr('forge.mode.act', 'Sculpt / Interact', '操作')) + '">' + icon('edit') + '</button>',
     '        <button type="button" class="cf-pill" data-stage-mode="orbit" id="forge-mode-orbit" title="' + esc(tr('forge.mode.orbit', 'Orbit view', '旋转视角')) + '">' + icon('rotate') + '</button>',
@@ -1243,7 +1246,7 @@ export function openCreatureForge(ctx) {
         pose = framesList[fi];
       }
     }
-    if (!pose && cameraActive && liveMocapPose && liveMocapPose.length) {
+    if (!pose && (cameraActive || trainerActive) && liveMocapPose && liveMocapPose.length) {
       pose = liveMocapPose;
     }
     if (!pose && rigEng && typeof rigEng.evaluateRigPose === 'function' && !puppet.nx && !puppet.ny && !puppet.boost) {
@@ -1300,6 +1303,16 @@ export function openCreatureForge(ctx) {
           if (Array.isArray(e)) skBones[i].rotation.set(e[0] || 0, e[1] || 0, e[2] || 0);
           else if (e && Array.isArray(e.rot)) skBones[i].rotation.set(e.rot[0] || 0, e.rot[1] || 0, e.rot[2] || 0);
           else if (e && typeof e === 'object') skBones[i].rotation.set(e.x || 0, e.y || 0, e.z || 0);
+        }
+        const rootPose = pose[0];
+        if ((cameraActive || trainerActive) && rootPose && Array.isArray(rootPose.posOffset)) {
+          skinnedMesh.position.set(
+            clamp(Number(rootPose.posOffset[0]) || 0, -0.25, 0.25),
+            clamp(Number(rootPose.posOffset[1]) || 0, -0.10, 0.22),
+            clamp(Number(rootPose.posOffset[2]) || 0, -0.15, 0.15)
+          );
+        } else {
+          skinnedMesh.position.set(0, 0, 0);
         }
       }
       glRenderer.render(glScene, glCamera);
@@ -2153,8 +2166,91 @@ export function openCreatureForge(ctx) {
   }
 
   // -------------------------------------------------------------------------
-  // Tab 4: Mocap Pane (Touch/Gyro Puppet + Expressions + 4s Recorder + Opt-in Camera)
+  // Tab 4: Mocap Pane (Virtual Trainer + Opt-in Camera + Touch/Gyro Puppet + 4s Recorder)
   // -------------------------------------------------------------------------
+
+  function syncMocapPip() {
+    const pip = q('#cf-mocap-pip');
+    const stage = q('#forge-stage');
+    const showPip = activeTab === 'mocap' && (trainerActive || cameraActive);
+    if (pip) pip.hidden = !showPip;
+    if (stage) stage.classList.toggle('cf-has-pip', showPip);
+    return pip;
+  }
+
+  function ensureMocapInstance() {
+    if (!mocapEng || typeof mocapEng.createMocapEngine !== 'function') return null;
+    if (!mocapInstance) {
+      const langVal = typeof opts.lang === 'function' ? opts.lang() : (opts.lang || 'en');
+      mocapInstance = mocapEng.createMocapEngine({
+        bones: bones,
+        lang: langVal,
+        onPose: function (evt) {
+          const u = unwrapMocapPoseEvent(evt);
+          if (!u.tracking) return;
+          puppet.nx = u.nx;
+          puppet.ny = u.ny;
+          puppet.boost = u.boost;
+          if (u.expression) {
+            activeExpression = u.expression;
+          }
+          if (u.pose) {
+            liveMocapPose = u.pose;
+          }
+          const dotEl = q('#forge-puppet-dot');
+          if (dotEl) {
+            dotEl.style.left = Math.round((puppet.nx * 0.5 + 0.5) * 100) + '%';
+            dotEl.style.top = Math.round((-puppet.ny * 0.5 + 0.5) * 100) + '%';
+          }
+        },
+        onError: function () {
+          cameraActive = false;
+          liveMocapPose = null;
+          syncMocapPip();
+          if (opts.toast) opts.toast(tr('forge.mocap.camUnavailable', 'Camera unavailable — Touch Puppet Pad is ready!', '摄像头不可用，请使用触控木偶板！'));
+          renderMocapPane();
+        },
+      });
+    } else if (typeof mocapInstance.setBones === 'function') {
+      mocapInstance.setBones(bones);
+    }
+    return mocapInstance;
+  }
+
+  function stopPoseTrainerCapture() {
+    const wasActive = trainerActive;
+    trainerActive = false;
+    if (mocapInstance && typeof mocapInstance.stopPoseTrainer === 'function') {
+      try { mocapInstance.stopPoseTrainer(); } catch (e) { /* ignore */ }
+    }
+    if (wasActive) {
+      liveMocapPose = null;
+      puppet.nx = 0;
+      puppet.ny = 0;
+      puppet.boost = false;
+      activeExpression = 'neutral';
+    }
+    syncMocapPip();
+  }
+
+  function startPoseTrainerCapture() {
+    if (trainerActive) return true;
+    stopCameraCapture();
+    if (typeof stopGyroFn === 'function') {
+      try { stopGyroFn(); } catch (e) { /* ignore */ }
+      stopGyroFn = null;
+      gyroEnabled = false;
+    }
+    const inst = ensureMocapInstance();
+    if (!inst || typeof inst.startPoseTrainer !== 'function') return false;
+    trainerActive = true;
+    playingRecorded = false;
+    const pip = syncMocapPip();
+    const langVal = typeof opts.lang === 'function' ? opts.lang() : (opts.lang || 'en');
+    inst.startPoseTrainer(pip, { lang: langVal });
+    if (activeTab === 'mocap') renderMocapPane();
+    return true;
+  }
 
   function stopCameraCapture() {
     cameraActive = false;
@@ -2173,53 +2269,35 @@ export function openCreatureForge(ctx) {
       try { cameraVideo.pause(); cameraVideo.srcObject = null; } catch (e) { /* ignore */ }
       cameraVideo = null;
     }
+    syncMocapPip();
   }
 
   function startCameraCapture() {
     if (cameraActive) return;
-    if (mocapEng && typeof mocapEng.createMocapEngine === 'function') {
-      if (!mocapInstance) {
-        mocapInstance = mocapEng.createMocapEngine({
-          bones: bones,
-          onPose: function (evt) {
-            const u = unwrapMocapPoseEvent(evt);
-            if (!u.tracking) return;
-            puppet.nx = u.nx;
-            puppet.ny = u.ny;
-            puppet.boost = u.boost;
-            if (u.expression) {
-              activeExpression = u.expression;
-            }
-            if (u.pose) {
-              liveMocapPose = u.pose;
-            }
-          },
-          onError: function () {
-            cameraActive = false;
-            liveMocapPose = null;
-            if (opts.toast) opts.toast(tr('forge.mocap.camUnavailable', 'Camera unavailable — Touch Puppet Pad is ready!', '摄像头不可用，请使用触控木偶板！'));
-            renderMocapPane();
-          },
-        });
-      } else if (typeof mocapInstance.setBones === 'function') {
-        mocapInstance.setBones(bones);
-      }
-      if (mocapInstance && typeof mocapInstance.startCamera === 'function') {
-        cameraActive = true;
-        Promise.resolve(mocapInstance.startCamera()).then(function (res) {
-          if (!res || res === false || res.ok === false || destroyed) {
-            cameraActive = false;
-            liveMocapPose = null;
-          }
-          if (!destroyed) renderMocapPane();
-        }).catch(function () {
+    stopPoseTrainerCapture();
+    const inst = ensureMocapInstance();
+    if (inst && typeof inst.startCamera === 'function') {
+      cameraActive = true;
+      const pip = syncMocapPip();
+      Promise.resolve(inst.startCamera({ previewCanvas: pip })).then(function (res) {
+        if (destroyed || trainerActive) return;
+        if (!res || res === false || res.ok === false) {
           cameraActive = false;
           liveMocapPose = null;
-          if (!destroyed) renderMocapPane();
-        });
+          syncMocapPip();
+        } else {
+          syncMocapPip();
+        }
         renderMocapPane();
-        return;
-      }
+      }).catch(function () {
+        if (destroyed || trainerActive) return;
+        cameraActive = false;
+        liveMocapPose = null;
+        syncMocapPip();
+        renderMocapPane();
+      });
+      renderMocapPane();
+      return;
     }
 
     // Standalone opt-in getUserMedia (NEVER calls enumerateDevices!)
@@ -2244,10 +2322,12 @@ export function openCreatureForge(ctx) {
       vid.srcObject = stream;
       vid.play().catch(function () {});
       cameraVideo = vid;
+      syncMocapPip();
       renderMocapPane();
       pumpCameraPreview();
     }).catch(function () {
       cameraActive = false;
+      syncMocapPip();
       if (opts.toast) opts.toast(tr('forge.mocap.camUnavailable', 'Camera unavailable — Touch Puppet Pad is ready!', '摄像头不可用，请使用触控木偶板！'));
       renderMocapPane();
     });
@@ -2256,21 +2336,36 @@ export function openCreatureForge(ctx) {
   let prevLumaX = 0.5, prevLumaY = 0.5;
   function pumpCameraPreview() {
     if (destroyed || !cameraActive || !cameraVideo) return;
-    const camCv = q('#forge-cam-preview');
+    const camCv = q('#forge-cam-preview') || q('#cf-mocap-pip');
+    const pipCv = q('#cf-mocap-pip');
     if (camCv && cameraVideo.readyState >= 2) {
       const cg = camCv.getContext('2d');
       if (cg) {
-        cg.drawImage(cameraVideo, 0, 0, 80, 60);
+        const cw = camCv.width || 80;
+        const ch = camCv.height || 60;
+        cg.drawImage(cameraVideo, 0, 0, cw, ch);
+        if (pipCv && pipCv !== camCv) {
+          const pg = pipCv.getContext('2d');
+          if (pg) {
+            pg.save();
+            pg.translate(pipCv.width || 160, 0);
+            pg.scale(-1, 1);
+            pg.drawImage(cameraVideo, 0, 0, pipCv.width || 160, pipCv.height || 160);
+            pg.restore();
+          }
+        }
         try {
-          const img = cg.getImageData(0, 0, 80, 60).data;
+          const img = cg.getImageData(0, 0, Math.min(80, cw), Math.min(60, ch)).data;
+          const sw = Math.min(80, cw);
+          const sh = Math.min(60, ch);
           let wx = 0, wy = 0, wSum = 0;
-          for (let y = 8; y < 52; y += 2) {
-            for (let x = 12; x < 68; x += 2) {
-              const k = (y * 80 + x) * 4;
+          for (let y = 8; y < sh - 8; y += 2) {
+            for (let x = 12; x < sw - 12; x += 2) {
+              const k = (y * sw + x) * 4;
               const luma = (img[k] * 0.299 + img[k + 1] * 0.587 + img[k + 2] * 0.114) / 255;
               const w = Math.max(0.05, luma);
-              wx += (x / 80) * w;
-              wy += (y / 60) * w;
+              wx += (x / sw) * w;
+              wy += (y / sh) * w;
               wSum += w;
             }
           }
@@ -2307,8 +2402,25 @@ export function openCreatureForge(ctx) {
     const pane = q('[data-forge-pane="mocap"]');
     if (!pane) return;
     const hasClip = Boolean(clips[previewClipSlot]);
+    const puppetModeActive = !trainerActive && !cameraActive;
+    syncMocapPip();
 
     pane.innerHTML = [
+      '<div class="cf-sec-label">' + esc(tr('forge.mocap.sourceTitle', 'MOTION SOURCE', '动捕驱动来源')) + '</div>',
+      '<div class="cf-mocap-sources">',
+      '  <button type="button" id="cf-mocap-trainer" class="cf-chip cf-source-btn' + (trainerActive ? ' active' : '') + '" aria-pressed="' + String(trainerActive) + '">' +
+        (trainerActive ? '<span class="cf-live-dot"></span>' : '') +
+        '<span>' + esc(tr('forge.mocap.trainer', 'Virtual Trainer', '虚拟动作示范')) + '</span></button>',
+      (cameraActive
+        ? '  <button type="button" id="forge-cam-stop" class="cf-chip cf-source-btn cf-source-danger active" aria-pressed="true"><span class="cf-live-dot"></span><span>' + esc(tr('forge.mocap.camStop', 'Stop Camera', '关闭摄像头')) + '</span></button>'
+        : '  <button type="button" id="forge-cam-btn" class="cf-chip cf-source-btn" aria-pressed="false">' + icon('eye') + '<span>' + esc(tr('forge.mocap.camStart', 'Start Camera', '开启摄像头')) + '</span></button>'),
+      '  <button type="button" id="cf-mocap-puppet" class="cf-chip cf-source-btn' + (puppetModeActive ? ' active' : '') + '" aria-pressed="' + String(puppetModeActive) + '"><span>' + esc(tr('forge.mocap.touchPuppet', 'Touch Puppet', '触控木偶')) + '</span></button>',
+      '</div>',
+      (trainerActive
+        ? '<p class="cf-note cf-note-live">' + esc(tr('forge.mocap.trainerNote', 'Virtual Trainer active — creature mirrors waves, cheers & stretches live. 100% offline.', '虚拟动作示范运行中：角色实时同步挥手、欢呼与拉伸，100% 本地离线。')) + '</p>'
+        : cameraActive
+          ? '<p class="cf-note cf-note-live">' + esc(tr('forge.mocap.cameraNote', 'Runs 100% on-device at 80×60. Video never leaves your screen.', '100% 本地 80×60 轻量追踪，画面绝不上传。')) + '</p>'
+          : ''),
       '<div class="cf-sec-label">' + esc(tr('forge.mocap.puppet', 'TOUCH & GYRO PUPPET PAD', '触控 / 陀螺仪木偶板')) + '</div>',
       '<div class="cf-puppet-pad" id="forge-puppet-pad" tabindex="0" aria-label="' + esc(tr('forge.mocap.puppetAria', 'Drag to puppet your creature', '拖动操控生物动作')) + '">',
       '  <div class="cf-puppet-cross"></div>',
@@ -2351,22 +2463,45 @@ export function openCreatureForge(ctx) {
       '  <button type="button" id="forge-play-clip" class="button"' + (hasClip ? '' : ' disabled') + '>' +
         esc(playingRecorded ? tr('forge.mocap.playing', 'Playing Clip', '播放中') : tr('forge.mocap.playClip', 'Play Saved', '回放动作')) + '</button>',
       '</div>',
-      '<details class="cf-details"' + (cameraActive ? ' open' : '') + '>',
-      '  <summary>' + esc(tr('forge.mocap.cameraTitle', 'Camera Motion Capture (Opt-in)', '摄像头动捕（点击开启）')) + ' ' + icon('down') + '</summary>',
+      '<details class="cf-details">',
+      '  <summary>' + esc(tr('forge.mocap.cameraTitle', 'Camera Privacy & On-Device Info', '本地动捕隐私说明')) + ' ' + icon('down') + '</summary>',
       '  <p class="cf-note">' + esc(tr('forge.mocap.cameraNote', 'Runs 100% on-device at 80×60. Video never leaves your screen.', '100% 本地 80×60 轻量追踪，画面绝不上传。')) + '</p>',
-      '  <div class="cf-cam-box">',
-      (cameraActive
-        ? '<canvas id="forge-cam-preview" width="80" height="60" class="cf-cam-preview"></canvas><button type="button" id="forge-cam-stop" class="button danger">' + esc(tr('forge.mocap.camStop', 'Stop Camera', '关闭摄像头')) + '</button>'
-        : '<button type="button" id="forge-cam-btn" class="button">' + icon('eye') + '<span>' + esc(tr('forge.mocap.camStart', 'Start Camera Mocap', '开启摄像头动捕')) + '</span></button>'),
-      '  </div>',
       '</details>',
     ].join('\n');
+
+    const trainerBtn = q('#cf-mocap-trainer');
+    if (trainerBtn) {
+      trainerBtn.onclick = function () {
+        if (trainerActive) {
+          stopPoseTrainerCapture();
+          renderMocapPane();
+        } else {
+          startPoseTrainerCapture();
+        }
+      };
+    }
+
+    const puppetBtn = q('#cf-mocap-puppet');
+    if (puppetBtn) {
+      puppetBtn.onclick = function () {
+        stopPoseTrainerCapture();
+        stopCameraCapture();
+        renderMocapPane();
+      };
+    }
 
     const pad = q('#forge-puppet-pad');
     const dot = q('#forge-puppet-dot');
     if (pad) {
       let draggingPad = false;
       const updatePad = function (clientX, clientY) {
+        if (trainerActive) {
+          stopPoseTrainerCapture();
+          const trBtn = q('#cf-mocap-trainer');
+          const ppBtn = q('#cf-mocap-puppet');
+          if (trBtn) { trBtn.classList.remove('active'); trBtn.setAttribute('aria-pressed', 'false'); }
+          if (ppBtn) { ppBtn.classList.add('active'); ppBtn.setAttribute('aria-pressed', 'true'); }
+        }
         const r = pad.getBoundingClientRect();
         puppet.nx = clamp(((clientX - r.left) / Math.max(1, r.width)) * 2 - 1, -1, 1);
         puppet.ny = clamp(-(((clientY - r.top) / Math.max(1, r.height)) * 2 - 1), -1, 1);
@@ -2410,6 +2545,7 @@ export function openCreatureForge(ctx) {
       gyroBtn.onclick = function () {
         gyroEnabled = !gyroEnabled;
         if (gyroEnabled) {
+          stopPoseTrainerCapture();
           try {
             stopGyroFn = getPlatform().sdk.startGyro(function (g) {
               if (!g || destroyed) return;
@@ -2520,6 +2656,7 @@ export function openCreatureForge(ctx) {
   }
 
   function stopMocapSensors() {
+    stopPoseTrainerCapture();
     stopCameraCapture();
     if (typeof stopGyroFn === 'function') {
       try { stopGyroFn(); } catch (e) { /* ignore */ }
@@ -2529,6 +2666,7 @@ export function openCreatureForge(ctx) {
       try { getPlatform().sdk.stopGyro(); } catch (e) { /* ignore */ }
       gyroEnabled = false;
     }
+    syncMocapPip();
   }
 
   function setTab(tabId) {
@@ -2782,7 +2920,7 @@ export function openCreatureForge(ctx) {
   }
 
   function onVisibilityChange() {
-    if (typeof document !== 'undefined' && document.hidden && (cameraActive || gyroEnabled)) {
+    if (typeof document !== 'undefined' && document.hidden && (cameraActive || trainerActive || gyroEnabled)) {
       stopMocapSensors();
       if (activeTab === 'mocap') renderMocapPane();
     }
@@ -2872,6 +3010,8 @@ export function openCreatureForge(ctx) {
       puppet.ny = clamp(Number(ny) || 0, -1, 1);
       puppet.boost = Boolean(boost);
     },
+    startPoseTrainer: startPoseTrainerCapture,
+    stopPoseTrainer: stopPoseTrainerCapture,
     startRecord: function (slot) {
       recordingSlot = CLIP_SLOTS.indexOf(slot) >= 0 ? slot : previewClipSlot;
       recordFrames = [];
@@ -2911,6 +3051,9 @@ export const creatureForgeCss = [
   '@media(min-width:900px){.cf-stage{height:390px;margin-bottom:0}}',
   '.cf-canvas{position:absolute;top:0;left:0;width:100%;height:100%;display:block;touch-action:none}',
   '.cf-gizmo{position:absolute;top:0;left:0;width:100%;height:100%;display:block;pointer-events:none}',
+  '.cf-mocap-pip{position:absolute;top:8px;right:8px;width:104px;height:104px;border-radius:12px;border:2px solid #2dd4bf;background:#eef7fb;box-shadow:0 6px 18px rgba(0,0,0,0.42);pointer-events:none;z-index:4;display:block}',
+  '.cf-mocap-pip[hidden]{display:none}',
+  '@media(min-width:900px){.cf-mocap-pip{top:10px;right:10px;width:136px;height:136px}}',
   '.cf-stage-pills{position:absolute;left:8px;bottom:8px;display:flex;padding:3px;border-radius:24px;background:rgba(15,23,31,0.86);border:1px solid rgba(120,168,192,0.28)}',
   '.cf-stage-pills>*+*{margin-left:4px}',
   '.cf-pill{width:44px;height:44px;border-radius:50%;border:1px solid transparent;background:transparent;color:#a4bccd;display:inline-flex;align-items:center;justify-content:center;font-weight:750;font-size:13px;padding:0}',
@@ -2944,6 +3087,13 @@ export const creatureForgeCss = [
   '.cf-puppet-cross{position:absolute;left:50%;top:50%;width:24px;height:24px;margin-left:-12px;margin-top:-12px;border:1px solid rgba(130,190,215,0.28);border-radius:50%;pointer-events:none}',
   '.cf-puppet-dot{position:absolute;width:28px;height:28px;margin-left:-14px;margin-top:-14px;border-radius:50%;background:var(--cyan,#61dff3);box-shadow:0 0 0 5px rgba(97,223,243,0.24);pointer-events:none}',
   '.cf-puppet-hint{position:absolute;left:8px;right:8px;bottom:6px;text-align:center;font-size:11px;color:#89a8bb;pointer-events:none}',
+  '.cf-mocap-sources{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-gap:6px;margin-bottom:8px}',
+  '.cf-source-btn{display:inline-flex;align-items:center;justify-content:center;padding:6px 4px;line-height:1.2}',
+  '.cf-source-btn>*+*{margin-left:4px}',
+  '.cf-source-btn svg{width:14px;height:14px;flex-shrink:0}',
+  '.cf-source-danger.active{border-color:#ff7a70;color:#ffd0cc;background:#442326}',
+  '.cf-live-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#10b981;box-shadow:0 0 6px rgba(16,185,129,0.85);flex-shrink:0}',
+  '.cf-note-live{color:#9ee8dc}',
   '.cf-mocap-row,.cf-rec-controls,.cf-cam-box{display:flex;align-items:center;justify-content:space-between;margin:8px 0}',
   '.cf-rec-controls>*+*,.cf-cam-box>*+*{margin-left:8px}',
   '.cf-rec-controls .button{flex:1 1 0}',
