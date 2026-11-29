@@ -167,7 +167,7 @@ export class Simulation {
    const sp=behavior(o,'spawner');if(sp&&sp.onHit){this.spawnFrom(o,sp);this.emit('hit',o);continue;}this.damage(o,dmg,p);}
   for(const b of this.bullets)if(b.from==='enemy'&&Math.hypot(b.x-p.x,b.z-p.z)<range){b.from='player';b.dx=-b.dx;b.dz=-b.dz;b.life=2;this.emit('parry',p);}
  }
- spawnFrom(o,sp){const alive=this.objects.filter(s=>!s.removed&&s.spawnedBy===o.id).length;if(alive>=Math.round(param(sp,'max')))return null;const a=this.rng()*Math.PI*2,r=.9+.6*this.rng();const s=this.spawn(sp.kind||'fruit',o.x+Math.cos(a)*r,this.side?o.z:o.z+Math.sin(a)*r,{y:o.y});if(s)s.spawnedBy=o.id;return s;}
+ spawnFrom(o,sp){const alive=this.objects.filter(s=>!s.removed&&s.spawnedBy===o.id).length;if(alive>=Math.round(param(sp,'max')))return null;const a=this.rng()*Math.PI*2,r=.9+.6*this.rng();const s=this.spawn(sp.kind||'fruit',o.x+Math.cos(a)*r,this.side?o.z:o.z+Math.sin(a)*r,{y:o.y});if(s){s.spawnedBy=o.id;if(s.vfx&&s.vfx.trigger==='onSpawn')this.emit('spawn',s);}return s;}
  // ---- main loop ----
  update(dt,input={}){
   dt=clamp(dt,0,.05);this.invincible=Math.max(0,this.invincible-dt);this.talkCooldown=Math.max(0,this.talkCooldown-dt);
@@ -213,14 +213,14 @@ export class Simulation {
    o.animState=o.hitFlash>0?'hurt':o.dashT>0?'dash':o.attackT>0?'attack':o.inFluid?'swim':gravity&&!o.grounded?(o.vy>0?'jump':'fall'):moved?'run':'idle';
   }
   this.mergePass();
-  if(p){for(const o of this.objects){if(o===p||o.removed)continue;const planar=Math.hypot(p.x-o.x,p.z-o.z),vertical=Math.abs(p.y-o.y),near=planar<.6*(p.scale+o.scale)&&vertical<1.2*(p.scale+o.scale)/2;
-   if(near&&!o.touching){const sp=behavior(o,'spawner');if(sp&&sp.onHit)this.spawnFrom(o,sp);this.trigger('touch',{object:o});}o.touching=near;
+  if(p){let talkTarget=null,talkDist=Infinity;for(const o of this.objects){if(o===p||o.removed)continue;const planar=Math.hypot(p.x-o.x,p.z-o.z),vertical=Math.abs(p.y-o.y),near=planar<.6*(p.scale+o.scale)&&vertical<1.2*(p.scale+o.scale)/2;
+   if(near&&!o.touching){const sp=behavior(o,'spawner');if(sp&&sp.onHit)this.spawnFrom(o,sp);if(o.vfx&&o.vfx.trigger==='onTouch')this.emit('touch',o);this.trigger('touch',{object:o});}o.touching=near;
    if(near&&has(o,'chest')&&!o.opened){o.opened=true;this.openChest(o);}
    if(near&&has(o,'collect')){o.removed=true;this.addScore(Number.isFinite(o.value)?o.value:1);this.burst(o.x,o.z,o.color,18,o.y+.5);this.emit('collect',o);this.trigger('collect',{object:o});if(this.project.rules.targetScore>0&&this.score>=this.project.rules.targetScore&&!this.boss&&['racing','shooter'].indexOf(this.project.genre)>=0)this.win();continue;}
    if(near&&has(o,'stomp')&&p.vy<0&&p.y>o.y+.35*o.scale){this.damage(o,1,p);p.vy=STOMP_BOUNCE;this.emit('hit',o);continue;}
    if(near&&has(o,'hazard')&&vertical<.7)this.hit(o);
    if(near&&has(o,'goal')){if(this.goalMet()){this.next();this.flushEndVm();return;}else if(this.talkCooldown<=0){this.emit('locked',o,{value:this.goalRemaining()});this.talkCooldown=2;}}
-   if(has(o,'talk')&&planar<2&&vertical<2&&input.interact&&this.talkCooldown<=0){this.emit('talk',o);this.talkCooldown=1;}
+   if(has(o,'talk')&&planar<2.2&&vertical<2&&interactPressed&&this.talkCooldown<=0&&planar<talkDist){talkDist=planar;talkTarget=o;}
    if(near&&has(o,'key')){const color=behavior(o,'key').color||'gold';o.removed=true;this.inventory.keys[color]=(this.inventory.keys[color]||0)+1;this.emit('keyPickup',o,{color});this.trigger('collect',{object:o});continue;}
    if(has(o,'door')&&!o.open&&planar<.75*(p.scale+o.scale)&&vertical<1.5){const color=behavior(o,'door').color||'gold';if(this.inventory.keys[color]>0){this.inventory.keys[color]--;o.open=true;o.removed=true;this.burst(o.x,o.z,o.color,14,o.y+.8);this.emit('doorOpen',o,{color});}else if(this.talkCooldown<=0){this.emit('locked',o,{color});this.talkCooldown=2;}}
    if(near&&has(o,'item')){const name=behavior(o,'item').name||'gem';o.removed=true;this.inventory.items[name]=(this.inventory.items[name]||0)+1;this.grantItem(name);this.emit('pickup',o,{item:name});this.trigger('collect',{object:o});continue;}
@@ -230,7 +230,7 @@ export class Simulation {
    if(near&&has(o,'switch')&&(interactPressed||attackPressed))this.toggleGroup(behavior(o,'switch').group||o.group);
    if(near&&has(o,'teleport')&&!(p.tpT>this.time)){const g=behavior(o,'teleport').group||o.group,dest=this.objects.find(d=>d!==o&&!d.removed&&has(d,'teleport')&&(behavior(d,'teleport').group||d.group)===g);if(dest){p.x=dest.x+(this.side?0.9:0);p.z=dest.z+(this.side?0:0.9);p.y=dest.y;p.vy=0;p.tpT=this.time+1;this.emit('teleport',dest);}}
    if(has(o,'push')&&planar<.55*(p.scale+o.scale)&&vertical<.8&&planar>1e-4){const push=.55*(p.scale+o.scale)-planar,nx=(o.x-p.x)/planar,nz=this.side?0:(o.z-p.z)/planar;this.move(o,nx*push,nz*push);}
-  }}
+  }if(talkTarget){this.emit('talk',talkTarget);this.talkCooldown=.6;}}
   for(const b of this.bullets){b.x+=(b.dx||0)*b.speed*dt;b.z+=(b.dz===undefined?-1:b.dz)*b.speed*dt;b.y+=(b.dy||0)*b.speed*dt;b.life-=dt;
    if(this.terrain.blocked(b.x,b.z,b.y,.1,.08)){b.life=0;const blk=this.terrain.nearby(b.x,b.z,.08).find(k=>k.tile==='breakable'&&b.y>=k.y-.1&&b.y<=k.y+1.1);if(blk&&this.terrain.remove(blk)){this.terrainVersion++;this.emit('terrainDirty',null,{block:blk});}}
    if(b.life<=0)continue;

@@ -49,7 +49,7 @@ export function blockBoxes(b){
  const s=SHAPES[b.shape]||SHAPES.cube,p=s.profile;
  if(FLUID_TILES.indexOf(b.tile)>=0)return [];
  if(p==='post'){const r=s.r||.3;return [{x0:b.x+.5-r,x1:b.x+.5+r,z0:b.z+.5-r,z1:b.z+.5+r,y0:b.y,y1:b.y+s.height}];}
- if(p==='arch'){const ns=(b.rot||0)%2===0,leg=.2,top=b.y+(s.open||1.5),out=[{x0:b.x,x1:b.x+1,z0:b.z,z1:b.z+1,y0:top,y1:b.y+s.height}];
+ if(p==='arch'){const ns=(b.rot||0)%2===0,leg=.1,top=b.y+(s.open||1.5),out=[{x0:b.x,x1:b.x+1,z0:b.z,z1:b.z+1,y0:top,y1:b.y+s.height}];
   if(ns){out.push({x0:b.x,x1:b.x+leg,z0:b.z,z1:b.z+1,y0:b.y,y1:top},{x0:b.x+1-leg,x1:b.x+1,z0:b.z,z1:b.z+1,y0:b.y,y1:top});}
   else{out.push({x0:b.x,x1:b.x+1,z0:b.z,z1:b.z+leg,y0:b.y,y1:top},{x0:b.x,x1:b.x+1,z0:b.z+1-leg,z1:b.z+1,y0:b.y,y1:top});}
   return out;}

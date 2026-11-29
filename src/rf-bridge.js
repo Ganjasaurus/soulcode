@@ -625,6 +625,17 @@ export function installRfImportReceiver({ appId, accepts, onImport, targetWindow
   };
 }
 
+export function clearPlayLaunchUrl() {
+  if (typeof window !== 'undefined' && window.history && typeof window.history.replaceState === 'function' && window.location) {
+    try {
+      const u = new URL(window.location.href);
+      u.searchParams.delete('play');
+      if (/^#play=/.test(u.hash || '')) u.hash = '';
+      window.history.replaceState(null, '', (u.pathname || '/') + (u.search || '') + (u.hash || ''));
+    } catch {}
+  }
+}
+
 export function targetsForKind(kind, excludeAppId = '') {
   return Object.values(RF_APPS).filter((a) => a.id !== excludeAppId && a.accepts.includes(kind));
 }

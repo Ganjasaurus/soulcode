@@ -127,6 +127,16 @@ const en = {
   'forge.ram.pill': 'RAM {used} / {budget} MB',
   'forge.ram.label': 'Memory budget',
   'forge.ram.lowWarn': 'Memory trimmed to keep play smooth.',
+  'forge.mocap.voiceTitle': 'CHARACTER VOICE',
+  'forge.mocap.voiceStyle': 'Voice preset',
+  'forge.mocap.voiceTest': '♪ Test',
+  'voice.none': 'Silent',
+  'voice.cozy': 'Cozy Pip',
+  'voice.chirp': 'Chirp',
+  'voice.robot': 'Robot Beep',
+  'voice.deep': 'Deep Warm',
+  'voice.whisper': 'Soft Whisper',
+  'voice.bell': 'Crystal Bell',
 };
 
 const zhCN = {
@@ -255,6 +265,16 @@ const zhCN = {
   'forge.ram.pill': '内存 {used} / {budget} MB',
   'forge.ram.label': '内存占用',
   'forge.ram.lowWarn': '已自动释放缓存以保持流畅运行。',
+  'forge.mocap.voiceTitle': '角色语音音色',
+  'forge.mocap.voiceStyle': '音色预设',
+  'forge.mocap.voiceTest': '♪ 试听',
+  'voice.none': '无语音',
+  'voice.cozy': '暖萌嘟嘟',
+  'voice.chirp': '清脆啾啾',
+  'voice.robot': '电子音',
+  'voice.deep': '低沉醇厚',
+  'voice.whisper': '轻柔呢喃',
+  'voice.bell': '风铃清响',
 };
 
 export const DICT = {

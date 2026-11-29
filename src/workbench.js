@@ -14,17 +14,20 @@ export function buildShelf(api){const {project,scene,brush,libraryShell,change,r
   root.querySelectorAll('[data-build-tool]').forEach(b=>b.onclick=()=>{brush.tool=b.dataset.buildTool;api.start();render();});root.querySelectorAll('[data-tile]').forEach(b=>b.onclick=()=>{brush.tile=b.dataset.tile;api.start();render();});
   root.querySelectorAll('[data-shape]').forEach(b=>b.onclick=()=>{brush.shape=b.dataset.shape;brush.tool='block';api.start();render();});
   if(q('#build-rotate'))q('#build-rotate').onclick=()=>{brush.rot=((brush.rot||0)+1)%4;api.start();render();};
-  if(q('#build-layer')){const e=q('#build-layer');e.oninput=()=>{brush.layer=Number(e.value);q('#build-layer-value').textContent=e.value;api.start();};}
+  if(q('#build-layer')){const e=q('#build-layer');e.oninput=()=>{brush.layer=Number(e.value);e.style.setProperty('--fill',`${(Number(e.value)-Number(e.min))/(Number(e.max)-Number(e.min))*100}%`);q('#build-layer-value').textContent=e.value;api.start();};}
   q('#build-erase').onclick=()=>{brush.erase=!brush.erase;api.start();render();};q('#finish-build').onclick=()=>{api.finish();};
   if(q('#apply-floor'))q('#apply-floor').onclick=()=>{change(()=>{m.tileset=brush.tile;m.decorated=false;m.tiles=m.tiles.filter(ti=>ti.tile==='void');},'terrain');render();};
   q('#resize-map').onclick=()=>{const w=Math.round(Number(q('#map-width').value)/2)*2,d=Math.round(Number(q('#map-depth').value)/2)*2;if(!Number.isFinite(w)||!Number.isFinite(d))return;change(()=>resizeMap(scene,Math.max(8,w),Math.max(4,d)),'terrain');renderer.reset();api.toast(t('build.resized',{w:m.width,d:m.depth}));render();};
   q('#map-base').onclick=()=>{change(()=>{m.base=!m.base;m.decorated=false;},'terrain');render();};
  }
-export function cameraDialog(api){const {project,showModal,change,slider,bindSlider}=api;let config=project.camera;
+export function cameraDialog(api){const {project,showModal,change,slider,bindSlider}=api;let config=project.camera;const snapCam=JSON.parse(JSON.stringify(project.camera)),snapMode=project.mode;let committed=false;
+  const dlg=document.querySelector('#modal');
+  function onDlgClose(){if(!committed){project.camera=snapCam;project.mode=snapMode;api.refresh();}}
+  if(dlg)dlg.addEventListener('close',onDlgClose,{once:true});
   function show(){const p=config.preset,perspective=p==='first'||p==='third';showModal(t('cam.eyebrow'),`<h2>${t('cam.title')}</h2><p class="subtitle">${t('cam.sub')}</p><div class="camera-presets">${Object.entries(CAMERA_PRESETS).map(([id,c])=>`<button type="button" data-camera-preset="${id}" class="${p===id?'active':''}"><span class="camera-illustration ${id}">${icon(id==='first'?'eye':id==='third'?'gamepad':id==='side'?'jump':id==='iso'?'box':'grid')}</span><strong>${nameOf('cam',id,c.name)}</strong></button>`).join('')}</div><div class="camera-settings">${p==='flat'||p==='side'?`<div class="pill-note">${icon('hand')}${p==='side'?t('cam.sideNote'):t('cam.flatNote')}</div>${p==='flat'?`<button type="button" id="camera-follow" class="toggle" aria-pressed="${config.follow}" style="margin-top:16px"><i></i>${t('cam.follow')}</button>`:''}`:`${slider('camera-height',p==='first'?t('cam.eye'):t('cam.height'),config.height,.5,p==='first'?3:12,.1)}${p!=='first'?slider('camera-distance',t('cam.distance'),config.distance,2,24,.5):''}${slider('camera-angle',t('cam.angle'),config.angle,p==='first'?-60:0,p==='first'?60:75,1,'°')}${slider('camera-yaw',t('cam.yaw'),config.yaw,-180,180,5,'°')}<div class="pill-note">${icon('waves')}${t('cam.smooth')} ${perspective?t('cam.dragLook'):t('cam.followNote')}</div>`}</div><div class="modal-actions"><button type="button" id="camera-done" class="button primary">${icon('check')}${t('cam.done')}</button></div>`);
   document.querySelectorAll('[data-camera-preset]').forEach(b=>b.onclick=()=>{change(()=>{project.camera=cameraDefaults(b.dataset.cameraPreset);project.mode=CAMERA_PRESETS[b.dataset.cameraPreset].mode;},false);config=project.camera;api.refresh();show();});
   if(document.querySelector('#camera-follow'))document.querySelector('#camera-follow').onclick=()=>{change(()=>config.follow=!config.follow,false);show();};
   for(const field of ['height','distance','angle','yaw'])if(document.querySelector('#camera-'+field))bindSlider('camera-'+field,v=>{config[field]=v;},['angle','yaw'].includes(field)?'°':'');
-  document.querySelector('#camera-done').onclick=()=>{api.refresh();document.querySelector('#modal').close();};
+  document.querySelector('#camera-done').onclick=()=>{committed=true;if(dlg)dlg.removeEventListener('close',onDlgClose);api.refresh();document.querySelector('#modal').close();};
   }show();
  }

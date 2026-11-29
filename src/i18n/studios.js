@@ -147,8 +147,14 @@ const en = {
   'starter.story.tag': 'Choose your adventure',
   'starter.village.name': 'Cozy Village',
   'starter.village.tag': 'Make friends & decorate',
+  'starter.petcare.name': 'Cozy Pet Care',
+  'starter.petcare.tag': 'Sculpt, feed & chat',
   'starter.blank.name': 'Blank World',
   'starter.blank.tag': 'An empty playground',
+  'create.sprite.flipH': 'Flip H',
+  'create.sprite.flipV': 'Flip V',
+  'create.sprite.flipHTip': 'Flip horizontal',
+  'create.sprite.flipVTip': 'Flip vertical',
 };
 
 const zhCN = {
@@ -297,8 +303,14 @@ const zhCN = {
   'starter.story.tag': '分支剧情 · 互动童话',
   'starter.village.name': '治愈小镇',
   'starter.village.tag': '邻里漫步 · 悠闲装扮',
+  'starter.petcare.name': '萌宠养成',
+  'starter.petcare.tag': '喂食互动 · 软萌治愈',
   'starter.blank.name': '空白世界',
   'starter.blank.tag': '自由沙盒 · 从零创造',
+  'create.sprite.flipH': '水平翻转',
+  'create.sprite.flipV': '垂直翻转',
+  'create.sprite.flipHTip': '水平镜像翻转',
+  'create.sprite.flipVTip': '垂直镜像翻转',
 };
 
 export const DICT = {

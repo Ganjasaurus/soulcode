@@ -223,6 +223,17 @@ export const TEMPLATES = [
     artKinds: ['house', 'puppy', 'flower'],
   },
   {
+    id: 'petcare',
+    name: 'Cozy Pet Care',
+    title: { en: 'Cozy Pet Care', 'zh-CN': '萌宠养成' },
+    tag: 'Sculpt, feed & chat',
+    subtitle: { en: 'Sculpt, feed & chat', 'zh-CN': '喂食互动 · 软萌治愈' },
+    icon: 'heart',
+    color: '#ff96b8',
+    mode: '3d',
+    artKinds: ['puppy', 'heart', 'flower'],
+  },
+  {
     id: 'blank',
     name: 'Your next big idea',
     title: { en: 'Blank World', 'zh-CN': '空白世界' },
@@ -378,13 +389,13 @@ export function makeProject(type = 'quest', lang = 'en') {
         group: 'gold',
         behaviors: [makeBehavior('key', { color: 'gold' }), makeBehavior('spin', { speed: 2 })],
       }, isZh),
-      makeObj('door', 3, 0, {
+      makeObj('door', 3.5, 0.5, {
         color: '#ffd859',
         group: 'vault',
         behaviors: [makeBehavior('door', { color: 'gold' }), makeBehavior('solid')],
       }, isZh),
       makeObj('chest', 5.6, 2.2, {
-        behaviors: [makeBehavior('chest'), makeBehavior('collect')],
+        behaviors: [makeBehavior('chest')],
       }, isZh),
       makeObj('portal', 6.2, -2.5, {}, isZh),
       makeObj('sword', -2.5, 2.5, {
@@ -471,7 +482,7 @@ export function makeProject(type = 'quest', lang = 'en') {
       ...[[-5.5, 1.5], [5.5, 1.5], [-3.2, -2.2], [3.2, -2.2]].map(([x, z]) => makeObj('tree', x, z, {
         behaviors: [
           makeBehavior('solid'),
-          makeBehavior('spawner', { every: 5, max: 5 }),
+          makeBehavior('spawner', { every: 5, max: 5, onHit: true }),
         ],
       }, isZh)),
       // Pairs of tier-1 & tier-2 fruits ready to bump and merge immediately!
@@ -482,7 +493,6 @@ export function makeProject(type = 'quest', lang = 'en') {
         behaviors: [
           makeBehavior('merge', { tier }),
           makeBehavior('push'),
-          makeBehavior('collect'),
         ],
       }, isZh)),
       ...[[-6.2, -1], [6.2, -1], [-2, 3.8], [2, 3.8]].map(([x, z]) => makeObj('flower', x, z, { scale: 0.75 }, isZh)),
@@ -664,6 +674,124 @@ export function makeProject(type = 'quest', lang = 'en') {
           ? '和小狗一起在暖风广场散步，与邻居聊天，欣赏 3D 积木茶屋，收集四枚星币开启星夜庆典！'
           : 'Stroll around Sunbeam Square with your pup, chat with neighbours, admire the 3D Voxel Tea House, and gather four star coins.',
         choices: [{ text: isZh ? '悠闲漫步' : 'Take a stroll', target: 'close' }],
+      },
+    }, isZh);
+    p.scenes = [s];
+  } else if (genre === 'petcare') {
+    p.world = { backdropAssetId: '', style: 'watercolor' };
+    p.music = 'theme:sky';
+    p.rules.lives = 5;
+    p.rules.targetScore = 3;
+
+    const petAsset = makeShowcaseCreature(lang);
+    petAsset.name = isZh ? '麻薯小狗' : 'Mochi Pup';
+    if (petAsset.creature) {
+      petAsset.creature.voice = { style: 'cozy', pitch: 1.28 };
+      if (petAsset.creature.clay) {
+        petAsset.creature.clay.preset = 'pet';
+        petAsset.creature.clay.color = '#ffd7ba';
+        petAsset.creature.clay.palette = ['#ffd7ba', '#fff1e6', '#ff8fab', '#3d2c2e', '#ffffff'];
+      }
+      if (petAsset.creature.rig) {
+        petAsset.creature.rig.preset = 'quadruped';
+      }
+    }
+    p.assets.push(petAsset);
+
+    const objs = [
+      makeObj('hero', -2.6, 2.2, { name: isZh ? '小饲养员' : 'Caretaker' }, isZh),
+      makeObj('creature', -1.2, 1.3, {
+        name: petAsset.name,
+        assetId: petAsset.id,
+        color: '#ffd7ba',
+        scale: 1.15,
+        behaviors: [makeBehavior('talk'), makeBehavior('follow', { speed: 1.6 })],
+        voice: { style: 'cozy', pitch: 1.28 },
+        vfx: { preset: 'hearts', trigger: 'onTalk' },
+        dialogue: {
+          mode: 'bubble',
+          speaker: petAsset.name,
+          voice: { style: 'cozy', pitch: 1.28 },
+          text: isZh
+            ? '汪呜！我不小心把花园金钥匙吞进肚子里啦…能喂我一颗甜浆果吗？'
+            : 'Arf! I accidentally swallowed the garden key... Wait — got a sweet berry?',
+          choices: [
+            {
+              id: 'feed_key',
+              text: isZh ? '喂甜浆果（吐出金钥匙！）' : 'Feed Berry (Drop Gold Key!)',
+              action: 'key',
+              value: 'gold',
+              once: true,
+              reply: isZh ? '啊呜~ 吐出一把闪亮金钥匙！快去开右边的花园门吧！' : 'Nom nom~ Out popped a shiny gold key! Try the garden gate!',
+            },
+            {
+              id: 'rub_score',
+              text: isZh ? '摸摸小脑袋（心情 +2 分）' : 'Belly Rub (+2 pts)',
+              action: 'score',
+              value: 2,
+              once: true,
+              reply: isZh ? '开心地摇起尾巴~ 好舒服呀！' : '*happy tail wags* So cozy!!',
+            },
+            {
+              id: 'snack_heal',
+              text: isZh ? '喂小饼干（+1 爱心）' : 'Give Biscuit (+1 ♥)',
+              action: 'heal',
+              value: 1,
+              reply: isZh ? '嘎嘣脆！元气满满！' : 'Crunchy! Full of energy!',
+            },
+            {
+              id: 'bye',
+              text: isZh ? '一会儿再玩' : 'See you soon',
+              action: 'close',
+            },
+          ],
+        },
+      }, isZh),
+      makeObj('house', -4.2, -3.0, { name: isZh ? '宠物小屋' : 'Pet Cottage', color: '#ffb4a2' }, isZh),
+      makeObj('door', 5.5, -1.5, {
+        name: isZh ? '花园木门' : 'Garden Gate',
+        behaviors: [makeBehavior('door', { color: 'gold' }), makeBehavior('solid')],
+      }, isZh),
+      makeObj('portal', 7.0, -2.0, {
+        name: isZh ? '暖阳花园门' : 'Sunlit Meadow',
+        vfx: { preset: 'sparkle', trigger: 'always' },
+      }, isZh),
+      makeObj('fruit', -1.8, -1.4, {
+        name: isZh ? '甜浆果' : 'Sweet Berry',
+        color: '#ff6b8b',
+        behaviors: [makeBehavior('collect'), makeBehavior('bounce', { speed: 2.4 })],
+      }, isZh),
+      makeObj('star', 1.8, 2.2, {
+        name: isZh ? '快乐星星' : 'Happy Star',
+        behaviors: [makeBehavior('collect'), makeBehavior('spin', { speed: 1.8 })],
+      }, isZh),
+      makeObj('coin', -4.8, 1.2, { name: isZh ? '零食金币' : 'Snack Coin' }, isZh),
+      makeObj('heart', 2.4, -2.8, { name: isZh ? '爱心点心' : 'Heart Treat' }, isZh),
+      ...[[-6.0, 0.8], [6.0, 1.4], [-5.8, -4.0], [3.6, -4.2]].map(([x, z]) => makeObj('tree', x, z, {
+        color: '#f4a2b8',
+        vfx: { preset: 'sakura', trigger: 'always' },
+      }, isZh)),
+      ...[[-3.6, 3.6], [3.4, 3.6], [-0.4, 3.8], [1.2, -3.8]].map(([x, z]) => makeObj('flower', x, z, { scale: 0.85 }, isZh)),
+    ];
+
+    const map = Object.assign({}, defaultMap('village'), { width: 18, depth: 12, tileset: 'grass', tiles: [], blocks: [] });
+    for (let x = -4; x <= 5; x++) map.tiles.push({ x, z: 0, tile: 'wood' });
+    for (let z = -3; z <= 3; z++) map.tiles.push({ x: 0, z, tile: 'wood' });
+    // Secret garden hedge enclosing the Sunlit Meadow portal behind the locked Gold Garden Gate
+    for (const [bx, bz] of [[5, -4], [5, -3], [5, -1], [5, 0], [6, -4], [7, -4], [8, -4], [6, 0], [7, 0], [8, 0], [8, -3], [8, -2], [8, -1]]) {
+      map.blocks.push({ x: bx, y: 0, z: bz, shape: 'cube', tile: 'grass' });
+      map.blocks.push({ x: bx, y: 1, z: bz, shape: 'cube', tile: 'grass' });
+    }
+    map.blocks.push({ x: 5, y: 0, z: -2, shape: 'arch', tile: 'wood', rot: 1 });
+
+    const s = makeScene(isZh ? '奶油宠物园' : 'Creamy Pet Garden', 'village', objs, {
+      map,
+      story: {
+        title: isZh ? '欢迎来到萌宠养成园' : 'Welcome to Cozy Pet Care',
+        text: isZh
+          ? '靠近麻薯小狗按 E 或直接点击它互动喂食！喂甜浆果让它吐出金钥匙打开花园门，收集甜浆果和星星即可过关，或点击「✦ 二创编辑」亲手重塑外观与声音！'
+          : 'Walk up to Mochi Pup and press E or tap it to chat and feed berries! Get the gold key back to unlock the Garden Gate, collect treats, or remix its look & voice!',
+        choices: [{ text: isZh ? '开始养宠！' : 'Play with Mochi!', target: 'close' }],
       },
     }, isZh);
     p.scenes = [s];

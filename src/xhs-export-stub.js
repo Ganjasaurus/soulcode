@@ -8,4 +8,8 @@ export function exportFile(blob, name) {
   return xhsSdk.exportFile(blob, name);
 }
 
+export function copyText(text) {
+  return xhsSdk.copyTextCompat(text);
+}
+
 export default exportFile;

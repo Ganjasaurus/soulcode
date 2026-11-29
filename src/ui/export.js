@@ -5,7 +5,7 @@ import {exportGroupToGLB} from '../renderer.js';
 import {renderVoxel2dThumb} from '../models3d.js';
 import {RF_APPS, sendToRfApp} from '../rf-bridge.js';
 import * as artMod from '../art.js';
-import {exportFile} from '../export-file.js';
+import {exportFile, copyText} from '../export-file.js';
 import {loadPlayerPack} from './pack-loader.js';
 import {encodeShareCode, decodeShareCode} from '../codec.js';
 import {validateProject} from '../model.js';
@@ -222,6 +222,7 @@ export function createExporter(api) {
       try { shareCode = encodeShareCode(project, {stripAssets: true}); } catch (e2) { shareCode = ''; }
     }
     const hasRfApps = Object.keys(RF_APPS).length > 0;
+    const inXhs = getPlatform().sdk && typeof getPlatform().sdk.isXhsEnv === 'function' && getPlatform().sdk.isXhsEnv();
     const html = '<h2>' + esc(t('export.title')) + '</h2><p class="subtitle">' + esc(t('export.subtitle')) + '</p>'
       + card('export-share-card', 'sparkles', esc(t('export.card.poster')), esc(t('export.card.poster.note')))
       + card('export-html', 'gamepad', esc(t('export.card.game')), esc(t('export.card.game.l1')) + '<br>' + esc(t('export.card.game.l2')))
@@ -229,6 +230,9 @@ export function createExporter(api) {
       + (sel ? card('export-asset', 'image', esc(t('export.card.asset', {name: sel.name})), esc(t('export.card.asset.note'))) : '')
       + '<div class="send-bridge-section"><div class="section-label">' + esc(t('export.code.label')) + '</div>'
       + '<textarea id="export-share-code" class="text-input" rows="2" readonly aria-label="' + esc(t('export.code.label')) + '">' + esc(shareCode) + '</textarea>'
+      + '<div class="inline-row" style="margin-top:8px"><button type="button" class="button" id="export-copy-code">' + esc(t('export.code.copy')) + '</button>'
+      + (!inXhs ? '<button type="button" class="button" id="export-copy-link">' + esc(t('export.code.copyLink')) + '</button>' : '')
+      + '</div>'
       + '<div class="inline-row" style="margin-top:8px"><input id="import-share-code-input" class="text-input" placeholder="' + esc(t('export.code.placeholder')) + '" aria-label="' + esc(t('export.code.placeholder')) + '"><button type="button" class="button" id="import-share-code-btn">' + esc(t('export.code.load')) + '</button></div></div>'
       + (hasRfApps
         ? '<div class="send-bridge-section"><div class="section-label">' + esc(t('export.send.label')) + '</div>'
@@ -264,6 +268,26 @@ export function createExporter(api) {
     const shareCodeEl = $('#export-share-code');
     if (shareCodeEl) {
       shareCodeEl.onclick = function () { try { shareCodeEl.select(); } catch (e) {} };
+    }
+    const copyCodeBtn = $('#export-copy-code');
+    if (copyCodeBtn) {
+      copyCodeBtn.onclick = function () {
+        if (shareCodeEl) { try { shareCodeEl.select(); } catch (e) {} }
+        void copyText(shareCode).then(function (r) {
+          toast(r && r.ok ? t('export.code.copied') : t('export.err.asset'));
+        });
+      };
+    }
+    const copyLinkBtn = $('#export-copy-link');
+    if (copyLinkBtn) {
+      copyLinkBtn.onclick = function () {
+        if (typeof window === 'undefined' || !window.location) return;
+        const base = String(window.location.href || '').split('#')[0].split('?')[0];
+        const link = shareCode ? base + '#play=' + encodeURIComponent(shareCode) : base;
+        void copyText(link).then(function (r) {
+          toast(r && r.ok ? t('export.code.linkCopied') : t('export.err.asset'));
+        });
+      };
     }
     const loadCodeBtn = $('#import-share-code-btn');
     if (loadCodeBtn) {

@@ -75,6 +75,8 @@ export function installRfImportReceiver() {
   return function stopReceiver() {};
 }
 
+export function clearPlayLaunchUrl() {}
+
 export function targetsForKind() {
   return [];
 }

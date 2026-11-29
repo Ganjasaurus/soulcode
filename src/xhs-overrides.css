@@ -47,6 +47,12 @@ dialog.xhs-dialog-fallback-open {
   display: block !important;
 }
 
+dialog.modal-full.xhs-dialog-fallback-open {
+  top: 0 !important;
+  left: 0 !important;
+  transform: none !important;
+}
+
 /* Share Creation Card Modal (3:4 Poster Preview via Chrome 61 intrinsic padding-top ratio) */
 dialog.xhs-share-modal {
   width: 92vw;

@@ -51,7 +51,7 @@ test('SLICE_APIS.studios exports and DI registries match contracts.js', () => {
   player.destroy();
 
   const regStarters = getRegisteredStarters();
-  assert.ok(regStarters && regStarters.TEMPLATES.length === 10 && typeof regStarters.makeProject === 'function');
+  assert.ok(regStarters && regStarters.TEMPLATES.length === 11 && typeof regStarters.makeProject === 'function');
 });
 
 test('art.js covers all 43 KINDS with zero URL literals and valid SVG/Canvas output', () => {
@@ -241,7 +241,11 @@ test('starters.js builds all 10 bilingual starters and preserves all v1 regressi
     assert.equal(enProj.format, 'soulcode');
     assert.equal(enProj.version, 2);
     assert.equal(enProj.genre, id);
-    assert.deepEqual(enProj.world, { backdropAssetId: '' }, `sparse world required for ${id}`);
+    if (id === 'petcare') {
+      assert.deepEqual(enProj.world, { backdropAssetId: '', style: 'watercolor' }, 'petcare starter uses watercolor look');
+    } else {
+      assert.deepEqual(enProj.world, { backdropAssetId: '' }, `sparse world required for ${id}`);
+    }
     assert.ok(enProj.scenes.length >= 1);
     assert.ok(enProj.scenes[0].objects.length >= 1);
     assert.notEqual(enProj.scenes[0].name, zhProj.scenes[0].name, `${id} scene name must localize`);

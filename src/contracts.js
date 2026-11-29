@@ -68,6 +68,10 @@ export const LIMITS = F({
   xhsStorageKeyBytes: 800 * 1024,
   xhsPostTitleChars: 20,
   xhsPostContentChars: 1000,
+  dialogueMaxChoices: 4,
+  dialogueTextChars: 240,
+  dialogueChoiceChars: 48,
+  vfxBytes: 2048,
 });
 
 // ---------------------------------------------------------------------------
@@ -86,8 +90,44 @@ export const STARTER_IDS = F([
   'duel',
   'story',
   'village',
+  'petcare',
   'blank',
 ]);
+
+export const VISUAL_STYLES = F([
+  'planetfolk',
+  'anime',
+  'retro64',
+  'gameboy',
+  'neon',
+  'watercolor',
+  'noir',
+  'dreamy',
+]);
+
+export const VOICE_STYLES = F(['none', 'cozy', 'chirp', 'robot', 'deep', 'whisper', 'bell']);
+
+export const VFX_PRESETS = F([
+  'none',
+  'fire',
+  'sparkle',
+  'sakura',
+  'hearts',
+  'rain',
+  'snow',
+  'magic',
+  'confetti',
+  'smoke',
+  'bubbles',
+  'shockwave',
+  'portal',
+]);
+
+export const VFX_SHAPES = F(['circle', 'soft', 'ring', 'sparkle', 'star', 'heart', 'petal', 'square']);
+export const VFX_TRIGGERS = F(['always', 'onSpawn', 'onTouch', 'onCollect', 'onJump', 'onTalk', 'onHit']);
+export const VFX_BLENDS = F(['glow', 'soft', 'solid']);
+export const DIALOGUE_MODES = F(['bubble', 'card']);
+export const DIALOGUE_ACTIONS = F(['close', 'score', 'key', 'item', 'var', 'heal', 'goto', 'say']);
 
 export const SCENE_THEMES = F([
   'forest',
@@ -106,7 +146,7 @@ export const TRANSITIONS = F(['fade', 'slide', 'none']);
 export const VIEW_MODES = F(['2d', '3d']);
 export const CAMERA_PRESET_IDS = F(['flat', 'side', 'iso', 'first', 'third']);
 export const BILLBOARDS = F(['screen', 'upright', 'flat', 'wall']);
-export const ASSET_KINDS = F(['image', 'audio', 'model', 'voxel', 'song', 'creature']);
+export const ASSET_KINDS = F(['image', 'audio', 'model', 'voxel', 'song', 'creature', 'vfx']);
 export const MODEL_FORMATS = F(['glb', 'gltf', 'obj', 'clai']);
 export const SCORE_MODES = F(['scene', 'global']);
 
@@ -577,6 +617,7 @@ export const XHS_STORAGE_KEYS = F({
   INDEX: 'sc.projects.index',
   PROJ_PREFIX: 'sc.proj.',
   ACHIEVEMENTS: 'sc.achievements.v2',
+  TOUR_DONE: 'sc.tour.done',
 });
 
 export const STORAGE_BACKENDS = F(['idb', 'xhs', 'local', 'memory']);

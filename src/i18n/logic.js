@@ -2,7 +2,7 @@
 // Flat keys namespaced `logic.*`; identical key sets in both languages; `{name}` placeholders.
 export const DICT = {
   en: {
-    'logic.title': 'Logic',
+    'logic.scriptHeading': 'Logic',
     'logic.rule': 'Rule',
     'logic.when': 'When',
     'logic.if': 'If',
@@ -108,7 +108,7 @@ export const DICT = {
     'logic.err.tooManyActions': 'Too many actions in one rule (max {max}).',
   },
   'zh-CN': {
-    'logic.title': '逻辑',
+    'logic.scriptHeading': '逻辑',
     'logic.rule': '规则',
     'logic.when': '当',
     'logic.if': '如果',

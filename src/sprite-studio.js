@@ -131,8 +131,8 @@ export function openSpriteStudio(ctx = {}) {
         </div>
         <div class="sc-sym-row">
           <button type="button" id="pixel-mirror" class="sc-anim-chip" aria-pressed="false">${icon('mirror')}<span>${esc(tr('create.sprite.mirror', 'Mirror', '镜像'))}</span></button>
-          <button type="button" id="pixel-flip-h" class="sc-anim-chip" title="Flip horizontal">${icon('flipH')}<span>Flip H</span></button>
-          <button type="button" id="pixel-flip-v" class="sc-anim-chip" title="Flip vertical">${icon('flipV')}<span>Flip V</span></button>
+          <button type="button" id="pixel-flip-h" class="sc-anim-chip" title="${esc(tr('create.sprite.flipHTip', 'Flip horizontal', '水平镜像翻转'))}">${icon('flipH')}<span>${esc(tr('create.sprite.flipH', 'Flip H', '水平翻转'))}</span></button>
+          <button type="button" id="pixel-flip-v" class="sc-anim-chip" title="${esc(tr('create.sprite.flipVTip', 'Flip vertical', '垂直镜像翻转'))}">${icon('flipV')}<span>${esc(tr('create.sprite.flipV', 'Flip V', '垂直翻转'))}</span></button>
         </div>
         <div class="pixel-field">
           <label class="field-label" for="pixel-brush">${esc(tr('create.sprite.brush', 'Brush size', '笔刷大小'))}</label>

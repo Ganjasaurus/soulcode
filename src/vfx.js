@@ -19,35 +19,112 @@ const SHAPE_RING = 1;
 const SHAPE_HEART = 2;
 const SHAPE_STAR = 3;
 const SHAPE_DOT = 4;
+const SHAPE_SPARKLE = 5;
+const SHAPE_PETAL = 6;
+const SHAPE_SQUARE = 7;
+
+export const VFX_SHAPE_INDEX = {
+  soft: SHAPE_SOFT,
+  ring: SHAPE_RING,
+  heart: SHAPE_HEART,
+  star: SHAPE_STAR,
+  circle: SHAPE_DOT,
+  sparkle: SHAPE_SPARKLE,
+  petal: SHAPE_PETAL,
+  square: SHAPE_SQUARE,
+};
+
+export const VFX_PRESET_DEFS = {
+  fire:      { preset: 'fire',      shape: 'soft',    blend: 'glow',  trigger: 'always',    color: '#ff9e3b', colorEnd: '#ff3b24', rate: 26, speed: 2.8, size: 0.34, sizeEnd: 0.06, life: 0.72, gravity: -2.2, wind: 0.2,  swirl: 1.4, spread: 0.45 },
+  sparkle:   { preset: 'sparkle',   shape: 'sparkle', blend: 'glow',  trigger: 'always',    color: '#9ef7ff', colorEnd: '#ffd978', rate: 14, speed: 1.5, size: 0.24, sizeEnd: 0.03, life: 0.85, gravity: -0.4, wind: 0.0,  swirl: 2.2, spread: 0.9 },
+  sakura:    { preset: 'sakura',    shape: 'petal',   blend: 'soft',  trigger: 'always',    color: '#ffc4dc', colorEnd: '#ff8fb8', rate: 10, speed: 1.1, size: 0.22, sizeEnd: 0.16, life: 2.4,  gravity: 0.65, wind: 1.2,  swirl: 1.8, spread: 1.4 },
+  hearts:    { preset: 'hearts',    shape: 'heart',   blend: 'soft',  trigger: 'onTalk',    color: '#ff82ab', colorEnd: '#ffc6de', rate: 14, speed: 2.1, size: 0.28, sizeEnd: 0.08, life: 1.15, gravity: -1.4, wind: 0.1,  swirl: 1.2, spread: 0.7 },
+  rain:      { preset: 'rain',      shape: 'soft',    blend: 'soft',  trigger: 'always',    color: '#a8dcff', colorEnd: '#5aa6e8', rate: 36, speed: 7.5, size: 0.28, sizeEnd: 0.22, life: 0.8,  gravity: 8.0,  wind: -0.6, swirl: 0.0, spread: 1.6 },
+  snow:      { preset: 'snow',      shape: 'circle',  blend: 'soft',  trigger: 'always',    color: '#ffffff', colorEnd: '#ccebff', rate: 18, speed: 0.9, size: 0.15, sizeEnd: 0.10, life: 2.8,  gravity: 0.55, wind: 0.45, swirl: 1.1, spread: 1.8 },
+  magic:     { preset: 'magic',     shape: 'star',    blend: 'glow',  trigger: 'always',    color: '#c48aff', colorEnd: '#68f2ff', rate: 18, speed: 2.2, size: 0.24, sizeEnd: 0.04, life: 1.05, gravity: -0.6, wind: 0.0,  swirl: 3.4, spread: 0.8 },
+  confetti:  { preset: 'confetti',  shape: 'square',  blend: 'solid', trigger: 'onCollect', color: '#ffd94d', colorEnd: '#ff6ba8', rate: 28, speed: 4.6, size: 0.18, sizeEnd: 0.14, life: 1.3,  gravity: 5.5,  wind: 0.3,  swirl: 2.6, spread: 1.1 },
+  smoke:     { preset: 'smoke',     shape: 'soft',    blend: 'soft',  trigger: 'always',    color: '#dce8f0', colorEnd: '#7f93a3', rate: 12, speed: 1.4, size: 0.30, sizeEnd: 0.75, life: 1.45, gravity: -0.9, wind: 0.5,  swirl: 0.8, spread: 0.4 },
+  bubbles:   { preset: 'bubbles',   shape: 'ring',    blend: 'soft',  trigger: 'always',    color: '#b8f7ff', colorEnd: '#79d2ff', rate: 12, speed: 1.8, size: 0.18, sizeEnd: 0.32, life: 1.5,  gravity: -1.1, wind: 0.2,  swirl: 1.5, spread: 0.8 },
+  shockwave: { preset: 'shockwave', shape: 'ring',    blend: 'glow',  trigger: 'onHit',     color: '#7ef2ff', colorEnd: '#ffffff', rate: 6,  speed: 0.5, size: 0.35, sizeEnd: 1.9,  life: 0.55, gravity: 0.0,  wind: 0.0,  swirl: 0.0, spread: 0.15 },
+  portal:    { preset: 'portal',    shape: 'star',    blend: 'glow',  trigger: 'always',    color: '#a98bff', colorEnd: '#5cf2ff', rate: 20, speed: 1.8, size: 0.26, sizeEnd: 0.05, life: 1.25, gravity: -0.2, wind: 0.0,  swirl: 4.5, spread: 0.9 },
+};
+
+export function normalizeVfxConfig(raw, assets) {
+  if (!raw) return null;
+  let obj = typeof raw === 'string' ? { preset: raw } : raw;
+  if (!obj || obj.preset === 'none') return null;
+  if (obj.assetId) {
+    const found = Array.isArray(assets) ? assets.find((a) => a && a.id === obj.assetId && a.kind === 'vfx' && a.vfx) : null;
+    if (!found) return null;
+    obj = Object.assign({}, found.vfx, { trigger: obj.trigger || found.vfx.trigger });
+  }
+  const hasOwn = Object.prototype.hasOwnProperty;
+  const presetKey = (typeof obj.preset === 'string' && hasOwn.call(VFX_PRESET_DEFS, obj.preset)) ? obj.preset : 'sparkle';
+  const base = VFX_PRESET_DEFS[presetKey] || VFX_PRESET_DEFS.sparkle;
+  const n = (v, fb, lo, hi) => {
+    const x = Number(v);
+    return Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : fb;
+  };
+  return {
+    preset: presetKey,
+    shape: (typeof obj.shape === 'string' && hasOwn.call(VFX_SHAPE_INDEX, obj.shape)) ? obj.shape : base.shape,
+    blend: obj.blend === 'glow' || obj.blend === 'soft' || obj.blend === 'solid' ? obj.blend : base.blend,
+    trigger: obj.trigger || base.trigger || 'always',
+    color: typeof obj.color === 'string' && /^#[0-9a-f]{6}$/i.test(obj.color) ? obj.color : base.color,
+    colorEnd: typeof obj.colorEnd === 'string' && /^#[0-9a-f]{6}$/i.test(obj.colorEnd) ? obj.colorEnd : base.colorEnd,
+    rate: n(obj.rate, base.rate, 0, 80),
+    speed: n(obj.speed, base.speed, 0, 16),
+    size: n(obj.size, base.size, 0.04, 2),
+    sizeEnd: n(obj.sizeEnd, base.sizeEnd, 0, 2),
+    life: n(obj.life, base.life, 0.15, 4),
+    gravity: n(obj.gravity, base.gravity, -12, 12),
+    wind: n(obj.wind, base.wind, -8, 8),
+    swirl: n(obj.swirl, base.swirl, -6, 6),
+    spread: n(obj.spread, base.spread, 0, 3),
+  };
+}
 
 const VFX_VERT = [
-  'attribute vec4 aA;', // xyz start pos, w size
+  'attribute vec4 aA;', // xyz start pos, w sizeStart
   'attribute vec4 aB;', // xyz vel, w bornTime
-  'attribute vec4 aC;', // rgb color, a cover (0=glow, 1=solid)
+  'attribute vec4 aC;', // rgb colorStart, w cover (0=glow, 1=solid)
   'attribute vec4 aD;', // x life (0=kept), y code (face*8+shape), z gravity, w flicker
+  'attribute vec4 aE;', // rgb colorEnd, w sizeEnd
+  'attribute vec4 aF;', // x wind, y swirl, z spin, w drag
   'uniform highp float uTime;',
   'varying vec2 vUv;',
   'varying vec4 vCol;',
   'varying float vShape;',
+  'varying float vCover;',
   'void main() {',
   '  float life = aD.x;',
-  '  float t = uTime - aB.w;',
-  '  float age = life > 0.0 ? t / life : 0.0;',
+  '  float t = life > 0.0 ? (uTime - aB.w) : 0.0;',
+  '  float age = life > 0.0 ? clamp(t / max(life, 0.001), 0.0, 1.001) : 0.0;',
   '  float code = floor(aD.y + 0.5);',
   '  float face = floor(code / 8.0);',
   '  vShape = code - face * 8.0;',
   '  vec3 vel = aB.xyz;',
   '  if (life <= 0.0) t = 0.0;',
-  '  vec3 p = aA.xyz + vel * t - vec3(0.0, 0.5 * aD.z * t * t, 0.0);',
-  '  float size = aA.w;',
+  '  float damp = max(0.35, 1.0 - min(0.6, aF.w * age));',
+  '  vec3 lin = vel * (t * damp);',
+  '  float sw = aF.y * t;',
+  '  float cs = cos(sw);',
+  '  float sn = sin(sw);',
+  '  vec2 rotXZ = vec2(lin.x * cs - lin.z * sn, lin.x * sn + lin.z * cs);',
+  '  vec3 p = aA.xyz + vec3(rotXZ.x, lin.y, rotXZ.y) + vec3(aF.x * 0.5 * t * t, -0.5 * aD.z * t * t, 0.0);',
+  '  float size = life > 0.0 ? mix(aA.w, aE.w, age) : aA.w;',
   '  float fade = 1.0;',
   '  if (life > 0.0) {',
   '    fade = smoothstep(0.0, 0.08, age) * (1.0 - smoothstep(0.55, 1.0, age));',
-  '    if (vShape > 0.5 && vShape < 1.5) size *= 0.2 + 0.8 * age;',
+  '    if (vShape > 0.5 && vShape < 1.5 && aE.w <= aA.w + 0.01) size *= 0.2 + 0.8 * age;',
   '    if (age < 0.0 || age > 1.0) fade = 0.0;',
   '  }',
   '  fade *= 1.0 - aD.w * (0.5 + 0.5 * sin(uTime * 6.5 + aB.w * 15.0 + aA.x * 3.0));',
   '  vec2 c = position.xy;',
+  '  float sp = aF.z * t;',
+  '  float spC = cos(sp);',
+  '  float spS = sin(sp);',
+  '  vec2 uvR = vec2(c.x * spC - c.y * spS, c.x * spS + c.y * spC);',
   '  vec4 mv;',
   '  if (face > 0.5 && face < 1.5) {',
   '    mv = viewMatrix * vec4(p + vec3(c.x * size, 0.03, c.y * size), 1.0);',
@@ -60,8 +137,10 @@ const VFX_VERT = [
   '    mv = viewMatrix * vec4(p, 1.0);',
   '    mv.xy += c * size;',
   '  }',
-  '  vUv = c;',
-  '  vCol = vec4(aC.rgb, aC.a) * fade;',
+  '  vUv = (face > 0.5) ? c : uvR;',
+  '  vec3 rgb = mix(aC.rgb, aE.rgb, age);',
+  '  vCol = vec4(rgb, fade);',
+  '  vCover = aC.a;',
   '  gl_Position = (fade > 0.002 && size > 0.001) ? projectionMatrix * mv : vec4(2.0, 2.0, 2.0, 1.0);',
   '}',
 ].join('\n');
@@ -71,28 +150,40 @@ const VFX_FRAG = [
   'varying vec2 vUv;',
   'varying vec4 vCol;',
   'varying float vShape;',
+  'varying float vCover;',
   'void main() {',
   '  float r2 = dot(vUv, vUv);',
-  '  float a;',
+  '  float a = 0.0;',
   '  if (vShape < 0.5) {',
   '    a = max(0.0, 1.0 - r2);',
   '    a *= a;',
   '  } else if (vShape < 1.5) {',
   '    float r = sqrt(r2);',
-  '    a = smoothstep(0.6, 0.78, r) * (1.0 - smoothstep(0.85, 1.0, r));',
+  '    a = smoothstep(0.55, 0.76, r) * (1.0 - smoothstep(0.84, 1.0, r));',
   '  } else if (vShape < 2.5) {',
   '    vec2 q = vec2(abs(vUv.x), vUv.y * 1.15 + 0.2);',
   '    float d = length(q - vec2(0.3, 0.32)) - 0.36;',
   '    d = min(d, max(q.x + q.y * 0.9 - 0.45, -q.y - 0.75));',
-  '    a = 1.0 - smoothstep(-0.06, 0.03, d);',
+  '    a = 1.0 - smoothstep(-0.06, 0.04, d);',
   '  } else if (vShape < 3.5) {',
   '    vec2 q = abs(vUv);',
-  '    a = max(0.0, 1.0 - (q.x * q.y * 24.0 + r2 * 0.9));',
+  '    a = max(0.0, 1.0 - (q.x * q.y * 20.0 + r2 * 0.85));',
   '    a *= a;',
-  '  } else {',
+  '  } else if (vShape < 4.5) {',
   '    a = 1.0 - smoothstep(0.55, 0.95, r2);',
+  '  } else if (vShape < 5.5) {',
+  '    vec2 q = abs(vUv);',
+  '    float crossS = max(0.0, 1.0 - min(q.x * 5.0 + q.y * 0.9, q.y * 5.0 + q.x * 0.9));',
+  '    a = clamp(crossS * crossS + max(0.0, 1.0 - r2 * 3.0) * 0.6, 0.0, 1.0);',
+  '  } else if (vShape < 6.5) {',
+  '    vec2 q = vec2(vUv.x * 1.5, vUv.y * 0.9 + 0.05);',
+  '    a = 1.0 - smoothstep(0.45, 0.82, dot(q, q));',
+  '  } else {',
+  '    vec2 q = abs(vUv);',
+  '    a = (q.x < 0.72 && q.y < 0.72) ? 1.0 : 0.0;',
   '  }',
-  '  gl_FragColor = vec4(vCol.rgb * a, vCol.a * a);',
+  '  float finalA = a * vCol.a;',
+  '  gl_FragColor = vec4(vCol.rgb * finalA, finalA * vCover);',
   '}',
 ].join('\n');
 
@@ -141,6 +232,7 @@ export class VfxSystem {
     // 2D particle ring mirror
     this.particles2d = [];
     this._weatherAcc = 0;
+    this._emitState = new WeakMap();
 
     if (this.mode === '3d') {
       this._init3d();
@@ -152,6 +244,8 @@ export class VfxSystem {
     this.b = new Float32Array(TOTAL * 4);
     this.c = new Float32Array(TOTAL * 4);
     this.d = new Float32Array(TOTAL * 4);
+    this.e = new Float32Array(TOTAL * 4);
+    this.f = new Float32Array(TOTAL * 4);
     this.lo = TOTAL;
     this.hi = -1;
 
@@ -164,10 +258,10 @@ export class VfxSystem {
     geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]), 3));
     geo.setIndex(new THREE.BufferAttribute(new Uint16Array([0, 1, 2, 0, 2, 3]), 1));
 
-    const names = ['aA', 'aB', 'aC', 'aD'];
-    const arrays = [this.a, this.b, this.c, this.d];
+    const names = ['aA', 'aB', 'aC', 'aD', 'aE', 'aF'];
+    const arrays = [this.a, this.b, this.c, this.d, this.e, this.f];
     this.attrs = [];
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 6; i++) {
       const attr = new THREE.InstancedBufferAttribute(arrays[i], 4);
       attr.setUsage(THREE.DynamicDrawUsage);
       geo.setAttribute(names[i], attr);
@@ -204,13 +298,21 @@ export class VfxSystem {
     if (slot > this.hi) this.hi = slot;
   }
 
-  _write(slot, x, y, z, size, vx, vy, vz, born, r, g, bl, cover, life, code, gravity, flicker) {
+  _write(slot, x, y, z, size, vx, vy, vz, born, r, g, bl, cover, life, code, gravity, flicker, r2, g2, b2, sizeEnd, wind, swirl, spin, drag) {
     if (!this.a) return;
     const o = slot * 4;
     this.a[o] = x; this.a[o + 1] = y; this.a[o + 2] = z; this.a[o + 3] = size;
     this.b[o] = vx; this.b[o + 1] = vy; this.b[o + 2] = vz; this.b[o + 3] = born;
     this.c[o] = r; this.c[o + 1] = g; this.c[o + 2] = bl; this.c[o + 3] = cover;
     this.d[o] = life; this.d[o + 1] = code; this.d[o + 2] = gravity; this.d[o + 3] = flicker;
+    this.e[o] = r2 !== undefined ? r2 : r;
+    this.e[o + 1] = g2 !== undefined ? g2 : g;
+    this.e[o + 2] = b2 !== undefined ? b2 : bl;
+    this.e[o + 3] = sizeEnd !== undefined ? sizeEnd : size;
+    this.f[o] = wind || 0;
+    this.f[o + 1] = swirl || 0;
+    this.f[o + 2] = spin || 0;
+    this.f[o + 3] = drag || 0;
     this._touch(slot);
   }
 
@@ -229,8 +331,10 @@ export class VfxSystem {
     this.keptCount = n;
   }
 
-  emit(x, y, z, vx, vy, vz, size, color, cover, life, gravity, face, shape, flicker, bright) {
+  emit(x, y, z, vx, vy, vz, size, color, cover, life, gravity, face, shape, flicker, bright, extra) {
     const rgb = parseHex(color);
+    const ex = extra || null;
+    const rgb2 = ex && ex.colorEnd ? parseHex(ex.colorEnd) : rgb;
     const br = bright === undefined ? 1 : bright;
     const f = face === undefined ? FACE_CAMERA : face;
     const sh = shape === undefined ? SHAPE_SOFT : shape;
@@ -241,15 +345,100 @@ export class VfxSystem {
     if (this.mode === '3d') {
       const slot = KEPT + this.cursor;
       this.cursor = (this.cursor + 1) % SHORT;
-      this._write(slot, x, y, z, size, vx, vy, vz, this.clock, rgb[0] * br, rgb[1] * br, rgb[2] * br, cover, life, f * 8 + sh, gravity, fl);
+      this._write(
+        slot, x, y, z, size, vx, vy, vz, this.clock,
+        rgb[0] * br, rgb[1] * br, rgb[2] * br, cover, life, f * 8 + sh, gravity, fl,
+        rgb2[0] * br, rgb2[1] * br, rgb2[2] * br, ex && ex.sizeEnd !== undefined ? ex.sizeEnd : size,
+        ex && ex.wind ? ex.wind : 0, ex && ex.swirl ? ex.swirl : 0, ex && ex.spin ? ex.spin : 0, ex && ex.drag ? ex.drag : 0
+      );
     } else {
       if (this.particles2d.length >= 256) this.particles2d.shift();
       this.particles2d.push({
-        x, y, z, vx, vy, vz, size,
+        x, y, z, vx, vy, vz, size, sizeEnd: ex && ex.sizeEnd !== undefined ? ex.sizeEnd : size,
         color: typeof color === 'string' ? color : '#74ecff',
-        life, maxLife: life, gravity, shape: sh, face: f,
+        colorEnd: ex && ex.colorEnd ? ex.colorEnd : (typeof color === 'string' ? color : '#74ecff'),
+        cover, life, maxLife: life, gravity, shape: sh, face: f,
+        wind: ex && ex.wind ? ex.wind : 0,
+        swirl: ex && ex.swirl ? ex.swirl : 0,
+        spin: ex && ex.spin ? ex.spin : 0,
       });
     }
+  }
+
+  emitPreset(rawCfg, x, y, z, scale = 1, assets = null, countOverride = null) {
+    const cfg = normalizeVfxConfig(rawCfg, assets);
+    if (!cfg) return;
+    const count = countOverride || Math.max(1, Math.round(cfg.rate * 0.45 * this.density));
+    const sh = VFX_SHAPE_INDEX[cfg.shape] !== undefined ? VFX_SHAPE_INDEX[cfg.shape] : SHAPE_SPARKLE;
+    const face = cfg.preset === 'shockwave' ? FACE_GROUND : (cfg.preset === 'rain' ? FACE_STREAK : FACE_CAMERA);
+    const cover = cfg.blend === 'glow' ? 0.0 : (cfg.blend === 'solid' ? 0.95 : 0.65);
+    const br = cfg.blend === 'glow' ? 1.35 : 1.0;
+
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.random() * cfg.spread * 0.65 * scale;
+      const px = x + Math.cos(a) * r;
+      const pz = z + Math.sin(a) * r;
+      const py = y + 0.35 * scale + (cfg.preset === 'rain' || cfg.preset === 'snow' || cfg.preset === 'sakura' ? 1.6 * scale : Math.random() * 0.4 * scale);
+      let vx = (Math.random() - 0.5) * cfg.speed * 0.7;
+      let vz = (Math.random() - 0.5) * cfg.speed * 0.7;
+      let vy = cfg.preset === 'rain' || cfg.preset === 'snow' || cfg.preset === 'sakura'
+        ? -Math.abs(cfg.speed) * (0.4 + Math.random() * 0.4)
+        : cfg.speed * (0.35 + Math.random() * 0.65);
+      if (cfg.preset === 'shockwave') {
+        vx = 0; vy = 0; vz = 0;
+      }
+      this.emit(
+        px, py, pz, vx, vy, vz,
+        cfg.size * scale * (0.8 + Math.random() * 0.4),
+        cfg.color, cover, cfg.life * (0.75 + Math.random() * 0.45), cfg.gravity,
+        face, sh, cfg.blend === 'glow' ? 0.25 : 0, br,
+        {
+          colorEnd: cfg.colorEnd,
+          sizeEnd: cfg.sizeEnd * scale,
+          wind: cfg.wind,
+          swirl: cfg.swirl,
+          spin: sh === SHAPE_STAR || sh === SHAPE_SPARKLE || sh === SHAPE_PETAL || sh === SHAPE_SQUARE ? (Math.random() - 0.5) * 4.5 : 0,
+          drag: 0.2,
+        }
+      );
+    }
+  }
+
+  stepObjectEmitters(dt, objects, assets) {
+    if (!Array.isArray(objects) || !objects.length) return;
+    const assetsLen = Array.isArray(assets) ? assets.length : 0;
+    for (let i = 0; i < objects.length; i++) {
+      const o = objects[i];
+      if (!o || o.removed || o.visible === false || !o.vfx || typeof o !== 'object') continue;
+      let st = this._emitState.get(o);
+      if (!st || st.vfxRef !== o.vfx || st.assetsRef !== assets || st.assetsLen !== assetsLen) {
+        st = {
+          vfxRef: o.vfx,
+          assetsRef: assets,
+          assetsLen,
+          cfg: normalizeVfxConfig(o.vfx, assets),
+          acc: st ? st.acc : 0,
+        };
+        this._emitState.set(o, st);
+      }
+      const cfg = st.cfg;
+      if (!cfg || (cfg.trigger && cfg.trigger !== 'always') || cfg.rate <= 0) continue;
+      st.acc = Math.min(8, st.acc + dt * cfg.rate * this.density);
+      const stepN = Math.min(8, Math.floor(st.acc));
+      if (stepN > 0) {
+        st.acc -= stepN;
+        this.emitPreset(cfg, o.x, (o.y || 0) + 0.3 * (o.scale || 1), o.z, o.scale || 1, assets, stepN);
+      }
+    }
+  }
+
+  triggerObjectVfx(trigger, obj, assets) {
+    if (!obj || !obj.vfx) return false;
+    const cfg = normalizeVfxConfig(obj.vfx, assets);
+    if (!cfg || (cfg.trigger || 'always') !== trigger) return false;
+    this.emitPreset(cfg, obj.x, (obj.y || 0) + 0.45 * (obj.scale || 1), obj.z, obj.scale || 1, assets, Math.max(6, Math.round(cfg.rate * 0.85)));
+    return true;
   }
 
   ring(x, y, z, radius, color, life) {
@@ -402,6 +591,15 @@ export class VfxSystem {
       for (let i = this.particles2d.length - 1; i >= 0; i--) {
         const p = this.particles2d[i];
         p.life -= dt;
+        p.vx += (p.wind || 0) * dt;
+        if (p.swirl) {
+          const sa = p.swirl * dt;
+          const sc = Math.cos(sa);
+          const ss = Math.sin(sa);
+          const nvx = p.vx * sc - p.vz * ss;
+          const nvz = p.vx * ss + p.vz * sc;
+          p.vx = nvx; p.vz = nvz;
+        }
         p.x += p.vx * dt;
         p.y += p.vy * dt;
         p.z += p.vz * dt;
@@ -415,7 +613,7 @@ export class VfxSystem {
       this.uniforms.uTime.value = this.clock;
       const active = this.keptCount > 0 || this.clock <= this.activeUntil + 0.05;
       this.mesh.visible = active;
-      if (this.hi >= this.lo) {
+      if (active && this.hi >= this.lo) {
         const start = this.lo * 4;
         const count = (this.hi - this.lo + 1) * 4;
         for (let i = 0; i < this.attrs.length; i++) {
@@ -444,29 +642,57 @@ export class VfxSystem {
     ctx.save();
     for (let i = 0; i < this.particles2d.length; i++) {
       const p = this.particles2d[i];
-      const alpha = Math.max(0, Math.min(1, p.life / p.maxLife));
+      const age = 1 - Math.max(0, Math.min(1, p.life / Math.max(0.001, p.maxLife)));
+      const alpha = Math.max(0, Math.min(1, p.life / Math.max(0.001, p.maxLife)));
       const sx = p.x * k;
       const sy = (side ? -p.y : p.z - p.y) * k;
-      const r = Math.max(2, p.size * k * 0.45);
+      const curSize = p.sizeEnd !== undefined ? (p.size + (p.sizeEnd - p.size) * age) : p.size;
+      const r = Math.max(2, curSize * k * 0.45);
+      ctx.globalCompositeOperation = p.cover === 0 ? 'lighter' : 'source-over';
       ctx.globalAlpha = alpha;
-      ctx.fillStyle = p.color;
+      const col = age > 0.55 && p.colorEnd ? p.colorEnd : p.color;
+      ctx.fillStyle = col;
       if (p.shape === SHAPE_RING) {
-        ctx.strokeStyle = p.color;
+        ctx.strokeStyle = col;
         ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.arc(sx, sy, r * (1.8 - alpha), 0, Math.PI * 2);
+        ctx.arc(sx, sy, Math.max(2, r * (p.sizeEnd > p.size ? 1 : (1.8 - alpha))), 0, Math.PI * 2);
         ctx.stroke();
       } else if (p.face === FACE_STREAK) {
-        ctx.strokeStyle = p.color;
+        ctx.strokeStyle = col;
         ctx.lineWidth = 1.5;
         ctx.beginPath();
         ctx.moveTo(sx, sy);
         ctx.lineTo(sx - p.vx * 0.6, sy + 10);
         ctx.stroke();
+      } else if (p.shape === SHAPE_DOT || p.shape === SHAPE_SOFT) {
+        ctx.beginPath();
+        ctx.arc(sx, sy, r * 0.55, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (p.shape === SHAPE_HEART) {
+        const hs = r * 0.55;
+        ctx.beginPath();
+        ctx.arc(sx - hs * 0.38, sy - hs * 0.18, hs * 0.42, 0, Math.PI * 2);
+        ctx.arc(sx + hs * 0.38, sy - hs * 0.18, hs * 0.42, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(sx - hs * 0.8, sy - hs * 0.18);
+        ctx.lineTo(sx + hs * 0.8, sy - hs * 0.18);
+        ctx.lineTo(sx, sy + hs * 0.8);
+        ctx.closePath();
+        ctx.fill();
+      } else if (p.shape === SHAPE_STAR || p.shape === SHAPE_SPARKLE) {
+        ctx.fillRect(sx - r * 0.65, sy - r * 0.16, r * 1.3, r * 0.32);
+        ctx.fillRect(sx - r * 0.16, sy - r * 0.65, r * 0.32, r * 1.3);
+      } else if (p.shape === SHAPE_PETAL) {
+        ctx.beginPath();
+        ctx.ellipse(sx, sy, r * 0.55, r * 0.32, (p.spin || 0.6) * age, 0, Math.PI * 2);
+        ctx.fill();
       } else {
         ctx.fillRect(sx - r * 0.5, sy - r * 0.5, r, r);
       }
     }
+    ctx.globalCompositeOperation = 'source-over';
     ctx.restore();
   }
 
@@ -484,6 +710,7 @@ export class VfxSystem {
     this.hitstopTimer = 0;
     this.floats.length = 0;
     this.particles2d.length = 0;
+    this._emitState = new WeakMap();
     this.activeUntil = -1;
     this.keptCount = 0;
     if (this.a) {

@@ -1,5 +1,5 @@
 import {defaultMap,normalizeMap,bounds} from './terrain.js';
-import {KINDS as KIND_IDS,BEHAVIOR_PARAMS,STARTER_IDS,SCENE_THEMES,WEATHER,TRANSITIONS,BILLBOARDS,LIMITS,KEY_COLORS,MODEL_FORMATS,SCORE_MODES,LANGS,VAR_NAME_RE,SONG_INSTRUMENTS,SONG_SCALES,PHYSICS,FORGE_LIMITS,CLAY_STARTERS,CLAY_TOOLS,CLAY_STAMPS,FLIP_PROJECTIONS,FLIP_EXPRESSIONS,RIG_PRESETS,CLIP_SLOTS,getRegisteredStarters} from './contracts.js';
+import {KINDS as KIND_IDS,BEHAVIOR_PARAMS,STARTER_IDS,SCENE_THEMES,WEATHER,TRANSITIONS,BILLBOARDS,LIMITS,KEY_COLORS,MODEL_FORMATS,SCORE_MODES,LANGS,VAR_NAME_RE,SONG_INSTRUMENTS,SONG_SCALES,PHYSICS,FORGE_LIMITS,CLAY_STARTERS,CLAY_TOOLS,CLAY_STAMPS,FLIP_PROJECTIONS,FLIP_EXPRESSIONS,RIG_PRESETS,CLIP_SLOTS,VISUAL_STYLES,VOICE_STYLES,VFX_PRESETS,VFX_SHAPES,VFX_TRIGGERS,VFX_BLENDS,DIALOGUE_MODES,DIALOGUE_ACTIONS,getRegisteredStarters} from './contracts.js';
 import {validateRules,GROUP_RE} from './logic.js';
 export const clone = v => JSON.parse(JSON.stringify(v));
 export const uid = () => Math.random().toString(36).slice(2, 10);
@@ -471,6 +471,86 @@ function validateClips(clips){
  }
  return out;
 }
+const SAFE_HEX_RE=/^#[0-9a-f]{6}$/i;
+const BAD_PROP_KEYS=new Set(['__proto__','constructor','prototype','toString','valueOf']);
+function cleanSafeToken(v,maxLen=24){const s=String(v||'').replace(/[^\w-]/g,'').slice(0,maxLen);return !s||BAD_PROP_KEYS.has(s)?'':s;}
+export function validateStyleParams(sp){
+ if(!sp||typeof sp!=='object')return null;
+ const out={};
+ if(sp.outline!==undefined)out.outline=num(sp.outline,.4,0,1);
+ if(sp.sat!==undefined)out.sat=num(sp.sat,1,0,2);
+ if(sp.warmth!==undefined)out.warmth=num(sp.warmth,0,-1,1);
+ if(sp.pixelScale!==undefined)out.pixelScale=Math.round(num(sp.pixelScale,1,1,6));
+ if(sp.contrast!==undefined)out.contrast=num(sp.contrast,1,.5,2);
+ if(sp.vignette!==undefined)out.vignette=num(sp.vignette,0,0,1);
+ if(sp.glow!==undefined)out.glow=num(sp.glow,.3,0,1);
+ if(sp.posterize!==undefined)out.posterize=Math.round(num(sp.posterize,0,0,16));
+ return Object.keys(out).length?out:null;
+}
+export function validateVoice(v){
+ if(!v)return null;
+ if(typeof v==='string'){return VOICE_STYLES.indexOf(v)>=0&&v!=='none'?{style:v,pitch:1}:null;}
+ if(typeof v!=='object')return null;
+ const st=VOICE_STYLES.indexOf(v.style)>=0?v.style:'none';
+ if(st==='none')return null;
+ return {style:st,pitch:Math.round(num(v.pitch,1,.5,2)*100)/100};
+}
+export function validateVfxConfig(raw){
+ if(!raw)return null;
+ if(typeof raw==='string'){
+  const s=String(raw).slice(0,60);
+  if(s==='none'||!s)return null;
+  if(VFX_PRESETS.indexOf(s)>=0)return {preset:s,trigger:'always'};
+  if(/^[a-z0-9_-]{1,60}$/i.test(s))return {preset:'sparkle',assetId:s,trigger:'always'};
+  return null;
+ }
+ if(typeof raw!=='object')return null;
+ const preset=VFX_PRESETS.indexOf(raw.preset)>=0?raw.preset:'sparkle';
+ const trigger=VFX_TRIGGERS.indexOf(raw.trigger)>=0?raw.trigger:'always';
+ const hasCustom=Boolean(raw.assetId||raw.shape||raw.color||raw.rate!==undefined||raw.speed!==undefined);
+ if(preset==='none'&&!hasCustom)return null;
+ const out={preset,trigger};
+ if(typeof raw.assetId==='string'&&/^[a-z0-9_-]{1,60}$/i.test(raw.assetId))out.assetId=raw.assetId;
+ if(VFX_SHAPES.indexOf(raw.shape)>=0)out.shape=raw.shape;
+ if(VFX_BLENDS.indexOf(raw.blend)>=0)out.blend=raw.blend;
+ if(SAFE_HEX_RE.test(raw.color))out.color=raw.color;
+ if(SAFE_HEX_RE.test(raw.colorEnd))out.colorEnd=raw.colorEnd;
+ if(raw.rate!==undefined)out.rate=Math.round(num(raw.rate,12,0,80)*10)/10;
+ if(raw.speed!==undefined)out.speed=Math.round(num(raw.speed,2.4,0,16)*10)/10;
+ if(raw.size!==undefined)out.size=Math.round(num(raw.size,.24,.04,2)*100)/100;
+ if(raw.sizeEnd!==undefined)out.sizeEnd=Math.round(num(raw.sizeEnd,.04,0,2)*100)/100;
+ if(raw.life!==undefined)out.life=Math.round(num(raw.life,.9,.15,4)*100)/100;
+ if(raw.gravity!==undefined)out.gravity=Math.round(num(raw.gravity,0,-12,12)*10)/10;
+ if(raw.wind!==undefined)out.wind=Math.round(num(raw.wind,0,-8,8)*10)/10;
+ if(raw.swirl!==undefined)out.swirl=Math.round(num(raw.swirl,0,-6,6)*10)/10;
+ if(raw.spread!==undefined)out.spread=Math.round(num(raw.spread,.7,0,3)*100)/100;
+ return out;
+}
+export function validateDialogue(d){
+ if(!d||typeof d!=='object')return null;
+ const text=typeof d.text==='string'?d.text.slice(0,LIMITS.dialogueTextChars):'';
+ const hasChoices=Array.isArray(d.choices)&&d.choices.length>0;
+ if(!text&&!hasChoices)return null;
+ const out={mode:DIALOGUE_MODES.indexOf(d.mode)>=0?d.mode:'bubble',text};
+ if(typeof d.speaker==='string'&&d.speaker.trim())out.speaker=d.speaker.trim().slice(0,40);
+ const voice=validateVoice(d.voice);if(voice)out.voice=voice;
+ const rawChoices=Array.isArray(d.choices)?d.choices.slice(0,LIMITS.dialogueMaxChoices):[];
+ if(rawChoices.length){
+  out.choices=rawChoices.map((c,idx)=>{
+   const cc=c&&typeof c==='object'?c:{};
+   const act=DIALOGUE_ACTIONS.indexOf(cc.action)>=0?cc.action:'close';
+   const item={id:cleanSafeToken(cc.id,16)||('c'+(idx+1)),text:String(cc.text||'OK').slice(0,LIMITS.dialogueChoiceChars),action:act};
+   if(cc.once!==undefined)item.once=cc.once===true;
+   if(act==='score'||act==='heal')item.value=Math.round(num(cc.value,1,-50,100));
+   else if(act==='key'||act==='item')item.value=cleanSafeToken(cc.value,24)||'gold';
+   else if(act==='var'){item.target=(VAR_NAME_RE.test(cc.target)&&!BAD_PROP_KEYS.has(cc.target))?cc.target:'mood';item.value=Math.round(num(cc.value,1,-LIMITS.varAbs,LIMITS.varAbs));}
+   else if(act==='goto')item.target=typeof cc.target==='string'?cc.target.slice(0,40):'next';
+   if(typeof cc.reply==='string'&&cc.reply)item.reply=cc.reply.slice(0,LIMITS.dialogueTextChars);
+   return item;
+  });
+ }
+ return out;
+}
 export function validateCreature(c){
  if(!c||typeof c!=='object')return null;
  const clay=validateClay(c.clay);
@@ -481,6 +561,7 @@ export function validateCreature(c){
   if(flip===false)return null;
   if(flip)out.flipnote=flip;
  }
+ const voice=validateVoice(c.voice);if(voice)out.voice=voice;
  if(utf8ByteLength(JSON.stringify(out))>FORGE_LIMITS.maxCreatureBytes)return null;
  return out;
 }
@@ -515,6 +596,13 @@ function validateAssets(list){
    if(thumb)e.thumb=thumb;
    validAssets.push(e);continue;
   }
+  if(a.kind==='vfx'){
+   const vfx=validateVfxConfig(a.vfx);if(!vfx)continue;
+   const vBytes=utf8ByteLength(JSON.stringify(vfx));
+   if(vBytes>LIMITS.vfxBytes||totalAssetBytes+vBytes>MAX_TOTAL_ASSET_BYTES)continue;
+   totalAssetBytes+=vBytes;
+   validAssets.push({id:String(a.id||uid()),name:String(a.name||'FX').slice(0,60),kind:'vfx',vfx});continue;
+  }
   if(typeof a.src!=='string')continue;
   const comma=a.src.indexOf(',');if(comma<0||/[^A-Za-z0-9+/=\s]/.test(a.src.slice(comma+1)))continue;
   const isImage=/^data:image\/(png|jpeg|webp|gif);base64,/i.test(a.src);
@@ -548,11 +636,13 @@ function validateWorld(w){
  if(w.jumpBuffer!==undefined)out.jumpBuffer=num(w.jumpBuffer,PHYSICS.jumpBuffer,0,.3);
  if(w.gyro!==undefined)out.gyro=w.gyro===true;
  if(w.hurt!==undefined)out.hurt=w.hurt==='knockback'?'knockback':'respawn';
+ if(VISUAL_STYLES.indexOf(w.style)>=0&&w.style!=='planetfolk')out.style=w.style;
+ const sp=validateStyleParams(w.styleParams);if(sp)out.styleParams=sp;
  return out;
 }
 function validateVars(list){
  if(!Array.isArray(list))return null;const seen={},out=[];
- for(const v of list){if(out.length>=LIMITS.vars)break;if(!v||!VAR_NAME_RE.test(v.name)||seen[v.name])continue;seen[v.name]=1;out.push({name:v.name,value:num(v.value,0,-LIMITS.varAbs,LIMITS.varAbs)});}
+ for(const v of list){if(out.length>=LIMITS.vars)break;if(!v||!VAR_NAME_RE.test(v.name)||BAD_PROP_KEYS.has(v.name)||seen[v.name])continue;seen[v.name]=1;out.push({name:v.name,value:num(v.value,0,-LIMITS.varAbs,LIMITS.varAbs)});}
  return out.length?out:null;
 }
 // Accepts v1 or v2 (never mutates input) and always returns a clean allowlisted version 2 project.
@@ -578,6 +668,9 @@ export function validateProject(raw){
    if(o.group!==undefined){const g=cleanGroup(o.group);if(g)obj.group=g;}
    if(o.hp!==undefined)obj.hp=Math.round(num(o.hp,3,1,99));
    if(o.value!==undefined)obj.value=num(o.value,1,0,100);
+   const voice=validateVoice(o.voice);if(voice)obj.voice=voice;
+   const vfx=validateVfxConfig(o.vfx);if(vfx)obj.vfx=vfx;
+   const dlg=validateDialogue(o.dialogue);if(dlg)obj.dialogue=dlg;
    if(Array.isArray(o.logic)&&o.logic.length){const lRules=validateRules(o.logic,{max:LIMITS.rulesPerObject});if(lRules.length)obj.logic=lRules;}
    return obj;})};
   if(WEATHER.indexOf(s.weather)>=0)out.weather=s.weather;

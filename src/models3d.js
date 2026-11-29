@@ -1531,27 +1531,35 @@ export function makeToyMesh(o, assets, opts) {
       const ratio = fw / Math.max(1, fh);
 
       if (o.billboard === 'screen') {
-        sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, alphaTest: 0.05 }));
+        const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, alphaTest: 0.05 });
+        if (onMaterial) onMaterial(mat, false);
+        sprite = new THREE.Sprite(mat);
         sprite.position.y = 0.75;
       } else if (o.billboard === 'flat') {
+        const mat = new THREE.MeshStandardMaterial({ map: tex, transparent: true, alphaTest: 0.05, roughness: 0.9, side: THREE.DoubleSide });
+        if (onMaterial) onMaterial(mat, false);
         sprite = new THREE.Mesh(
           new THREE.PlaneGeometry(1, 1),
-          new THREE.MeshStandardMaterial({ map: tex, transparent: true, alphaTest: 0.05, roughness: 0.9, side: THREE.DoubleSide })
+          mat
         );
         sprite.rotation.x = -Math.PI / 2;
         sprite.position.y = 0.028;
         sprite.receiveShadow = true;
       } else if (o.billboard === 'wall') {
+        const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, alphaTest: 0.05, side: THREE.DoubleSide });
+        if (onMaterial) onMaterial(mat, false);
         sprite = new THREE.Mesh(
           new THREE.PlaneGeometry(1, 1),
-          new THREE.MeshBasicMaterial({ map: tex, transparent: true, alphaTest: 0.05, side: THREE.DoubleSide })
+          mat
         );
         sprite.position.y = 0.75;
         sprite.castShadow = true;
       } else {
+        const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, alphaTest: 0.05, side: THREE.DoubleSide });
+        if (onMaterial) onMaterial(mat, false);
         sprite = new THREE.Mesh(
           new THREE.PlaneGeometry(1, 1),
-          new THREE.MeshBasicMaterial({ map: tex, transparent: true, alphaTest: 0.05, side: THREE.DoubleSide })
+          mat
         );
         sprite.userData.upright = true;
         sprite.position.y = 0.75;
@@ -1635,6 +1643,7 @@ export function makeToyMesh(o, assets, opts) {
         emissive: '#9e87ff',
         emissiveIntensity: 0.65,
       });
+      if (onMaterial) onMaterial(veilMat, false);
       const veil = new THREE.Mesh(new THREE.PlaneGeometry(1.15, 1.6), veilMat);
       veil.position.set(0, 0.86, 0);
       g.add(veil);
@@ -1645,6 +1654,7 @@ export function makeToyMesh(o, assets, opts) {
         opacity: 0.24,
         side: THREE.DoubleSide,
       });
+      if (onMaterial) onMaterial(ringMat, false);
       const ring = new THREE.Mesh(new THREE.RingGeometry(0.28, 0.38, 20), ringMat);
       ring.rotation.x = -Math.PI / 2;
       ring.position.y = 0.025;

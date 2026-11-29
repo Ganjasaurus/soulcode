@@ -13,8 +13,10 @@ import {
   FLIP_EXPRESSIONS,
   RIG_PRESETS,
   CLIP_SLOTS,
+  VOICE_STYLES,
   getPlatform,
 } from '../contracts.js';
+import { playVoice } from '../audio-synth.js';
 import { icon as artIcon, esc as artEsc } from '../art.js';
 import { validateCreature } from '../model.js';
 import * as flipModDefault from './flipnote-canvas.js';
@@ -824,6 +826,10 @@ export function openCreatureForge(ctx) {
   let recordFrames = [];
   let recordTimer = 0;
   let playingRecorded = false;
+  const initVoice = existing && existing.creature && existing.creature.voice;
+  const creatureVoice = initVoice && typeof initVoice === 'object'
+    ? { style: VOICE_STYLES.indexOf(initVoice.style) >= 0 ? initVoice.style : 'none', pitch: clamp(Number(initVoice.pitch) || 1, 0.5, 2.0) }
+    : { style: 'none', pitch: 1.0 };
 
   // 3D / 2D Stage state
   let yaw = 0.35;
@@ -2242,6 +2248,15 @@ export function openCreatureForge(ctx) {
           esc(tr('forge.expr.' + id, lb[0], lb[1])) + '</button>';
       }).join(''),
       '</div>',
+      '<div class="cf-sec-label">' + esc(tr('forge.mocap.voiceTitle', 'CHARACTER VOICE', '角色语音音色')) + '</div>',
+      '<div class="cf-mocap-row">',
+      '  <select id="forge-voice-style" class="cf-select" aria-label="' + esc(tr('forge.mocap.voiceStyle', 'Voice preset', '音色预设')) + '">',
+      VOICE_STYLES.map(function (vs) {
+        return '<option value="' + vs + '"' + (creatureVoice.style === vs ? ' selected' : '') + '>' + esc(tr('voice.' + vs, vs, vs)) + '</option>';
+      }).join(''),
+      '  </select>',
+      '  <button type="button" id="forge-voice-test" class="cf-chip">' + esc(tr('forge.mocap.voiceTest', '♪ Test', '♪ 试听')) + '</button>',
+      '</div>',
       '<div class="cf-sec-label">' + esc(tr('forge.mocap.recorder', '4S CLIP RECORDER', '4 秒动作录制')) + '</div>',
       '<div class="cf-chip-grid cf-grid-4">',
       CLIP_SLOTS.map(function (id) {
@@ -2368,6 +2383,23 @@ export function openCreatureForge(ctx) {
       playBtn.onclick = function () {
         playingRecorded = !playingRecorded;
         renderMocapPane();
+      };
+    }
+
+    const voiceSel = q('#forge-voice-style');
+    if (voiceSel) {
+      voiceSel.onchange = function () {
+        creatureVoice.style = voiceSel.value;
+        if (creatureVoice.style !== 'none') {
+          try { playVoice(creatureVoice, { force: true, step: 0 }); } catch (e) {}
+        }
+      };
+    }
+    const voiceTestBtn = q('#forge-voice-test');
+    if (voiceTestBtn) {
+      voiceTestBtn.onclick = function () {
+        if (!creatureVoice.style || creatureVoice.style === 'none') return;
+        try { playVoice(creatureVoice, { force: true, step: Math.floor(Math.random() * 6) }); } catch (e) {}
       };
     }
 
@@ -2529,6 +2561,9 @@ export function openCreatureForge(ctx) {
       },
       clips: Object.assign({}, clips),
     };
+    if (creatureVoice.style && creatureVoice.style !== 'none') {
+      creaturePayload.voice = { style: creatureVoice.style, pitch: creatureVoice.pitch };
+    }
 
     const thumb = renderThumbnailDataUrl() || (existing && existing.thumb) || flipBaked.src;
     return {

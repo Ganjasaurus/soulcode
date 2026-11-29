@@ -6,12 +6,13 @@ import {
   MUSIC_THEMES,
   SONG_INSTRUMENTS,
   SONG_SCALES,
+  VOICE_STYLES,
   getPlatform,
   registerSoundPlayerFactory,
 } from './contracts.js';
 import { icon, esc } from './art.js';
 
-export { SFX_IDS, MUSIC_THEMES, SONG_INSTRUMENTS, SONG_SCALES };
+export { SFX_IDS, MUSIC_THEMES, SONG_INSTRUMENTS, SONG_SCALES, VOICE_STYLES };
 
 const TAU = Math.PI * 2;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -970,8 +971,111 @@ export function createSoundPlayer(options = {}) {
     }
   }
 
+  function synthVoiceChirp(ctx, dest, voice, stepIdx, opts) {
+    if (!ctx || !dest) return;
+    const o = opts || {};
+    const vObj = typeof voice === 'string' ? { style: voice, pitch: 1 } : (voice || {});
+    const style = VOICE_STYLES.indexOf(vObj.style) >= 0 ? vObj.style : 'cozy';
+    if (style === 'none') return;
+    const rawPitch = Number(vObj.pitch);
+    const pitchMul = Number.isFinite(rawPitch) ? clamp(rawPitch, 0.5, 2.0) : 1.0;
+
+    let cp = Number(o.charCode) || 0;
+    if (!cp && typeof o.char === 'string' && o.char) {
+      cp = o.char.codePointAt ? o.char.codePointAt(0) : o.char.charCodeAt(0);
+    }
+    const idx = cp > 0 ? cp : ((Number(stepIdx) || 0) * 131 + 17);
+    const semiOffset = (idx % 7) - 3;
+    const noteMul = Math.pow(2, semiOffset / 12);
+
+    const cfgMap = {
+      cozy:    { base: 440, wave: 'triangle', dur: 0.055, vol: 0.075, slide: 1.18, bp: 900 },
+      chirp:   { base: 720, wave: 'sine',     dur: 0.048, vol: 0.065, slide: 1.38, bp: 1500 },
+      robot:   { base: 280, wave: 'square',   dur: 0.052, vol: 0.042, slide: 0.92, bp: 750 },
+      deep:    { base: 145, wave: 'sawtooth', dur: 0.068, vol: 0.055, slide: 0.88, bp: 420 },
+      whisper: { base: 520, wave: 'sine',     dur: 0.045, vol: 0.032, slide: 1.05, bp: 1800 },
+      bell:    { base: 680, wave: 'sine',     dur: 0.075, vol: 0.058, slide: 1.02, bp: 2200 },
+    };
+    const cfg = cfgMap[style] || cfgMap.cozy;
+    const f0 = clamp(cfg.base * pitchMul * noteMul, 65, 3200);
+    const f1 = clamp(f0 * cfg.slide, 65, 3400);
+    const now = ctx.currentTime + (Number(o.delay) || 0);
+
+    try {
+      const osc = ctx.createOscillator();
+      const filt = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+      osc.type = cfg.wave;
+      osc.frequency.setValueAtTime(f0, now);
+      osc.frequency.exponentialRampToValueAtTime(f1, now + cfg.dur * 0.75);
+      filt.type = 'bandpass';
+      filt.frequency.setValueAtTime(clamp(cfg.bp * pitchMul, 200, 4000), now);
+      filt.Q.value = style === 'robot' ? 3.2 : 1.4;
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(cfg.vol, now + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + cfg.dur);
+      osc.connect(filt);
+      filt.connect(gain);
+      gain.connect(dest);
+      osc.start(now);
+      osc.stop(now + cfg.dur + 0.01);
+      osc.onended = () => {
+        try { osc.disconnect(); filt.disconnect(); gain.disconnect(); } catch (e) {}
+      };
+    } catch (e) { /* noop */ }
+  }
+
+  let _voiceGate = null;
+  let _lastVoiceMs = 0;
+
+  function ensureVoiceGate(ctx) {
+    if (!ctx) return null;
+    if (_voiceGate && _voiceGate.context === ctx) return _voiceGate;
+    try {
+      const g = ctx.createGain();
+      g.gain.value = 1;
+      g.connect(ctx.destination);
+      _voiceGate = g;
+      return g;
+    } catch (e) {
+      return ctx.destination;
+    }
+  }
+
+  function playVoiceChirp(voice, stepIdx, opts) {
+    if (muted || destroyed) return false;
+    const vs = typeof voice === 'string' ? voice : (voice && voice.style);
+    if (!vs || vs === 'none') return false;
+    const nowMs = Date.now();
+    if (nowMs - _lastVoiceMs < 45 && !(opts && opts.force)) return false;
+    _lastVoiceMs = nowMs;
+    const ctx = unlockWebAudio();
+    if (!ctx) return false;
+    const dest = ensureVoiceGate(ctx);
+    if (!dest) return false;
+    try {
+      if (dest.gain && _voiceGate === dest) dest.gain.setValueAtTime(1, ctx.currentTime);
+    } catch (e) {}
+    return synthVoiceChirp(ctx, dest, voice, stepIdx, opts);
+  }
+
+  function stopVoice() {
+    if (_voiceGate && _voiceGate.context) {
+      try {
+        const t = _voiceGate.context.currentTime;
+        _voiceGate.gain.cancelScheduledValues(t);
+        _voiceGate.gain.setValueAtTime(0.0001, t);
+      } catch (e) {}
+    }
+  }
+
   function destroy() {
     destroyed = true;
+    stopVoice();
+    if (_voiceGate) {
+      try { if (typeof _voiceGate.disconnect === 'function') _voiceGate.disconnect(); } catch (e) {}
+      _voiceGate = null;
+    }
     stopScheduler();
     activeBufferSources.forEach((s) => { try { s.stop(); } catch (e) {} });
     activeBufferSources.clear();
@@ -986,6 +1090,8 @@ export function createSoundPlayer(options = {}) {
     unlock: unlockWebAudio,
     playSfx,
     play: playSfx,
+    playVoice: playVoiceChirp,
+    stopVoice,
     startMusic,
     setTheme: startMusic,
     stopMusic: stopScheduler,
@@ -993,6 +1099,89 @@ export function createSoundPlayer(options = {}) {
     isMuted: () => muted,
     destroy,
   };
+}
+
+let _standaloneVoiceGate = null;
+let _standaloneVoiceMs = 0;
+
+export function stopVoice() {
+  if (_standaloneVoiceGate && _standaloneVoiceGate.context) {
+    try {
+      const t = _standaloneVoiceGate.context.currentTime;
+      _standaloneVoiceGate.gain.cancelScheduledValues(t);
+      _standaloneVoiceGate.gain.setValueAtTime(0.0001, t);
+    } catch (e) {}
+  }
+}
+
+export function playVoiceChirp(ctx, dest, voice, stepIdx, opts) {
+  if (!ctx || !dest) return false;
+  const o = opts || {};
+  const vObj = typeof voice === 'string' ? { style: voice, pitch: 1 } : (voice || {});
+  const style = VOICE_STYLES.indexOf(vObj.style) >= 0 ? vObj.style : 'cozy';
+  if (style === 'none') return false;
+  const rawPitch = Number(vObj.pitch);
+  const pitchMul = Number.isFinite(rawPitch) ? clamp(rawPitch, 0.5, 2.0) : 1.0;
+  let cp = Number(o.charCode) || 0;
+  if (!cp && typeof o.char === 'string' && o.char) {
+    cp = o.char.codePointAt ? o.char.codePointAt(0) : o.char.charCodeAt(0);
+  }
+  const idx = cp > 0 ? cp : ((Number(stepIdx) || 0) * 131 + 17);
+  const noteMul = Math.pow(2, ((idx % 7) - 3) / 12);
+  const cfgMap = {
+    cozy:    { base: 440, wave: 'triangle', dur: 0.055, vol: 0.075, slide: 1.18, bp: 900 },
+    chirp:   { base: 720, wave: 'sine',     dur: 0.048, vol: 0.065, slide: 1.38, bp: 1500 },
+    robot:   { base: 280, wave: 'square',   dur: 0.052, vol: 0.042, slide: 0.92, bp: 750 },
+    deep:    { base: 145, wave: 'sawtooth', dur: 0.068, vol: 0.055, slide: 0.88, bp: 420 },
+    whisper: { base: 520, wave: 'sine',     dur: 0.045, vol: 0.032, slide: 1.05, bp: 1800 },
+    bell:    { base: 680, wave: 'sine',     dur: 0.075, vol: 0.058, slide: 1.02, bp: 2200 },
+  };
+  const cfg = cfgMap[style] || cfgMap.cozy;
+  const f0 = clamp(cfg.base * pitchMul * noteMul, 65, 3200);
+  const f1 = clamp(f0 * cfg.slide, 65, 3400);
+  const now = ctx.currentTime + (Number(o.delay) || 0);
+  try {
+    const osc = ctx.createOscillator();
+    const filt = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    osc.type = cfg.wave;
+    osc.frequency.setValueAtTime(f0, now);
+    osc.frequency.exponentialRampToValueAtTime(f1, now + cfg.dur * 0.75);
+    filt.type = 'bandpass';
+    filt.frequency.setValueAtTime(clamp(cfg.bp * pitchMul, 200, 4000), now);
+    filt.Q.value = style === 'robot' ? 3.2 : 1.4;
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(cfg.vol, now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + cfg.dur);
+    osc.connect(filt); filt.connect(gain); gain.connect(dest);
+    osc.start(now); osc.stop(now + cfg.dur + 0.01);
+    osc.onended = () => { try { osc.disconnect(); filt.disconnect(); gain.disconnect(); } catch (e) {} };
+    return true;
+  } catch (e) { return false; }
+}
+
+export function playVoice(voice, opts) {
+  const vs = typeof voice === 'string' ? voice : (voice && voice.style);
+  if (!vs || vs === 'none') return false;
+  const nowMs = Date.now();
+  if (nowMs - _standaloneVoiceMs < 45 && !(opts && opts.force)) return false;
+  _standaloneVoiceMs = nowMs;
+  const ctx = unlockWebAudio();
+  if (!ctx) return false;
+  if (!_standaloneVoiceGate || _standaloneVoiceGate.context !== ctx) {
+    try {
+      const g = ctx.createGain();
+      g.gain.value = 1;
+      g.connect(ctx.destination);
+      _standaloneVoiceGate = g;
+    } catch (e) { _standaloneVoiceGate = ctx.destination; }
+  }
+  try {
+    if (_standaloneVoiceGate && _standaloneVoiceGate.gain) {
+      _standaloneVoiceGate.gain.setValueAtTime(1, ctx.currentTime);
+    }
+  } catch (e) {}
+  return playVoiceChirp(ctx, _standaloneVoiceGate || ctx.destination, voice, (opts && opts.step) || 0, opts);
 }
 
 registerSoundPlayerFactory(createSoundPlayer);

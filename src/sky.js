@@ -63,8 +63,8 @@ function toByte(v) {
   return v <= 0 ? 0 : v >= 1 ? 255 : Math.round(v * 255);
 }
 
-let cachedCloudCube = null;
-let cachedStarTex = null;
+let cachedCloudFaces = null;
+let cachedStarPixels = null;
 
 function buildCloudFace(face, size) {
   const out = new Uint8Array(size * size * 4);
@@ -95,10 +95,13 @@ function buildCloudFace(face, size) {
 }
 
 function getCloudCube() {
-  if (cachedCloudCube) return cachedCloudCube;
+  if (!cachedCloudFaces) {
+    cachedCloudFaces = [];
+    for (let f = 0; f < 6; f++) cachedCloudFaces.push(buildCloudFace(f, CLOUD_FACE));
+  }
   const faces = [];
   for (let f = 0; f < 6; f++) {
-    const tex = new THREE.DataTexture(buildCloudFace(f, CLOUD_FACE), CLOUD_FACE, CLOUD_FACE, THREE.RGBAFormat, THREE.UnsignedByteType);
+    const tex = new THREE.DataTexture(cachedCloudFaces[f], CLOUD_FACE, CLOUD_FACE, THREE.RGBAFormat, THREE.UnsignedByteType);
     tex.needsUpdate = true;
     faces.push(tex);
   }
@@ -110,35 +113,35 @@ function getCloudCube() {
   cube.minFilter = THREE.LinearFilter;
   cube.generateMipmaps = false;
   cube.needsUpdate = true;
-  cachedCloudCube = cube;
   return cube;
 }
 
 function getStarTexture() {
-  if (cachedStarTex) return cachedStarTex;
-  const data = new Uint8Array(STAR_SIZE * STAR_SIZE * 4);
-  let s = 2463534242;
-  const next = () => {
-    s ^= s << 13;
-    s ^= s >>> 17;
-    s ^= s << 5;
-    return (s >>> 0) / 4294967295;
-  };
-  for (let i = 0; i < STAR_SIZE * STAR_SIZE; i++) {
-    const o = i * 4;
-    data[o] = Math.floor(next() * 255);
-    data[o + 1] = Math.floor(next() * 255);
-    data[o + 2] = Math.floor(next() * 255);
-    data[o + 3] = Math.floor(next() * 255);
+  if (!cachedStarPixels) {
+    const data = new Uint8Array(STAR_SIZE * STAR_SIZE * 4);
+    let s = 2463534242;
+    const next = () => {
+      s ^= s << 13;
+      s ^= s >>> 17;
+      s ^= s << 5;
+      return (s >>> 0) / 4294967295;
+    };
+    for (let i = 0; i < STAR_SIZE * STAR_SIZE; i++) {
+      const o = i * 4;
+      data[o] = Math.floor(next() * 255);
+      data[o + 1] = Math.floor(next() * 255);
+      data[o + 2] = Math.floor(next() * 255);
+      data[o + 3] = Math.floor(next() * 255);
+    }
+    cachedStarPixels = data;
   }
-  const tex = new THREE.DataTexture(data, STAR_SIZE, STAR_SIZE, THREE.RGBAFormat, THREE.UnsignedByteType);
+  const tex = new THREE.DataTexture(cachedStarPixels, STAR_SIZE, STAR_SIZE, THREE.RGBAFormat, THREE.UnsignedByteType);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.magFilter = THREE.LinearFilter;
   tex.minFilter = THREE.LinearFilter;
   tex.generateMipmaps = false;
   tex.needsUpdate = true;
-  cachedStarTex = tex;
   return tex;
 }
 
@@ -352,6 +355,9 @@ const SKY_FRAG = [
   'uniform vec4 uCloudP;',
   'uniform vec3 uCloudLit;',
   'uniform vec3 uCloudDark;',
+  'uniform float uStyleMode;',
+  'uniform vec4 uStyleP1;',
+  'uniform vec4 uStyleP2;',
   'varying vec3 vDir;',
   'void main() {',
   '  vec3 d = normalize(vDir);',
@@ -384,11 +390,50 @@ const SKY_FRAG = [
   '    vec3 a = abs(d);',
   '    vec2 uv = a.x > a.y && a.x > a.z ? d.yz / max(0.001, a.x) : (a.y > a.z ? d.xz / max(0.001, a.y) : d.xy / max(0.001, a.z));',
   '    vec4 n = texture2D(uNoise, uv * 1.45 + a.zx * 0.33);',
-  '    float star = smoothstep(0.965, 1.0, n.b) * (0.55 + 0.45 * sin(uSkyTime * 2.2 + n.a * 42.0));',
-  '    col += vec3(0.9, 0.95, 1.0) * (star * uSkyP.x * smoothstep(-0.08, 0.22, h) * (1.0 - cloud));',
+  "    float star = smoothstep(0.965, 1.0, n.b) * (0.55 + 0.45 * sin(uSkyTime * 2.2 + n.a * 42.0));",
+  "    col += vec3(0.9, 0.95, 1.0) * (star * uSkyP.x * smoothstep(-0.08, 0.22, h) * (1.0 - cloud));",
+  "  }",
+  '  if (uStyleMode > 0.5 || abs(uStyleP1.y - 1.0) > 0.02 || abs(uStyleP1.z) > 0.02 || abs(uStyleP2.x - 1.0) > 0.02) {',
+  '    float lum = dot(col, vec3(0.299, 0.587, 0.114));',
+  '    if (uStyleMode > 0.5 && uStyleMode < 1.5) {',
+  '      vec3 cel = floor(col * 9.0 + 0.45) / 9.0;',
+  '      col = mix(col, mix(vec3(lum), cel, 1.24), 0.72);',
+  '    } else if (uStyleMode >= 1.5 && uStyleMode < 2.5) {',
+  '      vec2 bp = mod(floor(gl_FragCoord.xy), 4.0);',
+  '      vec2 bq = floor(bp * 0.5);',
+  '      float bay = fract(bp.x * 0.5 + bp.y * bp.y * 0.75) + fract(bq.x * 0.5 + bq.y * bq.y * 0.75) * 0.25;',
+  '      float lv = uStyleP2.w > 0.5 ? uStyleP2.w : 16.0;',
+  '      col = floor(col * lv + (bay - 0.5) * 0.85) / lv;',
+  '    } else if (uStyleMode >= 2.5 && uStyleMode < 3.5) {',
+  '      vec2 bp = mod(floor(gl_FragCoord.xy * 0.5), 4.0);',
+  '      vec2 bq = floor(bp * 0.5);',
+  '      float bay = fract(bp.x * 0.5 + bp.y * bp.y * 0.75) + fract(bq.x * 0.5 + bq.y * bq.y * 0.75) * 0.25;',
+  '      float ql = clamp(floor((lum + (bay - 0.5) * 0.24) * 3.99), 0.0, 3.0);',
+  '      vec3 g0 = vec3(0.059, 0.220, 0.059);',
+  '      vec3 g1 = vec3(0.188, 0.384, 0.188);',
+  '      vec3 g2 = vec3(0.545, 0.675, 0.059);',
+  '      vec3 g3 = vec3(0.608, 0.737, 0.059);',
+  '      col = ql < 0.5 ? g0 : (ql < 1.5 ? g1 : (ql < 2.5 ? g2 : g3));',
+  '    } else if (uStyleMode >= 3.5 && uStyleMode < 4.5) {',
+  '      float hb = 1.0 - smoothstep(0.0, 0.32, abs(h));',
+  '      col = col * vec3(0.32, 0.22, 0.58) + vec3(0.75, 0.14, 0.68) * hb * 0.52 + vec3(0.08, 0.72, 0.92) * (1.0 - t) * 0.26;',
+  '    } else if (uStyleMode >= 4.5 && uStyleMode < 5.5) {',
+  '      col = mix(col, vec3(0.98, 0.94, 0.88), 0.26);',
+  '    } else if (uStyleMode >= 5.5 && uStyleMode < 6.5) {',
+  '      float nl = smoothstep(0.08, 0.92, lum);',
+  '      col = mix(vec3(0.09, 0.10, 0.13), vec3(0.84, 0.87, 0.92), nl);',
+  '    } else if (uStyleMode >= 6.5) {',
+  '      col = mix(col, vec3(0.98, 0.82, 0.94), 0.28) + vec3(0.12, 0.08, 0.16) * (1.0 - t);',
+  '    }',
+  '    float gLum = dot(col, vec3(0.299, 0.587, 0.114));',
+  '    if (uStyleMode < 2.5 || uStyleMode > 3.5) {',
+  '      col = mix(vec3(gLum), col, uStyleP1.y);',
+  '      col += vec3(uStyleP1.z * 0.14, uStyleP1.z * 0.04, -uStyleP1.z * 0.14);',
+  '    }',
+  '    col = clamp((col - 0.5) * max(0.5, uStyleP2.x) + 0.5, 0.0, 1.0);',
   '  }',
-  '  gl_FragColor = vec4(col, 1.0);',
-  '}',
+  "  gl_FragColor = vec4(col, 1.0);",
+  "}",
 ].join('\n');
 
 const AXIS_A = new THREE.Vector3(0.2, 1.0, 0.12).normalize();
@@ -407,14 +452,17 @@ export class SkyDome {
       uHorizon: { value: new THREE.Vector3(0.58, 0.85, 0.86) },
       uGlow: { value: new THREE.Vector3(0.95, 0.82, 0.56) },
       uSkyP: { value: new THREE.Vector4(0, 0, 1, 0) },
-      uNoise: { value: getStarTexture() },
+      uNoise: { value: (this._starTex = getStarTexture()) },
       uSkyTime: { value: 0 },
-      uCloud: { value: getCloudCube() },
+      uCloud: { value: (this._cloudCube = getCloudCube()) },
       uCloudA: { value: new THREE.Matrix3() },
       uCloudB: { value: new THREE.Matrix3() },
       uCloudP: { value: new THREE.Vector4(0.55, 9, 1, 1) },
       uCloudLit: { value: new THREE.Vector3(1, 1, 1) },
       uCloudDark: { value: new THREE.Vector3(0.7, 0.78, 0.86) },
+      uStyleMode: { value: 0 },
+      uStyleP1: { value: new THREE.Vector4(0, 1, 0, 1) },
+      uStyleP2: { value: new THREE.Vector4(1, 0, 0, 0) },
     };
 
     this.material = new THREE.ShaderMaterial({
@@ -440,6 +488,14 @@ export class SkyDome {
     this.theme = 'forest';
     this.weather = 'clear';
     this.timeOfDay = null;
+    this.styleMode = 0;
+  }
+
+  setStyle(modeIndex, contrast = 1, vignette = 0, glow = 0, posterize = 0, sat = 1, warmth = 0) {
+    this.styleMode = Number(modeIndex) || 0;
+    this.uniforms.uStyleMode.value = this.styleMode;
+    this.uniforms.uStyleP1.value.set(0, Number.isFinite(Number(sat)) ? Number(sat) : 1, Number.isFinite(Number(warmth)) ? Number(warmth) : 0, 1);
+    this.uniforms.uStyleP2.value.set(contrast, vignette, glow, posterize);
   }
 
   setCamera(camera, aspect) {
@@ -545,19 +601,31 @@ export class SkyDome {
   }
 
   reupload() {
-    if (cachedCloudCube) {
-      cachedCloudCube.needsUpdate = true;
-      const imgs = cachedCloudCube.image;
+    if (this._cloudCube) {
+      this._cloudCube.needsUpdate = true;
+      const imgs = this._cloudCube.image;
       if (Array.isArray(imgs)) {
         for (let i = 0; i < imgs.length; i++) if (imgs[i]) imgs[i].needsUpdate = true;
       }
     }
-    if (cachedStarTex) cachedStarTex.needsUpdate = true;
+    if (this._starTex) this._starTex.needsUpdate = true;
   }
 
   dispose() {
     this.mesh.geometry.dispose();
     this.material.dispose();
+    if (this._cloudCube) {
+      const imgs = this._cloudCube.image;
+      if (Array.isArray(imgs)) {
+        for (let i = 0; i < imgs.length; i++) if (imgs[i] && typeof imgs[i].dispose === 'function') imgs[i].dispose();
+      }
+      this._cloudCube.dispose();
+      this._cloudCube = null;
+    }
+    if (this._starTex) {
+      this._starTex.dispose();
+      this._starTex = null;
+    }
   }
 }
 
@@ -576,11 +644,39 @@ export function drawSky2D(ctx, w, h, theme, opts) {
   const o = opts || {};
   const time = Number.isFinite(o.time) ? o.time : 0;
   const weather = o.weather || 'clear';
+  const style = o.style || 'planetfolk';
   const pal = SKY_PALETTES[theme] || SKY_PALETTES.forest;
 
+  let zCol = pal.zenith;
+  let hCol = pal.horizon;
+  let clCol = pal.cloudLit;
+  if (style === 'gameboy') {
+    zCol = [0.188, 0.384, 0.188];
+    hCol = [0.545, 0.675, 0.059];
+    clCol = [0.608, 0.737, 0.059];
+  } else if (style === 'noir') {
+    const zl = zCol[0] * 0.299 + zCol[1] * 0.587 + zCol[2] * 0.114;
+    const hl = hCol[0] * 0.299 + hCol[1] * 0.587 + hCol[2] * 0.114;
+    zCol = [zl * 0.72, zl * 0.74, zl * 0.78];
+    hCol = [hl * 0.9, hl * 0.92, hl * 0.95];
+    clCol = [0.88, 0.9, 0.93];
+  } else if (style === 'neon') {
+    zCol = [0.05, 0.04, 0.18];
+    hCol = [0.34, 0.09, 0.42];
+    clCol = [0.35, 0.88, 0.98];
+  } else if (style === 'watercolor') {
+    zCol = [zCol[0] * 0.78 + 0.21, zCol[1] * 0.78 + 0.19, zCol[2] * 0.78 + 0.17];
+    hCol = [hCol[0] * 0.76 + 0.23, hCol[1] * 0.76 + 0.21, hCol[2] * 0.76 + 0.19];
+    clCol = [0.98, 0.96, 0.92];
+  } else if (style === 'dreamy') {
+    zCol = [zCol[0] * 0.7 + 0.26, zCol[1] * 0.7 + 0.18, zCol[2] * 0.7 + 0.28];
+    hCol = [0.98, 0.78, 0.88];
+    clCol = [1, 0.92, 0.98];
+  }
+
   const grad = ctx.createLinearGradient(0, 0, 0, h);
-  grad.addColorStop(0, rgbCss(pal.zenith));
-  grad.addColorStop(1, rgbCss(pal.horizon));
+  grad.addColorStop(0, rgbCss(zCol));
+  grad.addColorStop(1, rgbCss(hCol));
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
 
@@ -623,7 +719,7 @@ export function drawSky2D(ctx, w, h, theme, opts) {
 
   // Drifting clouds
   if (theme !== 'space' && pal.cover > 0.1) {
-    ctx.fillStyle = rgbCss(pal.cloudLit, weather === 'rain' ? 0.34 : 0.24);
+    ctx.fillStyle = rgbCss(clCol, weather === 'rain' ? 0.34 : 0.24);
     for (let i = 0; i < 5; i++) {
       const cx = (((i * 230 + time * (10 + i * 3)) % (w + 180)) - 90);
       const cy = h * (0.1 + (i % 3) * 0.08);

@@ -16,6 +16,7 @@ import { makeToyMesh, exportGroupToGLB, renderVoxel2dThumb } from './models3d.js
 import { drawCreature2d } from './creature-runtime.js';
 import { SkyDome, drawSky2D } from './sky.js';
 import { VfxSystem } from './vfx.js';
+import { renderTranslate } from './i18n/render.js';
 
 export { exportGroupToGLB };
 
@@ -212,6 +213,221 @@ function makeTileCanvasSafe(tile) {
 // ---------------------------------------------------------------------------
 // Planetfolk/Dog Balls 4x4 Bayer Dither Occlusion Cutaway Shader Patch
 // ---------------------------------------------------------------------------
+// 8-Style Visual Look & Shader Style Engine (WebGL1-safe + 2D Canvas Mirror)
+// ---------------------------------------------------------------------------
+
+export const VISUAL_STYLE_DEFS = {
+  planetfolk: { index: 0, outline: 0.0, sat: 1.0, warmth: 0.0, pixelScale: 1, contrast: 1.0, vignette: 0.0, glow: 0.0, posterize: 0, exposure: 1.08 },
+  anime:      { index: 1, outline: 0.65, sat: 1.28, warmth: 0.06, pixelScale: 1, contrast: 1.08, vignette: 0.08, glow: 0.28, posterize: 4, exposure: 1.14 },
+  retro64:    { index: 2, outline: 0.0, sat: 1.12, warmth: 0.05, pixelScale: 3, contrast: 1.08, vignette: 0.16, glow: 0.0, posterize: 12, exposure: 1.06 },
+  gameboy:    { index: 3, outline: 0.25, sat: 0.0, warmth: 0.0, pixelScale: 4, contrast: 1.14, vignette: 0.14, glow: 0.0, posterize: 4, exposure: 1.04 },
+  neon:       { index: 4, outline: 0.45, sat: 1.42, warmth: -0.1, pixelScale: 1, contrast: 1.24, vignette: 0.34, glow: 0.72, posterize: 0, exposure: 1.12 },
+  watercolor: { index: 5, outline: 0.32, sat: 0.88, warmth: 0.18, pixelScale: 1, contrast: 0.94, vignette: 0.22, glow: 0.18, posterize: 0, exposure: 1.14 },
+  noir:       { index: 6, outline: 0.48, sat: 0.0, warmth: 0.02, pixelScale: 1, contrast: 1.38, vignette: 0.46, glow: 0.12, posterize: 0, exposure: 1.05 },
+  dreamy:     { index: 7, outline: 0.18, sat: 1.08, warmth: 0.22, pixelScale: 1, contrast: 0.96, vignette: 0.24, glow: 0.68, posterize: 0, exposure: 1.18 },
+};
+
+export function createStyleUniforms() {
+  return {
+    uStyleMode: { value: 0 },
+    uStyleP1: { value: new THREE.Vector4(0, 1, 0, 1) },
+    uStyleP2: { value: new THREE.Vector4(1, 0, 0, 0) },
+    uStyleRes: { value: new THREE.Vector4(1 / 800, 1 / 600, 800, 600) },
+  };
+}
+
+const _soulPatchState = new WeakMap();
+
+export function patchSoulMaterial(material, styleUniforms, cutUniforms, enableCutaway = false) {
+  if (!material) return material;
+  let state = _soulPatchState.get(material);
+  if (state) {
+    if (enableCutaway && cutUniforms && !state.cut) {
+      state.cut = true;
+      state.cutUniforms = cutUniforms;
+      material.needsUpdate = true;
+    }
+    if (styleUniforms && !state.styleUniforms) {
+      state.styleUniforms = styleUniforms;
+      material.needsUpdate = true;
+    }
+    return material;
+  }
+
+  const own = (k) => Object.prototype.hasOwnProperty.call(material, k);
+  const prevCompile = own('onBeforeCompile') && typeof material.onBeforeCompile === 'function' ? material.onBeforeCompile : null;
+  const prevKeyFn = own('customProgramCacheKey') && typeof material.customProgramCacheKey === 'function' ? material.customProgramCacheKey : null;
+  let prevKeyStr = '';
+  if (prevKeyFn) {
+    try { prevKeyStr = String(prevKeyFn.call(material)); } catch (e) { prevKeyStr = ''; }
+  }
+  state = {
+    prevKeyStr,
+    prevCompile,
+    styleUniforms: styleUniforms || null,
+    cutUniforms: cutUniforms || null,
+    cut: Boolean(enableCutaway && cutUniforms),
+  };
+  _soulPatchState.set(material, state);
+
+  material.customProgramCacheKey = () => (
+    state.prevKeyStr + '|sc-style-v21' + (state.styleUniforms ? '' : '-ns') + (state.cut ? '-cut' : '')
+  );
+
+  material.onBeforeCompile = (shader, glRenderer) => {
+    if (state.prevCompile) {
+      try { state.prevCompile.call(material, shader, glRenderer); } catch (e) { /* keep base compile */ }
+    }
+    const sUnif = state.styleUniforms;
+    const cUnif = state.cut ? state.cutUniforms : null;
+    const useCut = Boolean(state.cut && cUnif);
+    if (sUnif) {
+      shader.uniforms.uStyleMode = sUnif.uStyleMode;
+      shader.uniforms.uStyleP1 = sUnif.uStyleP1;
+      shader.uniforms.uStyleP2 = sUnif.uStyleP2;
+      shader.uniforms.uStyleRes = sUnif.uStyleRes;
+    }
+    if (useCut) {
+      shader.uniforms.uCutA = cUnif.uCutA;
+      shader.uniforms.uCutAB = cUnif.uCutAB;
+      shader.uniforms.uCutP = cUnif.uCutP;
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          [
+            '#include <common>',
+            'uniform vec4 uCutA;',
+            'uniform vec4 uCutAB;',
+            'varying vec4 vCut;',
+          ].join('\n')
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          [
+            '#include <worldpos_vertex>',
+            'vec4 scCutWp = vec4( transformed, 1.0 );',
+            '#ifdef USE_INSTANCING',
+            '  scCutWp = instanceMatrix * scCutWp;',
+            '#endif',
+            'scCutWp = modelMatrix * scCutWp;',
+            'vec3 scCutRel = scCutWp.xyz - uCutA.xyz;',
+            'float scCutAlong = dot( scCutRel, uCutAB.xyz ) * uCutA.w;',
+            'vCut = vec4( scCutRel - uCutAB.xyz * scCutAlong, scCutAlong );',
+          ].join('\n')
+        );
+    }
+
+    const cutDecl = useCut
+      ? [
+          'uniform vec4 uCutAB;',
+          'uniform vec4 uCutP;',
+          'varying vec4 vCut;',
+        ].join('\n')
+      : '';
+
+    const cutFrag = useCut
+      ? [
+          'if ( uCutP.z > 0.01 ) {',
+          '  float cutT = clamp( vCut.w, 0.0, 1.0 );',
+          '  vec3 cutV = vCut.xyz + uCutAB.xyz * ( vCut.w - cutT );',
+          '  float hole = 1.0 - clamp( ( dot( cutV, cutV ) - uCutP.x ) * uCutP.y, 0.0, 1.0 );',
+          '  hole *= clamp( ( 1.0 - vCut.w ) * uCutAB.w * 2.0, 0.0, 1.0 );',
+          '  float gone = hole * uCutP.z;',
+          '  if ( gone > 0.01 ) {',
+          '    vec2 cutP = mod( floor( gl_FragCoord.xy / max( uCutP.w, 1.0 ) ), 4.0 );',
+          '    vec2 cutQ = floor( cutP * 0.5 );',
+          '    float bayer = fract( cutP.x * 0.5 + cutP.y * cutP.y * 0.75 ) + fract( cutQ.x * 0.5 + cutQ.y * cutQ.y * 0.75 ) * 0.25 + 0.03125;',
+          '    if ( gone > bayer ) discard;',
+          '  }',
+          '}',
+        ].join('\n')
+      : '';
+
+    const styleFrag = sUnif
+      ? [
+          'if ( uStyleMode > 0.5 || abs( uStyleP1.y - 1.0 ) > 0.02 || abs( uStyleP1.z ) > 0.02 || abs( uStyleP2.x - 1.0 ) > 0.02 || uStyleP2.y > 0.01 ) {',
+          '  vec3 scCol = clamp( gl_FragColor.rgb, 0.0, 1.0 );',
+          '  float scLum = dot( scCol, vec3( 0.299, 0.587, 0.114 ) );',
+          '  float scRim = 0.0;',
+          '  #if defined(STANDARD)',
+          '    vec3 scN = normalize( normal );',
+          '    vec3 scV = normalize( vViewPosition );',
+          '    scRim = 1.0 - clamp( abs( dot( scN, scV ) ), 0.0, 1.0 );',
+          '  #endif',
+          '  if ( uStyleMode > 0.5 && uStyleMode < 1.5 ) {',
+          '    float celQ = clamp( floor( scLum * max( 2.0, uStyleP2.w ) + 0.35 ) / max( 2.0, uStyleP2.w ), 0.05, 1.0 );',
+          '    scCol = scCol * ( mix( scLum, celQ, 0.65 ) / max( 0.04, scLum ) );',
+          '    scCol += vec3( 0.12, 0.14, 0.18 ) * smoothstep( 0.52, 0.78, scRim ) * uStyleP2.z;',
+          '    scCol = mix( scCol, vec3( 0.08, 0.06, 0.13 ), smoothstep( 0.72, 0.90, scRim ) * uStyleP1.x );',
+          '  } else if ( uStyleMode >= 1.5 && uStyleMode < 2.5 ) {',
+          '    vec2 scBp = mod( floor( ( gl_FragCoord.xy + vec2( 2.0, 1.0 ) ) / max( 1.0, floor( uStyleP1.w * 0.5 ) ) ), 4.0 );',
+          '    vec2 scBq = floor( scBp * 0.5 );',
+          '    float scBay = fract( scBp.x * 0.5 + scBp.y * scBp.y * 0.75 ) + fract( scBq.x * 0.5 + scBq.y * scBq.y * 0.75 ) * 0.25;',
+          '    float lv = max( 4.0, uStyleP2.w );',
+          '    scCol = floor( scCol * lv + ( scBay - 0.5 ) * 0.85 ) / lv;',
+          '  } else if ( uStyleMode >= 2.5 && uStyleMode < 3.5 ) {',
+          '    vec2 scBp = mod( floor( ( gl_FragCoord.xy + vec2( 2.0, 1.0 ) ) / max( 1.0, floor( uStyleP1.w * 0.5 ) ) ), 4.0 );',
+          '    vec2 scBq = floor( scBp * 0.5 );',
+          '    float scBay = fract( scBp.x * 0.5 + scBp.y * scBp.y * 0.75 ) + fract( scBq.x * 0.5 + scBq.y * scBq.y * 0.75 ) * 0.25;',
+          '    float ql = clamp( floor( ( scLum + ( scBay - 0.5 ) * 0.24 ) * 3.99 ), 0.0, 3.0 );',
+          '    vec3 gb0 = vec3( 0.059, 0.220, 0.059 );',
+          '    vec3 gb1 = vec3( 0.188, 0.384, 0.188 );',
+          '    vec3 gb2 = vec3( 0.545, 0.675, 0.059 );',
+          '    vec3 gb3 = vec3( 0.608, 0.737, 0.059 );',
+          '    vec3 gb = ql < 0.5 ? gb0 : ( ql < 1.5 ? gb1 : ( ql < 2.5 ? gb2 : gb3 ) );',
+          '    gb = mix( gb, gb0, smoothstep( 0.75, 0.92, scRim ) * uStyleP1.x );',
+          '    scCol = gb;',
+          '  } else if ( uStyleMode >= 3.5 && uStyleMode < 4.5 ) {',
+          '    float scan = 0.94 + 0.06 * sin( gl_FragCoord.y * 1.6 );',
+          '    vec3 rimCol = mix( vec3( 0.06, 0.92, 1.0 ), vec3( 1.0, 0.22, 0.82 ), scRim );',
+          '    scCol = ( scCol * vec3( 0.68, 0.64, 0.92 ) + rimCol * ( smoothstep( 0.38, 0.85, scRim ) * uStyleP2.z * 0.9 ) ) * scan;',
+          '  } else if ( uStyleMode >= 4.5 && uStyleMode < 5.5 ) {',
+          '    float paper = fract( sin( dot( floor( gl_FragCoord.xy * 0.5 ), vec2( 12.9898, 78.233 ) ) ) * 43758.5453 );',
+          '    scCol = mix( scCol, vec3( 0.98, 0.95, 0.88 ), 0.16 ) * ( 0.95 + paper * 0.09 );',
+          '    scCol *= 1.0 - smoothstep( 0.56, 0.90, scRim ) * uStyleP1.x * 0.45;',
+          '  } else if ( uStyleMode >= 5.5 && uStyleMode < 6.5 ) {',
+          '    float ink = smoothstep( 0.06, 0.92, scLum );',
+          '    float grain = fract( sin( dot( gl_FragCoord.xy, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 );',
+          '    scCol = mix( vec3( 0.07, 0.08, 0.11 ), vec3( 0.90, 0.92, 0.95 ), ink ) * ( 0.95 + grain * 0.08 );',
+          '    scCol = mix( scCol, vec3( 0.03, 0.03, 0.04 ), smoothstep( 0.72, 0.92, scRim ) * uStyleP1.x );',
+          '  } else if ( uStyleMode >= 6.5 ) {',
+          '    scCol = mix( scCol, vec3( 0.99, 0.86, 0.95 ), 0.18 );',
+          '    scCol += vec3( 0.96, 0.76, 0.98 ) * smoothstep( 0.42, 0.86, scRim ) * uStyleP2.z * 0.45;',
+          '  }',
+          '  float gLum = dot( scCol, vec3( 0.299, 0.587, 0.114 ) );',
+          '  if ( uStyleMode < 2.5 || uStyleMode > 3.5 ) {',
+          '    scCol = mix( vec3( gLum ), scCol, uStyleP1.y );',
+          '    scCol += vec3( uStyleP1.z * 0.14, uStyleP1.z * 0.04, -uStyleP1.z * 0.14 );',
+          '  }',
+          '  scCol = clamp( ( scCol - 0.5 ) * uStyleP2.x + 0.5, 0.0, 1.0 );',
+          '  if ( uStyleP2.y > 0.01 ) {',
+          '    vec2 vigUv = gl_FragCoord.xy * uStyleRes.xy - 0.5;',
+          '    float vig = 1.0 - dot( vigUv, vigUv ) * uStyleP2.y * 1.45;',
+          '    scCol *= clamp( vig, 0.35, 1.0 );',
+          '  }',
+          '  gl_FragColor.rgb = scCol;',
+          '}',
+        ].join('\n')
+      : '';
+
+    let frag = shader.fragmentShader.replace(
+      '#include <common>',
+      [
+        '#include <common>',
+        sUnif ? 'uniform float uStyleMode;\nuniform vec4 uStyleP1;\nuniform vec4 uStyleP2;\nuniform vec4 uStyleRes;' : '',
+        cutDecl,
+      ].join('\n')
+    );
+    if (frag.indexOf('#include <dithering_fragment>') >= 0) {
+      frag = frag.replace('#include <dithering_fragment>', [cutFrag, '#include <dithering_fragment>', styleFrag].join('\n'));
+    } else if (frag.indexOf('#include <fog_fragment>') >= 0) {
+      frag = frag.replace('#include <fog_fragment>', [cutFrag, '#include <fog_fragment>', styleFrag].join('\n'));
+    }
+    shader.fragmentShader = frag;
+  };
+  return material;
+}
 
 function createCutawayUniforms() {
   return {
@@ -221,71 +437,8 @@ function createCutawayUniforms() {
   };
 }
 
-function patchCutawayMaterial(material, cutUniforms) {
-  if (!material || material.userData.cutawayPatched) return material;
-  material.userData.cutawayPatched = true;
-  material.customProgramCacheKey = () => 'sc-cutaway-v1';
-  material.onBeforeCompile = (shader) => {
-    shader.uniforms.uCutA = cutUniforms.uCutA;
-    shader.uniforms.uCutAB = cutUniforms.uCutAB;
-    shader.uniforms.uCutP = cutUniforms.uCutP;
-
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        [
-          '#include <common>',
-          'uniform vec4 uCutA;',
-          'uniform vec4 uCutAB;',
-          'varying vec4 vCut;',
-        ].join('\n')
-      )
-      .replace(
-        '#include <worldpos_vertex>',
-        [
-          '#include <worldpos_vertex>',
-          'vec4 scCutWp = vec4( transformed, 1.0 );',
-          '#ifdef USE_INSTANCING',
-          '  scCutWp = instanceMatrix * scCutWp;',
-          '#endif',
-          'scCutWp = modelMatrix * scCutWp;',
-          'vec3 scCutRel = scCutWp.xyz - uCutA.xyz;',
-          'float scCutAlong = dot( scCutRel, uCutAB.xyz ) * uCutA.w;',
-          'vCut = vec4( scCutRel - uCutAB.xyz * scCutAlong, scCutAlong );',
-        ].join('\n')
-      );
-
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        [
-          '#include <common>',
-          'uniform vec4 uCutAB;',
-          'uniform vec4 uCutP;',
-          'varying vec4 vCut;',
-        ].join('\n')
-      )
-      .replace(
-        '#include <dithering_fragment>',
-        [
-          'if ( uCutP.z > 0.01 ) {',
-          '  float cutT = clamp( vCut.w, 0.0, 1.0 );',
-          '  vec3 cutV = vCut.xyz + uCutAB.xyz * ( vCut.w - cutT );',
-          '  float hole = 1.0 - clamp( ( dot( cutV, cutV ) - uCutP.x ) * uCutP.y, 0.0, 1.0 );',
-          '  hole *= clamp( ( 1.0 - vCut.w ) * uCutAB.w * 2.0, 0.0, 1.0 );',
-          '  float gone = hole * uCutP.z;',
-          '  if ( gone > 0.01 ) {',
-          '    vec2 cutP = mod( floor( gl_FragCoord.xy / uCutP.w ), 4.0 );',
-          '    vec2 cutQ = floor( cutP * 0.5 );',
-          '    float bayer = fract( cutP.x * 0.5 + cutP.y * cutP.y * 0.75 ) + fract( cutQ.x * 0.5 + cutQ.y * cutQ.y * 0.75 ) * 0.25 + 0.03125;',
-          '    if ( gone > bayer ) discard;',
-          '  }',
-          '}',
-          '#include <dithering_fragment>',
-        ].join('\n')
-      );
-  };
-  return material;
+function patchCutawayMaterial(material, cutUniforms, styleUniforms = null) {
+  return patchSoulMaterial(material, styleUniforms, cutUniforms, true);
 }
 
 // ---------------------------------------------------------------------------
@@ -312,9 +465,16 @@ export class Renderer {
     this.camConfig = cameraDefaults(this.mode === '3d' ? 'iso' : 'flat');
     this.followPoint = new THREE.Vector3();
     this.worldConfig = { backdropAssetId: '' };
+    this.lang = opts.lang || (typeof document !== 'undefined' && document.documentElement && document.documentElement.lang) || 'en';
     this.contextLost = false;
     this.cutStrength = 0;
     this._cutUniforms = createCutawayUniforms();
+    this._styleUniforms = createStyleUniforms();
+    this.style = 'planetfolk';
+    this.styleParams = {};
+    this._pixelScale = 1;
+    this._terrainGeoCache = new Map();
+    this._tileTexCache = new Map();
     this._lastTerrainVersion = -1;
     this._lastObjects = [];
     this._lastSim = null;
@@ -505,6 +665,14 @@ export class Renderer {
       } catch (e) { /* lost ctx */ }
       this.renderer = null;
     }
+    if (this._terrainGeoCache) {
+      this._terrainGeoCache.forEach((g) => { try { g.dispose(); } catch (e) {} });
+      this._terrainGeoCache.clear();
+    }
+    if (this._tileTexCache) {
+      this._tileTexCache.forEach((t) => { try { t.dispose(); } catch (e) {} });
+      this._tileTexCache.clear();
+    }
   }
 
   /**
@@ -569,17 +737,35 @@ export class Renderer {
     this.w = this.host.clientWidth || 800;
     this.h = this.host.clientHeight || 600;
     const rawDpr = typeof devicePixelRatio !== 'undefined' ? devicePixelRatio : 1;
+    const pxScale = Math.max(1, Number(this._pixelScale) || 1);
     if (this.renderer) {
-      const dpr = computeCappedPixelRatio(this.w, this.h, rawDpr, this._isXbox);
+      let dpr = computeCappedPixelRatio(this.w, this.h, rawDpr, this._isXbox);
+      if (pxScale > 1) {
+        const block = Math.max(Math.round(pxScale * 0.5 * rawDpr), Math.ceil(Math.sqrt((this.w * this.h * rawDpr * rawDpr) / 230400)));
+        dpr = clamp(rawDpr / Math.max(1, block), 0.15, 2);
+        if (this.canvas && this.canvas.style) this.canvas.style.imageRendering = 'pixelated';
+      } else if (this.canvas && this.canvas.style) {
+        this.canvas.style.imageRendering = '';
+      }
       this.pixelRatio = dpr;
       this.renderer.setPixelRatio(dpr);
       this.renderer.setSize(this.w, this.h, false);
+      const bufW = Math.max(1, this.w * dpr);
+      const bufH = Math.max(1, this.h * dpr);
+      this._styleUniforms.uStyleRes.value.set(1 / bufW, 1 / bufH, bufW, bufH);
       this.perspective.aspect = this.w / this.h;
       this.perspective.updateProjectionMatrix();
       this._cutUniforms.uCutP.value.w = Math.max(1, Math.round(dpr));
       this.updateCamera();
     } else if (this.ctx) {
-      const dpr = Math.min(rawDpr, 2);
+      let dpr = Math.min(rawDpr, 2);
+      if (pxScale > 1) {
+        const block = Math.max(Math.round(pxScale * 0.5 * rawDpr), Math.ceil(Math.sqrt((this.w * this.h * rawDpr * rawDpr) / 129600)));
+        dpr = clamp(rawDpr / Math.max(1, block), 0.2, 2);
+        if (this.canvas && this.canvas.style) this.canvas.style.imageRendering = 'pixelated';
+      } else if (this.canvas && this.canvas.style) {
+        this.canvas.style.imageRendering = '';
+      }
       this.pixelRatio = dpr;
       this.canvas.width = Math.max(1, Math.round(this.w * dpr));
       this.canvas.height = Math.max(1, Math.round(this.h * dpr));
@@ -808,8 +994,48 @@ export class Renderer {
     textures.forEach((t) => t.dispose());
   }
 
+  setLang(lang) {
+    this.lang = lang || 'en';
+  }
+
+  setWorldStyle(style = 'planetfolk', styleParams = null) {
+    const def = VISUAL_STYLE_DEFS[style] || VISUAL_STYLE_DEFS.planetfolk;
+    const sp = styleParams && typeof styleParams === 'object' ? styleParams : {};
+    const numOpt = (v, fb) => (v === undefined || v === null || !Number.isFinite(Number(v)) ? fb : Number(v));
+    this.style = VISUAL_STYLE_DEFS[style] ? style : 'planetfolk';
+    this.styleParams = sp;
+
+    const outline = clamp(numOpt(sp.outline, def.outline), 0, 1);
+    const sat = clamp(numOpt(sp.sat, def.sat), 0, 2);
+    const warmth = clamp(numOpt(sp.warmth, def.warmth), -1, 1);
+    const pixelScale = Math.round(clamp(numOpt(sp.pixelScale, def.pixelScale), 1, 6));
+    const contrast = clamp(numOpt(sp.contrast, def.contrast), 0.5, 2);
+    const vignette = clamp(numOpt(sp.vignette, def.vignette), 0, 1);
+    const glow = clamp(numOpt(sp.glow, def.glow), 0, 1);
+    const posterize = Math.round(clamp(numOpt(sp.posterize, def.posterize), 0, 16));
+
+    this._styleUniforms.uStyleMode.value = def.index;
+    this._styleUniforms.uStyleP1.value.set(outline, sat, warmth, pixelScale);
+    this._styleUniforms.uStyleP2.value.set(contrast, vignette, glow, posterize);
+
+    if (this.sky && typeof this.sky.setStyle === 'function') {
+      this.sky.setStyle(def.index, contrast, vignette, glow, posterize, sat, warmth);
+    }
+    if (this.renderer) {
+      this.renderer.toneMappingExposure = def.exposure;
+    }
+    if (this.worldConfig) {
+      this.worldConfig = Object.assign({}, this.worldConfig, { style: this.style, styleParams: sp });
+    }
+    const prevPx = this._pixelScale;
+    this._pixelScale = pixelScale;
+    if (prevPx !== pixelScale) {
+      this.resize();
+    }
+  }
+
   setBackdrop(backdropAssetId = '', assets = this.assets) {
-    this.worldConfig = { backdropAssetId: backdropAssetId || '' };
+    this.worldConfig = Object.assign({}, this.worldConfig, { backdropAssetId: backdropAssetId || '' });
     const asset = this.worldConfig.backdropAssetId
       ? assets.find((a) => a.id === this.worldConfig.backdropAssetId && a.kind === 'image')
       : null;
@@ -865,6 +1091,7 @@ export class Renderer {
     }
 
     this.setBackdrop((worldConfig && worldConfig.backdropAssetId) || '', assets);
+    this.setWorldStyle((worldConfig && worldConfig.style) || 'planetfolk', worldConfig && worldConfig.styleParams);
     this.setTerrain(s);
     if (!this.renderer) return;
 
@@ -873,7 +1100,7 @@ export class Renderer {
     this.meshes.clear();
 
     const onMaterial = (mat, isOccluder) => {
-      if (isOccluder) patchCutawayMaterial(mat, this._cutUniforms);
+      patchSoulMaterial(mat, this._styleUniforms, this._cutUniforms, Boolean(isOccluder));
     };
 
     for (let i = 0; i < s.objects.length; i++) {
@@ -956,9 +1183,19 @@ export class Renderer {
           tc = makeTileCanvasSafe(tile);
           if (tc) this.tiles.set(tile, tc);
         }
-        const texture = new THREE.CanvasTexture(tc || this.tiles.get('grass'));
-        texture.colorSpace = THREE.SRGBColorSpace;
-        texture.magFilter = THREE.NearestFilter;
+        let texture = tc ? this._tileTexCache.get(tile) : null;
+        if (texture && texture.image !== tc) {
+          texture.dispose();
+          this._tileTexCache.delete(tile);
+          texture = null;
+        }
+        if (!texture) {
+          texture = new THREE.CanvasTexture(tc || this.tiles.get('grass'));
+          texture.colorSpace = THREE.SRGBColorSpace;
+          texture.magFilter = THREE.NearestFilter;
+          texture.userData.cachedModelTexture = true;
+          if (tc) this._tileTexCache.set(tile, texture);
+        }
         textures.set(tile, texture);
         const isGlow = tile === 'lava' || tile === 'bounce';
         const baseOpts = {
@@ -976,19 +1213,27 @@ export class Renderer {
 
       const spec = ALL_SHAPES[shape] || ALL_SHAPES.cube;
       const height = shape === 'floor' ? 0.3 : (spec.height || spec.h || 1);
-      const geo = buildTerrainGeometry(shape);
+      let geo = this._terrainGeoCache.get(shape);
+      if (!geo) {
+        geo = buildTerrainGeometry(shape);
+        if (geo) {
+          geo.userData.sharedToyGeo = true;
+          this._terrainGeoCache.set(shape, geo);
+        }
+      }
       let material;
       if (shape === 'floor') {
         material = floorMaterials.get(tile);
         if (!material) {
           material = new THREE.MeshStandardMaterial(baseOptsMap.get(tile));
+          patchSoulMaterial(material, this._styleUniforms, this._cutUniforms, false);
           floorMaterials.set(tile, material);
         }
       } else {
         material = wallMaterials.get(tile);
         if (!material) {
           material = new THREE.MeshStandardMaterial(baseOptsMap.get(tile));
-          patchCutawayMaterial(material, this._cutUniforms);
+          patchSoulMaterial(material, this._styleUniforms, this._cutUniforms, true);
           wallMaterials.set(tile, material);
         }
       }
@@ -1014,9 +1259,11 @@ export class Renderer {
     });
 
     if (m.decorated && m.base && s.theme === 'race') {
+      const roadMat = new THREE.MeshStandardMaterial({ color: '#344653', roughness: 0.78, side: THREE.DoubleSide });
+      patchSoulMaterial(roadMat, this._styleUniforms, this._cutUniforms, false);
       const road = new THREE.Mesh(
         new THREE.RingGeometry(2.9, 5.1, 4, 1, Math.PI / 4),
-        new THREE.MeshStandardMaterial({ color: '#344653', roughness: 0.78, side: THREE.DoubleSide })
+        roadMat
       );
       road.rotation.x = -Math.PI / 2;
       road.position.y = 0.018;
@@ -1238,7 +1485,8 @@ export class Renderer {
   showSelection(o, x, y) {
     this.selectionLabel.hidden = !o || this.playing;
     if (!o || this.playing) return;
-    this.selectionLabel.textContent = o.name + (o.visible === false ? ' · hidden' : '');
+    const lang = this.lang || (typeof document !== 'undefined' && document.documentElement && document.documentElement.lang) || 'en';
+    this.selectionLabel.textContent = o.name + (o.visible === false ? renderTranslate(lang, 'hud.hidden') : '');
     this.selectionLabel.style.left = clamp(x, 45, this.w - 45) + 'px';
     this.selectionLabel.style.top = clamp(y, 26, this.h - 30) + 'px';
     this.canvas.dataset.selectedId = o.id;
@@ -1294,6 +1542,7 @@ export class Renderer {
       out.height = Math.max(1, Math.round(height || this.canvas.height || this.h || 480));
       const ctx = out.getContext('2d');
       if (ctx && this.canvas && this.canvas.width > 0 && this.canvas.height > 0) {
+        ctx.imageSmoothingEnabled = !(this._pixelScale > 1);
         ctx.drawImage(this.canvas, 0, 0, out.width, out.height);
       }
       return out;
@@ -1339,10 +1588,13 @@ export class Renderer {
       }
     }
 
-    // Weather emission (active during play or non-clear scene weather)
-    if (this.vfx && this.scene.weather && this.scene.weather !== 'clear') {
-      const center = (simulation && simulation.player) || this.pan;
-      this.vfx.updateWeather(dt, this.scene.weather, center, Math.max(8, this.map.width * 0.55));
+    // Weather emission & per-object continuous VFX emitters
+    if (this.vfx) {
+      if (this.scene.weather && this.scene.weather !== 'clear') {
+        const center = (simulation && simulation.player) || this.pan;
+        this.vfx.updateWeather(dt, this.scene.weather, center, Math.max(8, this.map.width * 0.55));
+      }
+      this.vfx.stepObjectEmitters(dt, objects, this.assets);
     }
 
     // Sync legacy simulation particles & bullets into VFX pool
@@ -1367,7 +1619,7 @@ export class Renderer {
 
       // Sync newly spawned dynamic runtime objects (e.g. from Logic VM `spawn` or `spawner`!)
       const onMaterial = (mat, isOccluder) => {
-        if (isOccluder) patchCutawayMaterial(mat, this._cutUniforms);
+        patchSoulMaterial(mat, this._styleUniforms, this._cutUniforms, Boolean(isOccluder));
       };
 
       const xboxShadows = this._isXbox && objects.length > 0 ? [] : null;
@@ -1530,7 +1782,7 @@ export class Renderer {
       const sc = Math.max(this.w / iw, this.h / ih);
       c.drawImage(this.backdropImage, (this.w - iw * sc) / 2, (this.h - ih * sc) / 2, iw * sc, ih * sc);
     } else {
-      drawSky2D(c, this.w, this.h, this.scene.theme, { time: t, weather: this.scene.weather || 'clear' });
+      drawSky2D(c, this.w, this.h, this.scene.theme, { time: t, weather: this.scene.weather || 'clear', style: this.style });
     }
 
     const sxOff = (shakeOffset ? shakeOffset.x : 0) * k * 0.4;
@@ -1675,6 +1927,61 @@ export class Renderer {
       const b = simBullets[i];
       c.fillStyle = b.from === 'enemy' ? '#ff768e' : '#e3ffbc';
       c.fillRect(b.x * k - 2, (this.side ? -b.y : b.z - b.y) * k - 5, 5, 10);
+    }
+    c.restore();
+    this._apply2dStyleOverlay(c);
+  }
+
+  _apply2dStyleOverlay(c) {
+    const st = this.style;
+    if (!st || st === 'planetfolk' || !c) return;
+    c.save();
+    if (st === 'gameboy') {
+      c.globalCompositeOperation = 'color';
+      c.fillStyle = '#8bac0f';
+      c.fillRect(0, 0, this.w, this.h);
+      c.globalCompositeOperation = 'multiply';
+      c.fillStyle = 'rgba(155,188,15,0.28)';
+      c.fillRect(0, 0, this.w, this.h);
+    } else if (st === 'noir') {
+      c.globalCompositeOperation = 'saturation';
+      c.fillStyle = '#000000';
+      c.fillRect(0, 0, this.w, this.h);
+      c.globalCompositeOperation = 'multiply';
+      c.fillStyle = 'rgba(185,192,204,0.22)';
+      c.fillRect(0, 0, this.w, this.h);
+    } else if (st === 'neon') {
+      c.globalCompositeOperation = 'screen';
+      const g = c.createLinearGradient(0, 0, this.w, this.h);
+      g.addColorStop(0, 'rgba(30,220,255,0.16)');
+      g.addColorStop(1, 'rgba(255,40,180,0.18)');
+      c.fillStyle = g;
+      c.fillRect(0, 0, this.w, this.h);
+      c.globalCompositeOperation = 'source-over';
+      c.fillStyle = 'rgba(0,0,0,0.08)';
+      for (let y = 0; y < this.h; y += 4) c.fillRect(0, y, this.w, 1);
+    } else if (st === 'watercolor') {
+      c.globalCompositeOperation = 'screen';
+      c.fillStyle = 'rgba(255,244,226,0.16)';
+      c.fillRect(0, 0, this.w, this.h);
+    } else if (st === 'dreamy') {
+      c.globalCompositeOperation = 'screen';
+      c.fillStyle = 'rgba(255,212,240,0.22)';
+      c.fillRect(0, 0, this.w, this.h);
+    } else if (st === 'anime') {
+      c.globalCompositeOperation = 'overlay';
+      c.fillStyle = 'rgba(255,248,236,0.12)';
+      c.fillRect(0, 0, this.w, this.h);
+    }
+    const def = VISUAL_STYLE_DEFS[st];
+    const vig = (this.styleParams && this.styleParams.vignette !== undefined) ? Number(this.styleParams.vignette) : (def ? def.vignette : 0);
+    if (vig > 0.02) {
+      c.globalCompositeOperation = 'source-over';
+      const rg = c.createRadialGradient(this.w * 0.5, this.h * 0.5, Math.min(this.w, this.h) * 0.3, this.w * 0.5, this.h * 0.5, Math.max(this.w, this.h) * 0.72);
+      rg.addColorStop(0, 'rgba(0,0,0,0)');
+      rg.addColorStop(1, 'rgba(0,0,0,' + (vig * 0.55).toFixed(2) + ')');
+      c.fillStyle = rg;
+      c.fillRect(0, 0, this.w, this.h);
     }
     c.restore();
   }

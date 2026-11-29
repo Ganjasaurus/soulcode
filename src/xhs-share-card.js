@@ -20,7 +20,8 @@ import {
   canRewardAuthor,
   registerShareCardModalHandler,
 } from './xhs-sdk.js';
-import { encodeShareCodeFallback, decodeShareCodeFallback } from './worker.js';
+import { copyText } from './export-file.js';
+import { encodeShareCode, decodeShareCode } from './codec.js';
 
 export var POSTER_CODE_LINE_LEN = 75;
 export var POSTER_CODE_MAX_LINES = 8;
@@ -122,10 +123,10 @@ export function renderShareCardDataUrl(options) {
   var shareCode = typeof opts.shareCode === 'string' ? opts.shareCode : '';
   if (!shareCode && opts.shareCode === undefined) {
     try {
-      shareCode = encodeShareCodeFallback(project);
+      shareCode = encodeShareCode(project);
     } catch (e) {
       try {
-        shareCode = encodeShareCodeFallback(project, { stripAssets: true });
+        shareCode = encodeShareCode(project, { stripAssets: true });
       } catch (e2) {
         shareCode = '';
       }
@@ -261,13 +262,18 @@ export function renderShareCardDataUrl(options) {
     tRednote('xhs.badgeObjects', lang) + ' ' + objectsCount,
     tRednote('xhs.badgeGoal', lang) + ' ' + (opts.score !== undefined ? opts.score : goalScore),
   ];
+  var styleId = project && project.world && project.world.style;
+  if (styleId && styleId !== 'planetfolk') {
+    badges.push(tRednote('xhs.style.' + styleId, lang));
+  }
 
   var bx = 78;
   var by = 988;
-  ctx.font = '600 26px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+  ctx.font = '600 24px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
   for (var b = 0; b < badges.length; b++) {
     var bText = badges[b];
-    var bw = ctx.measureText(bText).width + 44;
+    var bw = ctx.measureText(bText).width + 36;
+    if (bx + bw > 1002) break;
     drawRoundedRect(ctx, bx, by, bw, 54, 16);
     ctx.fillStyle = 'rgba(30, 55, 70, 0.92)';
     ctx.fill();
@@ -275,8 +281,8 @@ export function renderShareCardDataUrl(options) {
     ctx.lineWidth = 2;
     ctx.stroke();
     ctx.fillStyle = '#bceff9';
-    ctx.fillText(bText, bx + 22, by + 36);
-    bx += bw + 18;
+    ctx.fillText(bText, bx + 18, by + 35);
+    bx += bw + 14;
   }
 
   // 6. Compact SOUL1: Code Box — ONLY rendered when the FULL code fits without truncation
@@ -319,11 +325,15 @@ export function renderShareCardDataUrl(options) {
   ctx.fillText('✦  ' + tRednote('xhs.posterFooter', lang) + '  ✦', 540, 1352);
   ctx.textAlign = 'left';
 
+  var dataUrl = '';
   try {
-    return card.toDataURL('image/jpeg', 0.92);
+    dataUrl = card.toDataURL('image/jpeg', 0.92);
   } catch (e) {
-    return '';
+    dataUrl = '';
   }
+  card.width = 0;
+  card.height = 0;
+  return dataUrl;
 }
 
 export function openShareCardModal(ctx) {
@@ -355,10 +365,10 @@ export function openShareCardModal(ctx) {
 
   var shareCode = '';
   try {
-    shareCode = encodeShareCodeFallback(project);
+    shareCode = encodeShareCode(project);
   } catch (e) {
     try {
-      shareCode = encodeShareCodeFallback(project, { stripAssets: true });
+      shareCode = encodeShareCode(project, { stripAssets: true });
     } catch (e2) {
       shareCode = '';
     }
@@ -415,7 +425,7 @@ export function openShareCardModal(ctx) {
       '</div>' +
       '<button type="button" class="button wide-button xhs-tip-btn" id="xhs-reward-btn">' + tRednote('xhs.rewardAuthor', lang) + '</button>' +
       '<div class="xhs-field-group">' +
-        '<label class="xhs-field-label" for="xhs-share-code-text"><span>' + tRednote('share.copyCodeHint', lang) + '</span></label>' +
+        '<label class="xhs-field-label" for="xhs-share-code-text"><span>' + tRednote('share.copyCodeHint', lang) + '</span><button type="button" class="button xhs-action-secondary" id="xhs-copy-code-btn">' + tRednote('share.copyBtn', lang) + '</button></label>' +
         '<textarea id="xhs-share-code-text" class="xhs-textarea xhs-code-textarea" readonly></textarea>' +
       '</div>' +
       '<div class="xhs-field-group">' +
@@ -440,6 +450,14 @@ export function openShareCardModal(ctx) {
     codeBox.value = shareCode;
     codeBox.onclick = function () {
       try { codeBox.select(); } catch (e) {}
+    };
+  }
+  var copyCodeBtn = dlg.querySelector('#xhs-copy-code-btn');
+  if (copyCodeBtn) {
+    copyCodeBtn.onclick = async function () {
+      if (codeBox) { try { codeBox.select(); } catch (e) {} }
+      var res = await copyText(shareCode);
+      toast(res && res.ok ? tRednote('share.copiedCode', lang) : tRednote('share.copyFallback', lang));
     };
   }
 
@@ -528,7 +546,7 @@ export function openShareCardModal(ctx) {
     importBtn.onclick = async function () {
       try {
         var rawCode = importInput.value.trim();
-        var decoded = decodeShareCodeFallback(rawCode);
+        var decoded = decodeShareCode(rawCode);
         if (typeof opts.onImportProject === 'function') {
           var ok = await opts.onImportProject(decoded);
           if (ok !== false) closeModal();

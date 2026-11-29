@@ -55,12 +55,24 @@ export const playerStyles = [
   '.touch-controls .actions{display:flex;align-items:flex-end}',
   '.game-note{position:absolute;left:50%;top:calc(var(--cap-b,calc(var(--safe-t,0px) + 16px)) + 52px);transform:translateX(-50%);background:#172d3e;color:#c1f5ff;padding:11px 16px;border:1px solid rgba(84,205,219,0.42);border-radius:12px;z-index:11;font:13px system-ui,sans-serif;text-align:center;max-width:88%}',
   '.game-note[hidden]{display:none}',
+  '.hud-remix-btn{pointer-events:auto;cursor:pointer;background:#4cdef1;color:#0f2e3a;border:1px solid #96f3ff;font-weight:800}',
+  '.game-speech{position:absolute;z-index:13;width:88%;max-width:340px;padding:12px 14px;border-radius:16px;background:rgba(16,30,42,0.95);border:1.5px solid rgba(114,228,248,0.55);color:#effaff;font:14px system-ui,sans-serif;box-shadow:0 14px 40px rgba(0,0,0,0.48)}',
+  '.game-speech[hidden]{display:none}',
+  '.game-speech.docked{left:50%;bottom:calc(var(--safe-b,0px) + 128px);transform:translateX(-50%)}',
+  '.game-speech-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;font-size:12px;font-weight:800;color:#72e7f7}',
+  '.game-speech-text{margin:0;line-height:1.5;min-height:22px;color:#eaf8ff;word-break:break-word;cursor:pointer}',
+  '.game-speech-choices{display:flex;flex-direction:column;margin-top:8px}',
+  '.game-speech-choices > button + button{margin-top:6px}',
+  '.game-speech-btn{display:block;width:100%;text-align:left;padding:9px 12px;min-height:40px;border-radius:10px;border:1px solid rgba(122,226,248,0.35);background:rgba(32,54,70,0.92);color:#eaf8ff;font:600 13px system-ui,sans-serif;cursor:pointer}',
+  '.game-speech-btn.pad-focus,.game-speech-btn:focus{border-color:#ffd54a;background:rgba(56,92,118,0.96);outline:none}',
+  '.game-speech-btn[disabled]{opacity:0.45}',
   '.game-flash{position:absolute;top:0;right:0;bottom:0;left:0;pointer-events:none;z-index:9;opacity:0;transition:opacity 0.06s linear}',
   '.game-floats{position:absolute;top:0;right:0;bottom:0;left:0;pointer-events:none;z-index:10;overflow:hidden}',
   '.game-float-num{position:absolute;font:800 15px system-ui,sans-serif;text-shadow:0 2px 6px rgba(0,0,0,0.75);white-space:nowrap;transform:translate(-50%,-50%)}',
   '@media (pointer:fine) and (min-width:900px){.touch-controls{display:none}}',
   '@media (max-width:899px), (pointer:coarse){.game-hint{bottom:calc(var(--safe-b,0px) + 136px);font-size:11px;padding:7px 12px}}',
-  '@media (max-width:600px){.hud-pill{padding:7px 10px;font-size:12px}}',
+  '@media (max-width:899px){.game-note,.hud-boss{top:calc(var(--cap-b,calc(var(--safe-t,0px) + 16px)) + 114px)}}',
+  '@media (max-width:600px){.hud-pill{padding:7px 10px;font-size:12px}.hud-title{min-width:0;max-width:110px;overflow:hidden;text-overflow:ellipsis}}',
 ].join('');
 
 // ---------------------------------------------------------------------------
@@ -360,11 +372,15 @@ export class GameSession {
     onStop = () => {},
     onPauseChange = null,
     suppressPadButtons = null,
+    remixMode = false,
+    onRemix = null,
   }) {
     this.host = host;
     this.project = project;
     this.startIndex = sceneIndex;
     this.onStop = onStop;
+    this.onRemix = typeof onRemix === 'function' ? onRemix : onStop;
+    this.remixMode = Boolean(remixMode);
     this.onPauseChange = typeof onPauseChange === 'function' ? onPauseChange : null;
     this.ownsRenderer = !renderer;
     this.lang = lang || project.lang || (typeof document !== 'undefined' && /^zh/i.test(document.documentElement.lang || '') ? 'zh-CN' : 'en');
@@ -401,6 +417,8 @@ export class GameSession {
     this._isPauseCard = false;
     this._creatureAnims = new Map();
     this._prevCreaturePos = new Map();
+    this._spentChoices = new Set();
+    this._dialogueState = null;
 
     this.paused = false;
     this.muted = muted !== undefined ? Boolean(muted) : !project.sound;
@@ -425,6 +443,7 @@ export class GameSession {
       '<div class="hud-pill hud-score"></div>',
       '<div class="hud-pill hud-hearts"></div>',
       '<div class="hud-pill hud-time" hidden></div>',
+      (this.remixMode ? '<button type="button" id="hud-remix-btn" class="hud-pill hud-remix-btn">' + esc(this.t('play.remixBtn')) + '</button>' : ''),
       '</div>',
       '<div class="hud-boss" hidden><div class="hud-boss-name"></div><div class="hud-boss-bar"><div class="hud-boss-fill" style="width:100%"></div></div></div>',
       '<div class="game-hint">' + esc(this._hintText()) + '</div>',
@@ -446,11 +465,15 @@ export class GameSession {
       '<div class="game-flash"></div>',
       '<div class="game-floats"></div>',
       '<div class="game-overlay" hidden></div>',
+      '<div class="game-speech" hidden role="dialog" aria-modal="false"></div>',
       '<div class="game-note" hidden></div>',
     ].join('');
     host.append(this.ui);
 
     this.overlay = this.ui.querySelector('.game-overlay');
+    this.speechEl = this.ui.querySelector('.game-speech');
+    const remixBtn = this.ui.querySelector('#hud-remix-btn');
+    if (remixBtn) remixBtn.onclick = () => this.onRemix();
     this.flashEl = this.ui.querySelector('.game-flash');
     this.floatsEl = this.ui.querySelector('.game-floats');
     this._floatPool = [];
@@ -471,6 +494,50 @@ export class GameSession {
 
     this.keydown = (e) => {
       this._unlockAudio();
+      if (this._dialogueState) {
+        const ds = this._dialogueState;
+        const nCh = ds.choiceBtns ? ds.choiceBtns.length : 0;
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          this._closeDialogue();
+          return;
+        }
+        if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
+          if (nCh > 1) {
+            e.preventDefault();
+            this._moveDialogueFocus(-1);
+          }
+          return;
+        }
+        if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
+          if (nCh > 1) {
+            e.preventDefault();
+            this._moveDialogueFocus(1);
+          }
+          return;
+        }
+        if (e.key >= '1' && e.key <= '4') {
+          if (e.repeat) return;
+          const di = Number(e.key) - 1;
+          if (di < nCh && ds.choiceBtns[di] && !ds.choiceBtns[di].disabled && performance.now() >= ds.guardUntil) {
+            e.preventDefault();
+            this._pickDialogueChoice(di);
+          }
+          return;
+        }
+        if (e.key === 'Enter' || e.key === ' ' || e.key === 'e' || e.key === 'E') {
+          if (e.repeat) return;
+          e.preventDefault();
+          if (ds.pos < ds.chars.length) {
+            this._finishTypewriter();
+          } else if (performance.now() >= ds.guardUntil) {
+            if (nCh > 0) this._pickDialogueChoice(ds.focusIndex);
+            else this._closeDialogue();
+          }
+          return;
+        }
+        return;
+      }
       if (e.key === 'Escape') {
         if (this._isPauseCard && !this.overlay.hidden) {
           this._closePauseCard();
@@ -505,6 +572,9 @@ export class GameSession {
       if (key) {
         e.preventDefault();
         this.channels.keyboard[key] = true;
+        if (!this.paused && this._tapLatch && Object.prototype.hasOwnProperty.call(this._tapLatch, key)) {
+          this._tapLatch[key] = true;
+        }
         this.lastInputSource = 'keyboard';
         this._dismissHint();
       }
@@ -536,6 +606,9 @@ export class GameSession {
         this._dismissHint();
         try { b.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
         this.channels.touch[b.dataset.key] = true;
+        if (!this.paused && this._tapLatch && Object.prototype.hasOwnProperty.call(this._tapLatch, b.dataset.key)) {
+          this._tapLatch[b.dataset.key] = true;
+        }
         this.lastInputSource = 'touch';
       };
       b.onpointerup = b.onpointercancel = () => {
@@ -545,22 +618,28 @@ export class GameSession {
 
     this.worldClick = (e) => {
       this._unlockAudio();
-      if (this.paused || !this.sim || this.lookMoved || e.target !== this.renderer.canvas) return;
+      if (this.paused || !this.sim || this.lookMoved || e.target !== this.renderer.canvas) {
+        this.lookMoved = false;
+        return;
+      }
       const id = this.renderer.hit(e.clientX, e.clientY, this.sim.objects);
       const o = this.sim.objects.find((obj) => obj.id === id);
-      if (o && has(o, 'talk') && (o.kind === 'button' || (this.sim.player && Math.hypot(o.x - this.sim.player.x, o.z - this.sim.player.z) < 2))) {
-        this.playSound(o.soundId);
-        this.showStory();
+      const p = this.sim.player;
+      const inRange = o && p && (this.sim.side
+        ? (Math.abs(o.x - p.x) < 2.2 && Math.abs(o.y - p.y) < 2.2)
+        : (Math.hypot(o.x - p.x, o.z - p.z) < 2.2 && Math.abs(o.y - p.y) < 2.2));
+      if (o && has(o, 'talk') && (o.kind === 'button' || inRange)) {
+        this._handleTalk(o);
       }
     };
     host.addEventListener('pointerup', this.worldClick);
 
     this.lookDown = (e) => {
       this._unlockAudio();
+      this.lookMoved = false;
       const preset = this.project.camera && this.project.camera.preset;
       if (this.paused || (preset !== 'first' && preset !== 'third') || e.target !== this.renderer.canvas) return;
       this.lookDrag = { id: e.pointerId, x: e.clientX, y: e.clientY };
-      this.lookMoved = false;
       try { this.host.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
     };
     this.lookMove = (e) => {
@@ -739,9 +818,12 @@ export class GameSession {
     this._cardActions = [];
     this._creatureAnims.clear();
     this._prevCreaturePos.clear();
+    this._spentChoices.clear();
+    this._closeDialogue();
     clearChannel(this.channels.keyboard);
     clearChannel(this.channels.touch);
     clearChannel(this.channels.gamepad);
+    this._tapLatch = { action: false, interact: false, attack: false, dash: false };
     this.input = mergeInputChannels(this.channels);
 
     this.sim = new Simulation(this.project, this.startIndex, (e) => this.event(e));
@@ -749,6 +831,11 @@ export class GameSession {
     this.renderer.path = [];
     this.renderer.setScene(this.sim.scene, this.project.assets, this.project.world);
     this.renderer.beginPlay(this.project.camera, this.sim.player);
+    if (this.renderer && this.renderer.vfx && this.sim && Array.isArray(this.sim.objects)) {
+      for (let i = 0; i < this.sim.objects.length; i++) {
+        this.renderer.vfx.triggerObjectVfx('onSpawn', this.sim.objects[i], this.project.assets);
+      }
+    }
     this.hudCache = null;
     this.updateHud();
     if (this.project.genre === 'story') this.showStory();
@@ -794,15 +881,20 @@ export class GameSession {
     if (e.type === 'collect') {
       if (vfx) {
         vfx.burst('collect', ox, oy, oz, (obj && obj.color) || '#68edff', 14);
+        vfx.triggerObjectVfx('onCollect', obj, this.project.assets);
         vfx.floatText('+' + (e.value || 1), ox, oy, oz, '#8effe0');
       }
       this._triggerCreatureAnim(this.sim && this.sim.player, 'emote', 0.75);
       this._haptic('light');
     } else if (e.type === 'jump' || e.type === 'doubleJump' || e.type === 'wallJump' || e.type === 'dash') {
-      if (vfx) vfx.burst(e.type === 'wallJump' ? 'jump' : e.type, ox, Math.max(0.1, oy - 0.3), oz, '#d8f6ff', 8);
+      if (vfx) {
+        vfx.burst(e.type === 'wallJump' ? 'jump' : e.type, ox, Math.max(0.1, oy - 0.3), oz, '#d8f6ff', 8);
+        if (e.type !== 'dash') vfx.triggerObjectVfx('onJump', obj, this.project.assets);
+      }
     } else if (e.type === 'hurt') {
       if (vfx) {
         vfx.burst('hurt', ox, oy, oz, '#ff687c', 16);
+        vfx.triggerObjectVfx('onHit', obj, this.project.assets);
         vfx.shake(0.55, 0.3);
         vfx.flash('#ff385c', 0.36, 0.24);
         vfx.triggerHitstop(0.045);
@@ -813,17 +905,22 @@ export class GameSession {
     } else if (e.type === 'enemyDefeat' || e.type === 'hit') {
       if (vfx) {
         vfx.burst('explode', ox, oy, oz, (obj && obj.color) || '#ffbe66', e.type === 'enemyDefeat' ? 22 : 10);
+        vfx.triggerObjectVfx('onHit', obj, this.project.assets);
         vfx.shake(e.type === 'enemyDefeat' ? 0.45 : 0.25, 0.22);
         vfx.triggerHitstop(e.type === 'enemyDefeat' ? 0.05 : 0.03);
         if (e.type === 'enemyDefeat') vfx.floatText('+' + (e.value || 1), ox, oy, oz, '#ffe378');
       }
       this._haptic('medium');
+    } else if (e.type === 'touch') {
+      if (vfx && obj) vfx.triggerObjectVfx('onTouch', obj, this.project.assets);
+    } else if (e.type === 'spawn') {
+      if (vfx && obj) vfx.triggerObjectVfx('onSpawn', obj, this.project.assets);
     } else if (e.type === 'parry') {
       if (vfx) {
         vfx.burst('parry', ox, oy, oz, '#fff4a6', 18);
         vfx.flash('#ffffff', 0.28, 0.14);
         vfx.triggerHitstop(0.06);
-        vfx.floatText('PARRY!', ox, oy, oz, '#fff280');
+        vfx.floatText(this.t('play.parryPop'), ox, oy, oz, '#fff280');
       }
       this._haptic('medium');
     } else if (e.type === 'merge') {
@@ -871,8 +968,7 @@ export class GameSession {
         this.note(this.t('play.locked', { n: rem }));
       }
     } else if (e.type === 'talk') {
-      this._triggerCreatureAnim(e.object, 'talk', 1.6);
-      this.showStory(e.story);
+      this._handleTalk(e.object, e.story);
     } else if (e.type === 'win') {
       this._triggerCreatureAnim(this.sim && this.sim.player, 'emote', 1.2);
       if (vfx) vfx.burst('sparkle', ox, oy + 0.4, oz, '#ffe878', 28);
@@ -941,6 +1037,7 @@ export class GameSession {
   }
 
   showCard(mark, title, text, buttons, opts = {}) {
+    this._closeDialogue();
     this.setPaused(true);
     this._isPauseCard = Boolean(opts.isPause);
     clearChannel(this.channels.keyboard);
@@ -1047,6 +1144,329 @@ export class GameSession {
     );
   }
 
+  _resolveVoice(obj) {
+    if (!obj) return null;
+    if (obj.dialogue && obj.dialogue.voice) return obj.dialogue.voice;
+    if (obj.voice) return obj.voice;
+    if (obj.kind === 'creature' && obj.assetId && this.project && Array.isArray(this.project.assets)) {
+      const a = this.project.assets.find((it) => it && it.id === obj.assetId && it.creature);
+      if (a && a.creature && a.creature.voice) return a.creature.voice;
+    }
+    return null;
+  }
+
+  _handleTalk(obj, customStory) {
+    if (obj) {
+      this._triggerCreatureAnim(obj, 'talk', 1.6);
+      if (this.renderer && this.renderer.vfx) {
+        this.renderer.vfx.triggerObjectVfx('onTalk', obj, this.project.assets);
+      }
+      if (obj.soundId) this.playSound(obj.soundId);
+      const dlg = obj.dialogue;
+      if (!customStory && dlg && (dlg.text || (Array.isArray(dlg.choices) && dlg.choices.length))) {
+        this.showDialogue(obj, dlg);
+        return;
+      }
+      const v = this._resolveVoice(obj);
+      if (v && this.soundPlayer && typeof this.soundPlayer.playVoice === 'function') {
+        this.soundPlayer.playVoice(v, 0, { force: true });
+      }
+    }
+    this.showStory(customStory);
+  }
+
+  showDialogue(obj, customDlg) {
+    const dlg = customDlg || (obj && obj.dialogue);
+    if (!dlg || !this.speechEl) {
+      this.showStory();
+      return;
+    }
+
+    this._closeDialogue();
+    this.setPaused(true);
+    clearChannel(this.channels.keyboard);
+    clearChannel(this.channels.touch);
+    clearChannel(this.channels.gamepad);
+
+    const token = (this._dlgToken = (this._dlgToken || 0) + 1);
+    const voice = dlg.voice || this._resolveVoice(obj) || { style: 'none', pitch: 1.0 };
+    const speaker = dlg.speaker || (obj && obj.name) || '';
+    const fullText = String(dlg.text || '');
+    const chars = Array.from(fullText);
+    const choices = Array.isArray(dlg.choices) ? dlg.choices : [];
+    const objId = (obj && obj.id) || 'npc';
+
+    this.speechEl.hidden = false;
+    this.speechEl.classList.toggle('docked', dlg.mode === 'card' || !obj);
+    this.speechEl.innerHTML = [
+      '<div class="game-speech-head"><span>' + esc(speaker) + '</span><button type="button" class="touch-dash" data-dlg-close="1" aria-label="' + esc(this.t('play.resume')) + '" style="min-width:28px;min-height:28px;padding:2px 8px;border-radius:8px;border:1px solid rgba(114,228,248,0.35);background:transparent;color:#9edce9;cursor:pointer">✕</button></div>',
+      '<p class="game-speech-text"></p>',
+      '<div class="game-speech-choices" hidden>',
+      choices.length
+        ? choices.map((c, i) => {
+            const spentKey = objId + ':' + (c.id || i);
+            const used = c.once && this._spentChoices.has(spentKey);
+            return '<button type="button" class="game-speech-btn" data-dlg-choice="' + i + '"' + (used ? ' disabled' : '') + '>' + esc(c.text || 'OK') + '</button>';
+          }).join('')
+        : '<button type="button" class="game-speech-btn" data-dlg-close="1">' + esc(this.t('play.resume')) + '</button>',
+      '</div>',
+    ].join('');
+
+    const textEl = this.speechEl.querySelector('.game-speech-text');
+    const choicesEl = this.speechEl.querySelector('.game-speech-choices');
+    const choiceBtns = Array.from(choicesEl.querySelectorAll('button'));
+    const closeTopBtn = this.speechEl.querySelector('[data-dlg-close]');
+    if (closeTopBtn) closeTopBtn.onclick = () => this._closeDialogue();
+    textEl.onclick = () => this._finishTypewriter();
+
+    choiceBtns.forEach((btn) => {
+      const ci = btn.dataset.dlgChoice;
+      if (ci !== undefined) {
+        btn.onclick = () => this._pickDialogueChoice(Number(ci));
+      } else {
+        btn.onclick = () => this._closeDialogue();
+      }
+    });
+
+    let firstEnabled = 0;
+    for (let i = 0; i < choiceBtns.length; i++) {
+      if (!choiceBtns[i].disabled) { firstEnabled = i; break; }
+    }
+    const ds = {
+      token,
+      obj,
+      objId,
+      voice,
+      chars,
+      fullText,
+      pos: 0,
+      choices,
+      choiceBtns,
+      focusIndex: firstEnabled,
+      textEl,
+      choicesEl,
+      guardUntil: performance.now() + 260,
+      timer: 0,
+      mode: dlg.mode || 'bubble',
+    };
+    this._dialogueState = ds;
+    this._positionSpeechBubble();
+
+    if (!chars.length) {
+      this._finishTypewriter();
+      return;
+    }
+
+    ds.timer = setInterval(() => {
+      if (!this._dialogueState || this._dialogueState.token !== token || this.destroyed) {
+        clearInterval(ds.timer);
+        return;
+      }
+      ds.pos += 1;
+      textEl.textContent = ds.chars.slice(0, ds.pos).join('');
+      if (ds.pos % 2 === 1 && !this.muted && this.soundPlayer && typeof this.soundPlayer.playVoice === 'function') {
+        this.soundPlayer.playVoice(voice, ds.pos, { char: ds.chars[ds.pos - 1] });
+      }
+      if (ds.pos >= ds.chars.length) {
+        this._finishTypewriter();
+      }
+    }, 28);
+  }
+
+  _finishTypewriter() {
+    const ds = this._dialogueState;
+    if (!ds) return;
+    if (ds.timer) {
+      clearInterval(ds.timer);
+      ds.timer = 0;
+    }
+    ds.pos = ds.chars.length;
+    if (ds.textEl) ds.textEl.textContent = ds.fullText;
+    if (ds.choicesEl) ds.choicesEl.hidden = false;
+    if (this.soundPlayer && typeof this.soundPlayer.stopVoice === 'function') {
+      this.soundPlayer.stopVoice();
+    }
+    this._applySpeechFocus();
+    this._positionSpeechBubble();
+    ds.guardUntil = Math.max(ds.guardUntil || 0, performance.now() + 240);
+  }
+
+  _applySpeechFocus() {
+    const ds = this._dialogueState;
+    if (!ds || !ds.choiceBtns || !ds.choiceBtns.length) return;
+    for (let i = 0; i < ds.choiceBtns.length; i++) {
+      ds.choiceBtns[i].classList.toggle('pad-focus', i === ds.focusIndex);
+    }
+    const target = ds.choiceBtns[ds.focusIndex];
+    if (target && !target.disabled && typeof target.focus === 'function') {
+      try { target.focus({ preventScroll: true }); } catch (e) { target.focus(); }
+    }
+  }
+
+  _pickDialogueChoice(index, consumedPadBtn) {
+    const ds = this._dialogueState;
+    if (!ds) return;
+    if (ds.pos < ds.chars.length) {
+      this._finishTypewriter();
+      return;
+    }
+    if (consumedPadBtn) this._consumePadButton(consumedPadBtn);
+    const choice = ds.choices[index];
+    if (!choice) {
+      this._closeDialogue();
+      return;
+    }
+    const spentKey = ds.objId + ':' + (choice.id || index);
+    if (choice.once && this._spentChoices.has(spentKey)) {
+      this._closeDialogue();
+      return;
+    }
+    if (choice.once) this._spentChoices.add(spentKey);
+
+    const obj = ds.obj;
+    const voice = ds.voice;
+    const sim = this.sim;
+    const vfx = this.renderer && this.renderer.vfx;
+    const BAD = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf']);
+
+    let didReward = false;
+    if (sim && choice.action === 'score') {
+      sim.addScore(Number(choice.value) || 1);
+      didReward = true;
+    } else if (sim && choice.action === 'heal') {
+      const hv = Number(choice.value);
+      const delta = Number.isFinite(hv) ? Math.round(hv) : 1;
+      sim.lives = Math.max(0, Math.min(sim.maxLives || 10, sim.lives + delta));
+      if (sim.lives <= 0 && typeof sim.lose === 'function') sim.lose();
+      didReward = true;
+    } else if (sim && choice.action === 'key') {
+      const kCol = String(choice.value || 'gold');
+      if (!BAD.has(kCol)) {
+        sim.inventory.keys[kCol] = (sim.inventory.keys[kCol] || 0) + 1;
+        this.note(this.t('play.keyGot'));
+        didReward = true;
+      }
+    } else if (sim && choice.action === 'item') {
+      const itName = String(choice.value || 'gem');
+      if (!BAD.has(itName)) {
+        sim.inventory.items[itName] = (sim.inventory.items[itName] || 0) + 1;
+        if (typeof sim.grantItem === 'function') sim.grantItem(itName);
+        didReward = true;
+      }
+    } else if (sim && choice.action === 'var' && choice.target && !BAD.has(choice.target)) {
+      sim.vars[choice.target] = (Number(sim.vars[choice.target]) || 0) + (Number(choice.value) || 1);
+      didReward = true;
+    }
+
+    if (didReward) {
+      if (vfx && obj) vfx.emitPreset('hearts', obj.x, (obj.y || 0) + 0.8 * (obj.scale || 1), obj.z, obj.scale || 1, this.project.assets, 14);
+      this._triggerCreatureAnim(obj, 'emote', 1.2);
+      this.updateHud();
+    }
+
+    const reply = choice.reply;
+    const gotoTarget = choice.action === 'goto' ? (choice.target || 'next') : null;
+    this._closeDialogue();
+    if (didReward && voice && voice.style !== 'none' && this.soundPlayer && typeof this.soundPlayer.playVoice === 'function') {
+      this.soundPlayer.playVoice(voice, 0, { force: true });
+    }
+
+    if (gotoTarget && sim) {
+      sim.next(gotoTarget);
+    } else if (reply) {
+      this.showDialogue(obj, {
+        mode: ds.mode,
+        speaker: (obj && obj.name) || '',
+        text: reply,
+        voice,
+        choices: [],
+      });
+    }
+  }
+
+  _closeDialogue(consumedPadBtn) {
+    if (this._tapLatch) {
+      this._tapLatch.action = false;
+      this._tapLatch.interact = false;
+      this._tapLatch.attack = false;
+      this._tapLatch.dash = false;
+    }
+    const ds = this._dialogueState;
+    if (!ds) {
+      if (this.speechEl) this.speechEl.hidden = true;
+      return;
+    }
+    this._dialogueState = null;
+    if (ds.timer) clearInterval(ds.timer);
+    if (this.soundPlayer && typeof this.soundPlayer.stopVoice === 'function') {
+      this.soundPlayer.stopVoice();
+    }
+    if (this.speechEl) {
+      this.speechEl.hidden = true;
+      this.speechEl.innerHTML = '';
+    }
+    if (consumedPadBtn) this._consumePadButton(consumedPadBtn);
+    clearChannel(this.channels.keyboard);
+    clearChannel(this.channels.touch);
+    clearChannel(this.channels.gamepad);
+    if (this.overlay && this.overlay.hidden) {
+      this.setPaused(false);
+    }
+  }
+
+  _moveDialogueFocus(delta) {
+    const ds = this._dialogueState;
+    if (!ds || !ds.choiceBtns || !ds.choiceBtns.length) return;
+    const nCh = ds.choiceBtns.length;
+    for (let step = 1; step <= nCh; step++) {
+      const idx = (ds.focusIndex + delta * step + nCh * step) % nCh;
+      if (!ds.choiceBtns[idx].disabled) {
+        ds.focusIndex = idx;
+        this._applySpeechFocus();
+        return;
+      }
+    }
+  }
+
+  _positionSpeechBubble() {
+    const ds = this._dialogueState;
+    if (!ds || !this.speechEl || !this.renderer) return;
+    const vw = this.renderer.w || 400;
+    const vh = this.renderer.h || 500;
+    if (ds.mode === 'card' || !ds.obj || (ds.choices && ds.choices.length >= 2 && vh < 760)) {
+      this.speechEl.classList.add('docked');
+      this.speechEl.style.left = '';
+      this.speechEl.style.top = '';
+      this.speechEl.style.transform = '';
+      return;
+    }
+    const o = ds.obj;
+    const pt = this.renderer.projectToScreen(o.x, (o.y || 0) + 1.35 * (o.scale || 1), o.z);
+    if (!pt || pt.x < -40 || pt.x > vw + 40 || pt.y < -40 || pt.y > vh + 40) {
+      this.speechEl.classList.add('docked');
+      this.speechEl.style.left = '';
+      this.speechEl.style.top = '';
+      this.speechEl.style.transform = '';
+      return;
+    }
+    this.speechEl.classList.remove('docked');
+    const bh = this.speechEl.offsetHeight || 120;
+    const minTop = vw < 640 ? 148 : 96;
+    if (pt.y - 24 - bh < minTop) {
+      this.speechEl.classList.add('docked');
+      this.speechEl.style.left = '';
+      this.speechEl.style.top = '';
+      this.speechEl.style.transform = '';
+      return;
+    }
+    const bw = Math.min(340, vw * 0.88);
+    const cx = clamp(pt.x, bw * 0.5 + 12, Math.max(bw * 0.5 + 12, vw - bw * 0.5 - 12));
+    const cy = clamp(pt.y - 24, minTop + bh, Math.max(minTop + bh, vh - 96));
+    this.speechEl.style.left = cx.toFixed(0) + 'px';
+    this.speechEl.style.top = cy.toFixed(0) + 'px';
+    this.speechEl.style.transform = 'translate(-50%, -100%)';
+  }
+
   note(msg) {
     const n = this.ui.querySelector('.game-note');
     if (!n) return;
@@ -1115,6 +1535,7 @@ export class GameSession {
   }
 
   _updateOverlays() {
+    this._positionSpeechBubble();
     const vfx = this.renderer && this.renderer.vfx;
     if (!vfx) return;
 
@@ -1161,6 +1582,7 @@ export class GameSession {
   }
 
   togglePause() {
+    if (this._dialogueState) return this.paused;
     if (!this.overlay.hidden && !this._isPauseCard) return this.paused;
     if (this._isPauseCard && !this.overlay.hidden) {
       this._closePauseCard();
@@ -1203,6 +1625,12 @@ export class GameSession {
 
       if (o.hitFlash && o.hitFlash > 0) {
         o.animState = 'hurt';
+      } else if (o.dashT && o.dashT > 0) {
+        o.animState = 'dash';
+      } else if (o.attackT && o.attackT > 0) {
+        o.animState = 'attack';
+      } else if (o.inFluid) {
+        o.animState = 'swim';
       } else if (!o.grounded && Math.abs(o.vy || 0) > 0.35) {
         o.animState = 'jump';
       } else if (speed > 0.25 || Math.hypot(o.vx || 0, o.vz || 0) > 0.2) {
@@ -1245,6 +1673,23 @@ export class GameSession {
     // individually until physically released while preserving independent bumper/trigger bindings.
     if (padEdges.menu) {
       this.togglePauseMenu('menu');
+    } else if (this._dialogueState) {
+      const ds = this._dialogueState;
+      const nCh = ds.choiceBtns ? ds.choiceBtns.length : 0;
+      if (padEdges.navUp && nCh > 1) {
+        this._moveDialogueFocus(-1);
+      } else if (padEdges.navDown && nCh > 1) {
+        this._moveDialogueFocus(1);
+      } else if (padEdges.a) {
+        if (ds.pos < ds.chars.length) {
+          this._finishTypewriter();
+        } else if (performance.now() >= ds.guardUntil) {
+          if (nCh > 0) this._pickDialogueChoice(ds.focusIndex, 'a');
+          else this._closeDialogue('a');
+        }
+      } else if (padEdges.b) {
+        this._closeDialogue('b');
+      }
     } else if (!this.overlay.hidden && this._cardButtons.length) {
       if (padEdges.navUp) this._moveCardFocus(-1);
       else if (padEdges.navDown) this._moveCardFocus(1);
@@ -1264,6 +1709,19 @@ export class GameSession {
     const hitstopped = this.renderer && this.renderer.vfx && this.renderer.vfx.consumeHitstop(dt);
 
     if (!this.paused && !hitstopped) {
+      if (this._tapLatch) {
+        if (this._tapLatch.action) {
+          merged.action = true;
+          merged.jump = true;
+        }
+        if (this._tapLatch.interact) merged.interact = true;
+        if (this._tapLatch.attack) merged.attack = true;
+        if (this._tapLatch.dash) merged.dash = true;
+        this._tapLatch.action = false;
+        this._tapLatch.interact = false;
+        this._tapLatch.attack = false;
+        this._tapLatch.dash = false;
+      }
       const preset = this.project.camera && this.project.camera.preset;
       if (preset === 'first' || preset === 'third') {
         const yawTurn = (merged.turnLeft ? 1 : 0) - (merged.turnRight ? 1 : 0);
@@ -1277,9 +1735,9 @@ export class GameSession {
         merged.lookPitch = this.renderer.cameraPitch;
       }
       this.sim.update(dt, merged);
+      this._syncCreatureAnimStates(dt);
     }
 
-    this._syncCreatureAnimStates(dt);
     this.renderer.draw(this.sim.objects, t / 1000, this.sim);
     this._updateOverlays();
     this.updateHud();
@@ -1354,6 +1812,7 @@ export class GameSession {
 
   destroy() {
     this.destroyed = true;
+    this._closeDialogue();
     cancelAnimationFrame(this.frame);
     clearTimeout(this.noteTimer);
     window.removeEventListener('keydown', this.keydown);
@@ -1376,6 +1835,8 @@ export class GameSession {
 
     this._creatureAnims.clear();
     this._prevCreaturePos.clear();
+    this._spentChoices.clear();
+    this._closeDialogue();
     this.renderer.endPlay();
     if (this.soundPlayer && typeof this.soundPlayer.destroy === 'function') {
       this.soundPlayer.destroy();

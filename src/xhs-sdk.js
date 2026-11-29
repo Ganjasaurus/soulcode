@@ -1195,6 +1195,59 @@ export async function exportFile(blob, name) {
   return { ok: false, reason: 'unsupported' };
 }
 
+export function getLaunchPayload() {
+  var raw = '';
+  try {
+    var xhs = getRawXhs();
+    var opts = (xhs && xhs.launchOptions) || null;
+    var q = opts && opts.query;
+    if (q && typeof q.play === 'string' && q.play) raw = q.play;
+    else if (q && typeof q.code === 'string' && q.code) raw = q.code;
+    var snap = opts && opts.snapshotInfo;
+    if (!raw && snap) {
+      var snapObj = typeof snap === 'string' ? JSON.parse(snap) : snap;
+      if (snapObj && typeof snapObj.shareCode === 'string') raw = snapObj.shareCode;
+    }
+  } catch (e) {}
+  if (!raw && typeof window !== 'undefined' && window.location) {
+    try {
+      var hash = String(window.location.hash || '');
+      var mHash = hash.match(/[#&?]play=([^&]+)/);
+      if (mHash && mHash[1]) raw = decodeURIComponent(mHash[1]);
+    } catch (e) {}
+    if (!raw) {
+      try {
+        var search = String(window.location.search || '');
+        var mSearch = search.match(/[?&]play=([^&#]+)/);
+        if (mSearch && mSearch[1]) raw = decodeURIComponent(mSearch[1]);
+      } catch (e) {}
+    }
+  }
+  raw = String(raw || '').trim();
+  if (!raw) return null;
+  if (raw.indexOf('SOUL1:') >= 0) {
+    raw = raw.replace(/\s+/g, '');
+    return { kind: 'code', code: raw };
+  }
+  if (/^[a-z0-9_-]{1,24}$/i.test(raw)) {
+    return { kind: 'starter', id: raw };
+  }
+  return null;
+}
+
+export async function copyTextCompat(text) {
+  var value = String(text || '');
+  if (!value) return { ok: false, reason: 'empty' };
+  var mt = await getMiniToolForClient(9460, ['setClipboardData']);
+  if (mt && typeof mt.setClipboardData === 'function') {
+    try {
+      await callMiniToolAsync(mt, 'setClipboardData', { data: value });
+      return { ok: true, method: 'xhs' };
+    } catch (e) {}
+  }
+  return { ok: false, reason: 'unsupported' };
+}
+
 export var xhsSdk = {
   FILE_CHUNK_BYTES: FILE_CHUNK_BYTES,
   getRawXhs: getRawXhs,
@@ -1241,6 +1294,8 @@ export var xhsSdk = {
   removeCloudStorage: removeCloudStorage,
   registerShareCardModalHandler: registerShareCardModalHandler,
   openShareCardModal: openShareCardModal,
+  getLaunchPayload: getLaunchPayload,
+  copyTextCompat: copyTextCompat,
   exportFile: exportFile,
 };
 
