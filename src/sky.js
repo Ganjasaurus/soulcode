@@ -8,7 +8,7 @@ import { SKYBOX_PRESETS } from './contracts.js';
 export { SKYBOX_PRESETS };
 
 const CLOUD_FACE = 64;
-const STAR_SIZE = 64;
+const STAR_SIZE = 128;
 
 // ---------------------------------------------------------------------------
 // Deterministic 3D Value Noise for Seamless Cloud CubeTexture (runs once on boot)
@@ -141,8 +141,8 @@ function getStarTexture() {
   const tex = new THREE.DataTexture(cachedStarPixels, STAR_SIZE, STAR_SIZE, THREE.RGBAFormat, THREE.UnsignedByteType);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
   tex.generateMipmaps = false;
   tex.needsUpdate = true;
   return tex;
@@ -362,7 +362,7 @@ export const SKYBOX_PALETTES = {
     glow: [0.18, 0.62, 0.58],
     cloudLit: [0.22, 0.54, 0.56],
     cloudDark: [0.06, 0.13, 0.24],
-    cover: 0.22,
+    cover: 0.14,
     stars: 0.96,
     sunDisc: 0.0,
     moon: 1.0,
@@ -436,9 +436,9 @@ const SKY_VERT = [
   'uniform mat4 uCamWorld;',
   'varying vec3 vDir;',
   'void main() {',
-  '  vec4 v = uInvProj * vec4(position.xy, 1.0, 1.0);',
-  '  vDir = mat3(uCamWorld) * (v.xyz / v.w);',
-  '  gl_Position = vec4(position.xy, 1.0, 1.0);',
+  '  vec4 v = uInvProj * vec4(position.xy, 0.0, 1.0);',
+  '  vDir = mat3(uCamWorld) * (v.xyz / max(0.0001, abs(v.z)));',
+  '  gl_Position = vec4(position.xy, 0.9999, 1.0);',
   '}',
 ].join('\n');
 
@@ -480,7 +480,7 @@ const SKY_FRAG = [
   '  col += vec3(0.48, 0.56, 0.82) * (m8 * m8 * 0.35 * uSkyP.w);',
   '  col = mix(col, vec3(0.93, 0.96, 1.0), smoothstep(0.9988, 0.9995, md) * uSkyP.w);',
   '  if (uSkyFx.y > 0.01) {',
-  '    float gPlane = abs(dot(d, normalize(vec3(0.32, 0.82, -0.46))));',
+  '    float gPlane = abs(dot(d, normalize(vec3(0.58, 0.42, -0.70))));',
   '    float band = exp(-gPlane * gPlane * 7.0);',
   '    vec4 nebA = textureCube(uCloud, uCloudA * d);',
   '    vec4 nebB = textureCube(uCloud, uCloudB * normalize(d + vec3(0.2, -0.15, 0.25)));',
@@ -490,17 +490,24 @@ const SKY_FRAG = [
   '    col += nebCol * (band * swirl * 0.72 + swirl * swirl * 0.18) * uSkyFx.y;',
   '  }',
   '  if (uSkyFx.x > 0.01 && h > -0.02) {',
-  '    vec2 aUv = d.xz / (max(h, 0.04) + 0.36);',
-  '    float w1 = sin(aUv.x * 2.1 + uSkyTime * 0.42 + sin(aUv.y * 1.4 - uSkyTime * 0.28) * 1.2);',
-  '    float w2 = sin(aUv.y * 2.6 - uSkyTime * 0.35 + cos(aUv.x * 1.7 + uSkyTime * 0.22) * 1.1);',
-  '    float cur1 = exp(-abs(w1) * 4.2);',
-  '    float cur2 = exp(-abs(w2 + 0.35) * 4.8);',
-  '    vec4 aN = texture2D(uNoise, vec2(aUv.x * 0.14 + uSkyTime * 0.015, aUv.y * 0.14 - uSkyTime * 0.01));',
-  '    float rays = 0.55 + 0.45 * sin(aUv.x * 9.0 + aUv.y * 5.0 + uSkyTime * 1.2 + aN.r * 6.28);',
-  '    float elevMask = smoothstep(0.02, 0.22, h) * (1.0 - smoothstep(0.52, 0.92, h));',
-  '    vec3 aCol1 = mix(vec3(0.12, 0.96, 0.64), vec3(0.16, 0.76, 0.98), smoothstep(0.12, 0.52, h));',
-  '    vec3 aCol2 = mix(vec3(0.24, 0.88, 0.78), vec3(0.72, 0.28, 0.96), smoothstep(0.15, 0.58, h));',
-  '    col += (aCol1 * cur1 + aCol2 * cur2 * 0.75) * rays * elevMask * 0.68 * uSkyFx.x;',
+  '    vec3 aDir = normalize(vec3(d.x, max(h, 0.05) * 0.8 + 0.2, d.z));',
+  '    vec4 cN = textureCube(uCloud, uCloudA * aDir);',
+  '    vec4 cN2 = textureCube(uCloud, uCloudB * normalize(vec3(d.x + 0.18, max(h, 0.05) * 0.85 + 0.22, d.z - 0.14)));',
+  '    vec2 p = d.xz / (h + 0.45);',
+  '    float warp1 = (cN.r - 0.5) * 2.2 + (cN2.g - 0.5) * 1.1;',
+  '    float warp2 = (cN.g - 0.5) * 2.0 + (cN2.r - 0.5) * 1.2;',
+  '    float arc1 = p.x * 1.45 + p.y * 0.65 + sin(p.y * 1.35 - uSkyTime * 0.24 + warp1) * 0.85 + uSkyTime * 0.18;',
+  '    float arc2 = p.x * 1.15 + p.y * 0.85 + cos(p.y * 1.1 - uSkyTime * 0.19 + warp2) * 0.95 - uSkyTime * 0.14 + 1.25;',
+  '    float cur1 = exp(-abs(sin(arc1)) * 4.6);',
+  '    float cur2 = exp(-abs(sin(arc2)) * 5.2);',
+  '    float rays = 0.58 + 0.42 * sin(p.x * 7.5 - p.y * 3.8 + uSkyTime * 0.85 + cN.g * 4.5 + cN2.b * 2.2);',
+  '    float shimmer = 0.78 + 0.22 * cN.b;',
+  '    float elevMask = smoothstep(0.02, 0.20, h) * mix(1.0, 0.72, smoothstep(0.75, 1.0, h));',
+  '    float ramp = smoothstep(0.14, 0.78, h);',
+  '    vec3 aCol1 = mix(vec3(0.10, 0.96, 0.62), vec3(0.18, 0.78, 0.98), smoothstep(0.0, 0.55, ramp));',
+  '    aCol1 = mix(aCol1, vec3(0.58, 0.30, 0.96), smoothstep(0.45, 1.0, ramp));',
+  '    vec3 aCol2 = mix(vec3(0.16, 0.90, 0.76), vec3(0.68, 0.28, 0.96), ramp);',
+  '    col += (aCol1 * cur1 + aCol2 * cur2 * 0.72) * rays * shimmer * elevMask * 0.74 * uSkyFx.x;',
   '  }',
   '  vec4 na = textureCube(uCloud, uCloudA * d);',
   '  vec4 nb = textureCube(uCloud, uCloudB * d);',
@@ -517,16 +524,38 @@ const SKY_FRAG = [
   '  col = mix(col, cc, cloud);',
   '  if (uSkyP.x > 0.01) {',
   '    vec3 a = abs(d);',
-  '    vec2 uv = a.x > a.y && a.x > a.z ? d.yz / max(0.001, a.x) : (a.y > a.z ? d.xz / max(0.001, a.y) : d.xy / max(0.001, a.z));',
-  '    vec4 n = texture2D(uNoise, uv * 1.45 + a.zx * 0.33);',
-  '    float star = smoothstep(0.965, 1.0, n.b) * (0.55 + 0.45 * sin(uSkyTime * 2.2 + n.a * 42.0));',
+  '    vec2 suv;',
+  '    vec2 fOff;',
+  '    if (a.x >= a.y && a.x >= a.z) {',
+  '      suv = d.yz / max(0.0001, a.x);',
+  '      fOff = d.x > 0.0 ? vec2(0.0, 0.0) : vec2(0.171875, 0.3125);',
+  '    } else if (a.y >= a.z) {',
+  '      suv = d.xz / max(0.0001, a.y);',
+  '      fOff = d.y > 0.0 ? vec2(0.375, 0.109375) : vec2(0.546875, 0.421875);',
+  '    } else {',
+  '      suv = d.xy / max(0.0001, a.z);',
+  '      fOff = d.z > 0.0 ? vec2(0.71875, 0.21875) : vec2(0.859375, 0.640625);',
+  '    }',
+  '    vec2 u01 = suv * 0.5 + 0.5;',
+  '    vec2 g1 = u01 * 36.0;',
+  '    vec4 sh1 = texture2D(uNoise, (floor(g1) + 0.5) * (1.0 / 128.0) + fOff);',
+  '    float rad1 = mix(0.055, 0.13, fract(sh1.b * 13.7));',
+  '    float core1 = smoothstep(rad1, rad1 * 0.12, length(fract(g1) - (0.22 + 0.56 * sh1.rg)));',
+  '    float tw1 = 0.62 + 0.38 * sin(uSkyTime * (1.8 + sh1.a * 2.4) + sh1.a * 6.28318);',
+  '    float br1 = smoothstep(0.83, 0.985, sh1.b) * core1 * tw1;',
+  '    vec3 sCol = mix(vec3(0.76, 0.88, 1.0), vec3(1.0, 0.93, 0.78), sh1.r) * br1;',
   '    if (uSkyFx.w > 0.01) {',
-  '      vec4 n2 = texture2D(uNoise, uv * 3.1 - a.xy * 0.47);',
-  '      star += smoothstep(0.955, 1.0, n2.g) * (0.5 + 0.5 * sin(uSkyTime * 3.1 + n2.r * 50.0)) * uSkyFx.w * 0.7;',
+  '      vec2 g2 = u01 * 60.0;',
+  '      vec4 sh2 = texture2D(uNoise, (floor(g2) + 0.5) * (1.0 / 128.0) + fOff + vec2(0.2734375, 0.5390625));',
+  '      float rad2 = mix(0.055, 0.12, fract(sh2.g * 17.3));',
+  '      float core2 = smoothstep(rad2, rad2 * 0.12, length(fract(g2) - (0.22 + 0.56 * sh2.rb)));',
+  '      float tw2 = 0.62 + 0.38 * sin(uSkyTime * (2.2 + sh2.a * 2.6) + sh2.a * 6.28318);',
+  '      float br2 = smoothstep(0.84, 0.99, sh2.g) * core2 * tw2 * uSkyFx.w * 0.82;',
+  '      sCol += mix(vec3(0.76, 0.88, 1.0), vec3(1.0, 0.93, 0.78), sh2.r) * br2;',
   '    }',
   '    float starMask = smoothstep(-0.08, 0.22, h) * (1.0 - cloud);',
   '    if (uSkyFx.y > 0.01) starMask = max(starMask, 0.65 * (1.0 - cloud));',
-  '    col += vec3(0.9, 0.95, 1.0) * (star * uSkyP.x * starMask);',
+  '    col += sCol * (uSkyP.x * starMask);',
   '  }',
   '  if (uStyleMode > 0.5 || abs(uStyleP1.y - 1.0) > 0.02 || abs(uStyleP1.z) > 0.02 || abs(uStyleP2.x - 1.0) > 0.02) {',
   '    float lum = dot(col, vec3(0.299, 0.587, 0.114));',
@@ -540,7 +569,7 @@ const SKY_FRAG = [
   '      float lv = uStyleP2.w > 0.5 ? uStyleP2.w : 16.0;',
   '      col = floor(col * lv + (bay - 0.5) * 0.85) / lv;',
   '    } else if (uStyleMode >= 2.5 && uStyleMode < 3.5) {',
-  '      vec2 bp = mod(floor(gl_FragCoord.xy * 0.5), 4.0);',
+  '      vec2 bp = mod(floor(gl_FragCoord.xy), 4.0);',
   '      vec2 bq = floor(bp * 0.5);',
   '      float bay = fract(bp.x * 0.5 + bp.y * bp.y * 0.75) + fract(bq.x * 0.5 + bq.y * bq.y * 0.75) * 0.25;',
   '      float ql = clamp(floor((lum + (bay - 0.5) * 0.24) * 3.99), 0.0, 3.0);',
@@ -611,11 +640,15 @@ export class SkyDome {
       toneMapped: false,
     });
 
+    this._aspect = 1.33;
     this.mesh = new THREE.Mesh(geo, this.material);
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = -1000;
     this.mesh.matrixAutoUpdate = false;
     this.mesh.name = 'soulcode-sky';
+    this.mesh.onBeforeRender = (_r, _s, cam) => {
+      if (cam) this.setCamera(cam, this._aspect);
+    };
 
     this._m4 = new THREE.Matrix4();
     this._synProj = new THREE.PerspectiveCamera(58, 1.33, 0.1, 100);
@@ -637,10 +670,17 @@ export class SkyDome {
 
   setCamera(camera, aspect) {
     const u = this.uniforms;
+    if (Number.isFinite(aspect) && aspect > 0) this._aspect = aspect;
+    if (camera && typeof camera.updateMatrixWorld === 'function') {
+      camera.updateMatrixWorld();
+    }
     if (camera && camera.isPerspectiveCamera) {
+      if (camera.projectionMatrixInverse.elements[0] === 0 && typeof camera.updateProjectionMatrix === 'function') {
+        camera.updateProjectionMatrix();
+      }
       u.uInvProj.value.copy(camera.projectionMatrixInverse);
     } else {
-      this._synProj.aspect = Math.max(0.25, aspect || 1.33);
+      this._synProj.aspect = Math.max(0.25, this._aspect || 1.33);
       this._synProj.updateProjectionMatrix();
       u.uInvProj.value.copy(this._synProj.projectionMatrixInverse);
     }
@@ -757,7 +797,7 @@ export class SkyDome {
     u.uCloudA.value.setFromMatrix4(this._m4.makeRotationAxis(AXIS_A, time * speed));
     u.uCloudB.value.setFromMatrix4(this._m4.makeRotationAxis(AXIS_B, time * -speed * 1.45));
     const bySun = u.uSkySun.value.y > -0.1 ? 1 : -1;
-    const cloudVis = (skybox === 'nebula' || (skybox === 'auto' && this.theme === 'space')) ? 0.22 : 0.95;
+    const cloudVis = (skybox === 'nebula' || (skybox === 'auto' && this.theme === 'space')) ? 0.22 : (skybox === 'aurora' ? 0.55 : 0.95);
     u.uCloudP.value.set(0.61 - cover * 0.27, 1 / (0.085 + cover * 0.06), cloudVis, bySun);
 
     // Sync lighting recommendation for Renderer (SkyDome uHorizon is in sRGB)

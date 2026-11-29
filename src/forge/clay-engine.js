@@ -759,8 +759,17 @@ function resampleClayVolume(field, targetN) {
   });
 }
 
-export function buildClayMeshData(field, projection) {
+export function buildClayMeshData(field, projection, fixedTransform) {
   const proj = FLIP_PROJECTIONS.indexOf(projection) >= 0 ? projection : 'face';
+  const hasFixed = Boolean(
+    fixedTransform &&
+    typeof fixedTransform === 'object' &&
+    Number.isFinite(Number(fixedTransform.scale)) &&
+    Number(fixedTransform.scale) > 0 &&
+    Number.isFinite(Number(fixedTransform.cx)) &&
+    Number.isFinite(Number(fixedTransform.minY)) &&
+    Number.isFinite(Number(fixedTransform.cz))
+  );
   let raw = meshVolume(field);
 
   // Enforce FORGE_LIMITS.maxClayVertices (headroom when 'wrap' splits rear seam vertices) and maxClayTriangles
@@ -792,13 +801,21 @@ export function buildClayMeshData(field, projection) {
       uvMask: new Float32Array(0),
       indices: new Uint32Array(0),
       bounds: { min: [-0.5, 0, -0.5], max: [0.5, 1.4, 0.5], size: [1, 1.4, 1], center: [0, 0.7, 0] },
+      transform: hasFixed
+        ? {
+          cx: Number(fixedTransform.cx),
+          minY: Number(fixedTransform.minY),
+          cz: Number(fixedTransform.cz),
+          scale: Number(fixedTransform.scale),
+        }
+        : { cx: 0, minY: -1.08, cz: 0, scale: 0.65 },
       vertexCount: 0,
       triangleCount: 0,
       projection: proj,
     };
   }
 
-  // Normalize upright toy height ~1.4 with minY = 0 and X/Z centered.
+  // Normalize upright toy height ~1.4 with minY = 0 and X/Z centered (or preserve frozen sculpt transform).
   let minX = Infinity;
   let minY = Infinity;
   let minZ = Infinity;
@@ -822,13 +839,15 @@ export function buildClayMeshData(field, projection) {
   const rawH = maxY - minY;
   const rawD = maxZ - minZ;
   const maxSpan = Math.max(rawW, rawH, rawD, 0.001);
-  const scale = 1.4 / Math.max(rawH, maxSpan * 0.65, 0.001);
-  const cx = (minX + maxX) * 0.5;
-  const cz = (minZ + maxZ) * 0.5;
+  const scale = hasFixed ? Number(fixedTransform.scale) : (1.4 / Math.max(rawH, maxSpan * 0.65, 0.001));
+  const cx = hasFixed ? Number(fixedTransform.cx) : ((minX + maxX) * 0.5);
+  const fitMinY = hasFixed ? Number(fixedTransform.minY) : minY;
+  const cz = hasFixed ? Number(fixedTransform.cz) : ((minZ + maxZ) * 0.5);
+  const transform = { cx: cx, minY: fitMinY, cz: cz, scale: scale };
 
   for (let i = 0; i < rawVc; i++) {
     positions[i * 3] = (positions[i * 3] - cx) * scale;
-    positions[i * 3 + 1] = (positions[i * 3 + 1] - minY) * scale;
+    positions[i * 3 + 1] = (positions[i * 3 + 1] - fitMinY) * scale;
     positions[i * 3 + 2] = (positions[i * 3 + 2] - cz) * scale;
   }
 
@@ -991,6 +1010,7 @@ export function buildClayMeshData(field, projection) {
         uvMask: nextMask,
         indices: indices,
         bounds: bounds,
+        transform: transform,
         vertexCount: totalVc,
         triangleCount: Math.floor(indices.length / 3),
         projection: proj,
@@ -1006,6 +1026,7 @@ export function buildClayMeshData(field, projection) {
     uvMask: uvMask,
     indices: indices,
     bounds: bounds,
+    transform: transform,
     vertexCount: vc,
     triangleCount: Math.floor(indices.length / 3),
     projection: proj,

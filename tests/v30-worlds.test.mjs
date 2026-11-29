@@ -34,6 +34,9 @@ import { TerrainIndex } from '../src/terrain.js';
 import { makeProject, validateProject, object } from '../src/model.js';
 import { Simulation } from '../src/simulation.js';
 import { TEMPLATES, makeProject as makeStarterProject } from '../src/starters.js';
+import * as THREE from 'three';
+import { SkyDome } from '../src/sky.js';
+import { buildClayMeshData, createClayVolume } from '../src/forge/clay-engine.js';
 
 test('v3.0 world-geo: deterministic noise, packed arrays, negative ChunkStore seams, and PlanetField pole-free math', () => {
   assert.equal(CHUNK_SIZE, 16);
@@ -370,4 +373,38 @@ test('Wave 2 P0 regressions: base:false, bridge support, hills:false, grandprix 
     if (pSim.lives < startHp) { hitObserved = true; break; }
   }
   assert.equal(hitObserved, true, 'planet enemy projectile hits scale=1.5 target torso instead of missing over feet');
+});
+
+test('Phase 2 v3.1 regressions: grandprix launch pace, skybox matrix sync, and clay transform metadata', () => {
+  // 1. Grand Prix launch velocity reaches >= 6.5 m/s within 0.5s and covers > 15m in 2.5s without ghost-piling or premature Lap 2
+  const gp = makeStarterProject('grandprix', 'en');
+  const simGP = new Simulation(gp);
+  const startX = simGP.player.x;
+  const startZ = simGP.player.z;
+  for (let i = 0; i < 30; i++) simGP.update(1 / 60, { up: true }); // 0.5s
+  assert.ok((simGP.player.velocity || 0) >= 6.5, `grandprix player launch velocity at 0.5s expected >= 6.5, got ${simGP.player.velocity}`);
+  for (let i = 0; i < 120; i++) simGP.update(1 / 60, { up: true }); // +2.0s = 2.5s total
+  const distTraveled = Math.hypot(simGP.player.x - startX, simGP.player.z - startZ);
+  assert.ok(distTraveled > 15, `grandprix player expected > 15m traveled in 2.5s, got ${distTraveled}`);
+  assert.equal(simGP.raceInfo.lap, 1, 'grandprix remains on Lap 1 along first straight');
+
+  // 2. SkyDome.setCamera updates stale camera matrices automatically and SKY_VERT stays free of /v.w overflow
+  const sky = new SkyDome();
+  const cam = new THREE.PerspectiveCamera(60, 16 / 9, 0.1, 500);
+  cam.position.set(12, 5, -9);
+  cam.rotation.set(0.65, -0.8, 0, 'YXZ');
+  // Intentionally omit cam.updateMatrixWorld()
+  sky.setCamera(cam, 16 / 9);
+  assert.equal(sky.uniforms.uCamWorld.value.elements[12], 12);
+  assert.equal(sky.uniforms.uCamWorld.value.elements[13], 5);
+  assert.equal(sky.uniforms.uCamWorld.value.elements[14], -9);
+  assert.ok(typeof sky.material.vertexShader === 'string' && !sky.material.vertexShader.includes('/ v.w'), 'SKY_VERT avoids /v.w fp16 overflow');
+  sky.dispose();
+
+  // 3. buildClayMeshData exposes frozen transform metadata
+  const vol = createClayVolume('chibi');
+  const meshData = buildClayMeshData(vol, 'face');
+  assert.ok(meshData.transform && Number.isFinite(meshData.transform.scale) && meshData.transform.scale > 0);
+  const frozenData = buildClayMeshData(vol, 'face', meshData.transform);
+  assert.deepEqual(frozenData.transform, meshData.transform);
 });

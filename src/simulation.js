@@ -1,5 +1,5 @@
 import { clone, clamp, has, behavior, param, object as makeObject } from './model.js';
-import { TerrainIndex, TILESETS, ROT_VECTORS, bounds } from './terrain.js';
+import { TerrainIndex, TILESETS, SHAPES, ROT_VECTORS, bounds } from './terrain.js';
 import { PHYSICS, LIMITS, MERGE_LADDER } from './contracts.js';
 import { LogicVM } from './logic.js';
 import { rodriguesRotate, planetStep, tangentBasisFromCam, expMapFlatToPlanet } from './world-geo.js';
@@ -36,6 +36,31 @@ function crossVec3(a, b) {
     y: a.z * b.x - a.x * b.z,
     z: a.x * b.y - a.y * b.x,
   };
+}
+
+function lerpAngle(cur, target, alpha) {
+  const c = Number.isFinite(cur) ? cur : 0;
+  const diff = Math.atan2(Math.sin(target - c), Math.cos(target - c));
+  return c + diff * alpha;
+}
+
+function turnPlanetFwd(curFwd, wantFwd, up, alpha) {
+  if (!curFwd) return wantFwd;
+  const cDot = curFwd.x * up.x + curFwd.y * up.y + curFwd.z * up.z;
+  const cf = normVec3(curFwd.x - up.x * cDot, curFwd.y - up.y * cDot, curFwd.z - up.z * cDot, wantFwd.x, wantFwd.y, wantFwd.z);
+  const cosA = clamp(cf.x * wantFwd.x + cf.y * wantFwd.y + cf.z * wantFwd.z, -1, 1);
+  const cr = crossVec3(cf, wantFwd);
+  const sinA = cr.x * up.x + cr.y * up.y + cr.z * up.z;
+  const diff = Math.atan2(sinA, cosA);
+  const rot = rodriguesRotate(cf, up, diff * alpha);
+  const rDot = rot.x * up.x + rot.y * up.y + rot.z * up.z;
+  return normVec3(rot.x - up.x * rDot, rot.y - up.y * rDot, rot.z - up.z * rDot, wantFwd.x, wantFwd.y, wantFwd.z);
+}
+
+function isSlopeShape(block) {
+  if (!block) return false;
+  const s = SHAPES[block.shape];
+  return !!(s && (s.profile === 'ramp' || s.profile === 'stairs'));
 }
 
 export class Simulation {
@@ -117,6 +142,9 @@ export class Simulation {
   prepare(o) {
     o.home = { x: o.x, z: o.z, y: o.y };
     o.angle = o.rotation || 0;
+    o.velocity = 0;
+    o._diagLatchT = 0;
+    o._wasDiag = false;
     o.vy = 0;
     o.vx = 0;
     o.vz = 0;
@@ -631,21 +659,30 @@ export class Simulation {
     const b = this.limits;
     const x = clamp(o.x + dx, b.minX, b.maxX);
     const z = clamp(o.z + dz, b.minZ, b.maxZ);
-    const step = o.grounded ? PHYSICS.stepUp : 0;
+    const wasGrounded = !!o.grounded;
+    const step = wasGrounded ? PHYSICS.stepUp : 0;
     if (!this.blocked(o, x, o.z, step)) o.x = x;
     if (!this.blocked(o, o.x, z, step)) o.z = z;
     if (step) {
-      const top = this.terrain.floor(o.x, o.z, o.y + step - 0.12, 0.28 * o.scale);
-      if (top > o.y + 0.001 && top <= o.y + step) o.y = top;
-      else if (this.terrain.hasHeightfield && !o.carrier && o.y > top && o.y - top <= step * 0.6) {
-        const sup = this.terrain.support(o.x, o.z, o.y + 0.12, 0.28 * o.scale);
-        if (!sup.block && Number.isFinite(sup.top)) o.y = sup.top;
+      const sup = this.terrain.support(o.x, o.z, o.y + step - 0.12, 0.28 * o.scale);
+      const top = sup.top;
+      if (top > o.y + 0.001 && top <= o.y + step) {
+        o.y = top;
+      } else if (wasGrounded && !o.carrier && (o.vy || 0) <= 0 && Number.isFinite(top) && o.y > top) {
+        const downMax = Math.max(step, Math.hypot(dx, dz) * 1.15 + 0.16);
+        if (o.y - top <= downMax) {
+          const supDown = this.terrain.support(o.x, o.z, o.y + 0.12, 0.28 * o.scale);
+          if (Number.isFinite(supDown.top) && o.y - supDown.top <= downMax && (!supDown.block || isSlopeShape(supDown.block))) {
+            o.y = supDown.top;
+          }
+        }
       }
     }
   }
 
   movePlanet(o, sx, sy, sz) {
-    const step = o.grounded ? PHYSICS.stepUp : 0;
+    const wasGrounded = !!o.grounded;
+    const step = wasGrounded ? PHYSICS.stepUp : 0;
     const r0 = Math.hypot(o.x, o.y, o.z) || this.planetR;
     const res = planetStep({ x: o.x, y: o.y, z: o.z }, { x: sx, y: sy, z: sz }, o._fwd, this.planetR);
     if (!this.blockedPlanet(o, res.pos.x, res.pos.y, res.pos.z, step)) {
@@ -666,16 +703,18 @@ export class Simulation {
     }
     if (step > 0) {
       const sup = this.terrain.planetSupport(o.x, o.y, o.z, 0.28 * o.scale, step);
+      const u = o._up || { x: 0, y: 1, z: 0 };
+      const downMax = Math.max(step, Math.hypot(sx, sy, sz) * 1.15 + 0.16);
       if (sup.top > r0 + 0.001 && sup.top <= r0 + step) {
-        const u = o._up || { x: 0, y: 1, z: 0 };
         o.x = u.x * sup.top;
         o.y = u.y * sup.top;
         o.z = u.z * sup.top;
-      } else if (!sup.block && r0 > sup.top && r0 - sup.top <= step * 0.6) {
-        const u = o._up || { x: 0, y: 1, z: 0 };
+        o._r = sup.top;
+      } else if (wasGrounded && (o.vy || 0) <= 0 && Number.isFinite(sup.top) && r0 > sup.top && r0 - sup.top <= downMax && (!sup.block || isSlopeShape(sup.block))) {
         o.x = u.x * sup.top;
         o.y = u.y * sup.top;
         o.z = u.z * sup.top;
+        o._r = sup.top;
       }
     }
   }
@@ -1442,6 +1481,25 @@ export class Simulation {
         const len = Math.max(1, Math.hypot(x, z));
         let speed = param(behavior(o, 'control'), 'speed') || 4;
         if (o.chillT > 0) speed *= 0.5;
+        const inMag = Math.hypot(x, z);
+        const isMove = inMag > 0.15;
+        const isDiag = isMove && Math.abs(x) > 0.25 && Math.abs(z) > 0.25;
+        if (o._diagLatchT > 0) o._diagLatchT = Math.max(0, o._diagLatchT - dt);
+        let allowTurn = false;
+        if (isDiag) {
+          o._wasDiag = true;
+          o._diagLatchT = 0;
+          allowTurn = true;
+        } else if (isMove) {
+          if (o._wasDiag) {
+            o._diagLatchT = 0.045;
+            o._wasDiag = false;
+          }
+          if (!(o._diagLatchT > 0)) allowTurn = true;
+        } else {
+          o._wasDiag = false;
+          o._diagLatchT = 0;
+        }
 
         if (this.isPlanet) {
           const up = o._up || normVec3(o.x, o.y, o.z);
@@ -1470,8 +1528,20 @@ export class Simulation {
           const tvz = (basis.right.z * mx + basis.forward.z * mz) * speed;
           const f = o.grounded && Number.isFinite(spec.friction) ? spec.friction : 1;
           const v3 = o._vel3 || (o._vel3 = { x: 0, y: 0, z: 0 });
+          const curMag3 = Math.hypot(v3.x, v3.y, v3.z);
+          const tgtMag3 = Math.hypot(tvx, tvy, tvz);
           if (f >= 1) {
-            v3.x = tvx; v3.y = tvy; v3.z = tvz;
+            if (curMag3 <= 0.05) {
+              v3.x = tvx; v3.y = tvy; v3.z = tvz;
+            } else {
+              const k = 1 - Math.exp(-24 * dt);
+              v3.x += (tvx - v3.x) * k;
+              v3.y += (tvy - v3.y) * k;
+              v3.z += (tvz - v3.z) * k;
+              if (tgtMag3 < 0.05 && Math.hypot(v3.x, v3.y, v3.z) < 0.03) {
+                v3.x = 0; v3.y = 0; v3.z = 0;
+              }
+            }
           } else {
             const k = 1 - Math.exp(-30 * f * dt);
             v3.x += (tvx - v3.x) * k;
@@ -1530,10 +1600,16 @@ export class Simulation {
             const subDt = dt / nSub;
             for (let si = 0; si < nSub; si++) this.movePlanet(o, (v3.x + cpx + imp.x) * subDt, (v3.y + cpy + imp.y) * subDt, (v3.z + cpz + imp.z) * subDt);
           }
-          if (x || z) {
+          if (allowTurn) {
             const nu = o._up || up;
             const dDot = tvx * nu.x + tvy * nu.y + tvz * nu.z;
-            o._fwd = normVec3(tvx - nu.x * dDot, tvy - nu.y * dDot, tvz - nu.z * dDot);
+            const tx3 = tvx - nu.x * dDot;
+            const ty3 = tvy - nu.y * dDot;
+            const tz3 = tvz - nu.z * dDot;
+            if (Math.hypot(tx3, ty3, tz3) > 1e-4) {
+              const wantFwd = normVec3(tx3, ty3, tz3, 0, 0, 1);
+              o._fwd = turnPlanetFwd(o._fwd, wantFwd, nu, 1 - Math.exp(-18 * dt));
+            }
           }
         } else {
           let yaw = input.moveYaw || 0;
@@ -1550,9 +1626,21 @@ export class Simulation {
           const tvx = dx * speed;
           const tvz = dz * speed;
           const f = o.grounded && Number.isFinite(spec.friction) ? spec.friction : 1;
+          const curMag = Math.hypot(o.vx, o.vz);
+          const tgtMag = Math.hypot(tvx, tvz);
           if (f >= 1) {
-            o.vx = tvx;
-            o.vz = tvz;
+            if (curMag <= 0.05) {
+              o.vx = tvx;
+              o.vz = tvz;
+            } else {
+              const k = 1 - Math.exp(-24 * dt);
+              o.vx += (tvx - o.vx) * k;
+              o.vz += (tvz - o.vz) * k;
+              if (tgtMag < 0.05 && Math.hypot(o.vx, o.vz) < 0.03) {
+                o.vx = 0;
+                o.vz = 0;
+              }
+            }
           } else {
             const k = 1 - Math.exp(-30 * f * dt);
             o.vx += (tvx - o.vx) * k;
@@ -1582,9 +1670,9 @@ export class Simulation {
           if (Math.abs(o.iz) < 0.01) o.iz = 0;
           if (o.dashT > 0) this.move(o, o.dashVX * dt, o.dashVZ * dt);
           else this.move(o, (o.vx + px + o.ix) * dt, (o.vz + pz + o.iz) * dt);
-          if (x || z) {
-            o.angle = Math.atan2(dx, dz);
-            if (x) o.facing = Math.sign(x);
+          if (allowTurn) {
+            o.angle = lerpAngle(o.angle || 0, Math.atan2(dx, dz), 1 - Math.exp(-18 * dt));
+            if (Math.abs(x) > 0.15) o.facing = Math.sign(x);
           }
         }
 
@@ -1603,17 +1691,34 @@ export class Simulation {
           ? (this.isPlanet ? this.terrain.planetSupport(o.x, o.y, o.z, 0.28 * o.scale) : this.terrain.support(o.x, o.z, o.y + 0.08, 0.28 * o.scale))
           : null;
         if (sup && (sup.tile === 'conveyor' || sup.tile === 'bounce')) o.boostT = 0.9;
-        const boostMul = o.boostT > 0 ? 1.35 : 1;
+        const boostMul = o.boostT > 0 ? 1.4 : 1;
 
         const nSub = dt > 1 / 30 ? 2 : 1;
         const subDt = dt / nSub;
         for (let si = 0; si < nSub; si++) {
-          o.velocity = (o.velocity || 0) + (fwd * 6 * boostMul - rev * 7) * subDt;
-          o.velocity *= Math.pow(0.72, subDt);
-          o.velocity = clamp(o.velocity, -max * 0.45, max * boostMul);
-          const dAng = steer * subDt * 2 * Math.sign(o.velocity || 1);
-          o.angle += dAng;
-          const targetLean = clamp(-steer * Math.min(1, Math.abs(o.velocity) / Math.max(1, max)) * 0.24, -0.3, 0.3);
+          let v = o.velocity || 0;
+          if ((rev > 0 && v > 0.1) || (fwd > 0 && v < -0.1)) {
+            if (v > 0) v = Math.max(0, v - 14.0 * subDt);
+            else v = Math.min(0, v + 14.0 * subDt);
+          } else if (fwd > 0 && rev === 0 && v >= -0.2) {
+            const targetV = fwd * max * boostMul;
+            const kAcc = Math.abs(v) < max * 0.5 ? 5.2 : 3.6;
+            v += (targetV - v) * (1 - Math.exp(-kAcc * subDt));
+          } else if (rev > 0 && fwd === 0 && v <= 0.1) {
+            const targetRev = -rev * max * 0.45;
+            v += (targetRev - v) * (1 - Math.exp(-3.8 * subDt));
+          } else {
+            v *= Math.exp(-2.2 * subDt);
+            if (Math.abs(v) < 0.03) v = 0;
+          }
+          o.velocity = clamp(v, -max * 0.45, max * boostMul);
+
+          const spdRatio = clamp(Math.abs(o.velocity) / Math.max(1, max), 0, 1);
+          const steerGate = clamp(Math.abs(o.velocity) / 0.8, 0, 1);
+          const turnRate = 3.0 - 0.75 * spdRatio;
+          const dAng = steer * subDt * turnRate * steerGate * (o.velocity < -0.05 ? -1 : 1);
+          o.angle = (o.angle || 0) + dAng;
+          const targetLean = clamp(-steer * spdRatio * steerGate * 0.24, -0.3, 0.3);
           o.steerLean = (o.steerLean || 0) + (targetLean - (o.steerLean || 0)) * (1 - Math.exp(-12 * subDt));
 
           if (this.isPlanet) {
@@ -1711,9 +1816,18 @@ export class Simulation {
       }
       if (has(o, 'particles') && this.rng() < dt * 6) this.burst(o.x, o.z, o.color, 1, o.y + 0.5);
 
-      const moved = this.isPlanet
-        ? Math.hypot(o.x - ox, o.y - oy, o.z - oz) > 0.002
-        : Math.hypot(o.x - ox, o.z - oz) > 0.002;
+      let dist;
+      if (this.isPlanet) {
+        const dx = o.x - ox;
+        const dy = o.y - oy;
+        const dz = o.z - oz;
+        const u = o._up || normVec3(o.x, o.y, o.z);
+        const rad = dx * u.x + dy * u.y + dz * u.z;
+        dist = Math.hypot(dx - u.x * rad, dy - u.y * rad, dz - u.z * rad);
+      } else {
+        dist = Math.hypot(o.x - ox, o.z - oz);
+      }
+      const moved = (dist / Math.max(dt, 1e-4)) > 0.18;
 
       o.animState = o.hitFlash > 0 ? 'hurt'
         : o.dashT > 0 ? 'dash'
@@ -1724,6 +1838,7 @@ export class Simulation {
                   : moved ? 'run' : 'idle';
     }
 
+    this.separateVehicles();
     this.updateRaceInfo();
     if (this.won || this.lost) {
       this.flushEndVm();
@@ -2084,6 +2199,51 @@ export class Simulation {
     this.emit('pickup', o, { gives: g });
   }
 
+  separateVehicles() {
+    const vehicles = this.objects.filter(o => !o.removed && (has(o, 'drive') || has(o, 'aiDrive')));
+    if (vehicles.length < 2) return;
+    for (let i = 0; i < vehicles.length; i++) {
+      const a = vehicles[i];
+      for (let j = i + 1; j < vehicles.length; j++) {
+        const b = vehicles[j];
+        const minD = 0.58 * ((a.scale || 1) + (b.scale || 1));
+        if (this.isPlanet) {
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const dz = b.z - a.z;
+          const d = Math.hypot(dx, dy, dz);
+          if (d >= minD) continue;
+          const rDiff = Math.abs(Math.hypot(a.x, a.y, a.z) - Math.hypot(b.x, b.y, b.z));
+          if (rDiff > 1.2) continue;
+          const overlap = minD - d;
+          let nx, ny, nz;
+          if (d > 1e-4) {
+            nx = dx / d; ny = dy / d; nz = dz / d;
+          } else {
+            const up = a._up || normVec3(a.x, a.y, a.z);
+            const tb = tangentBasisFromCam(up, a._fwd || { x: 0, y: 0, z: 1 }, null);
+            nx = tb.right.x; ny = tb.right.y; nz = tb.right.z;
+          }
+          const push = 0.5 * overlap;
+          this.movePlanet(a, -nx * push, -ny * push, -nz * push);
+          this.movePlanet(b, nx * push, ny * push, nz * push);
+        } else {
+          if (Math.abs((a.y || 0) - (b.y || 0)) > 1.2) continue;
+          const dx = b.x - a.x;
+          const dz = this.side ? 0 : b.z - a.z;
+          const planar = Math.hypot(dx, dz);
+          if (planar >= minD) continue;
+          const overlap = minD - planar;
+          const nx = planar > 1e-4 ? dx / planar : 1;
+          const nz = planar > 1e-4 ? dz / planar : 0;
+          const push = 0.5 * overlap;
+          this.move(a, -nx * push, -nz * push);
+          this.move(b, nx * push, nz * push);
+        }
+      }
+    }
+  }
+
   stepAiDrive(o, dt) {
     const ad = behavior(o, 'aiDrive');
     if (!ad) return;
@@ -2222,8 +2382,12 @@ export class Simulation {
     const targetLean = clamp(-steerNorm * 0.24, -0.3, 0.3);
     o.steerLean = (o.steerLean || 0) + (targetLean - (o.steerLean || 0)) * (1 - Math.exp(-12 * dt));
 
-    const targetSpd = spdBase * rubber * boostMul * (1 - Math.min(0.25, Math.abs(err) * 0.15));
-    o.velocity = (o.velocity || 0) + (targetSpd - (o.velocity || 0)) * (1 - Math.exp(-5 * dt));
+    let targetSpd = spdBase * rubber * boostMul * (1 - Math.min(0.25, Math.abs(err) * 0.15));
+    if (this.time < 1.4) {
+      targetSpd *= clamp((this.time - 0.15) / 1.1, 0, 1);
+    }
+    const accelRate = this.time < 1.4 ? 2.6 : 4.0;
+    o.velocity = (o.velocity || 0) + (targetSpd - (o.velocity || 0)) * (1 - Math.exp(-accelRate * dt));
 
     if (this.isPlanet) {
       const f3 = rodriguesRotate(o._fwd || { x: 0, y: 0, z: 1 }, up, dAng);
@@ -2355,7 +2519,10 @@ export class Simulation {
         if (d > 0.15 || away) {
           const stepLen = away ? speed * dt : Math.min(speed * dt, d);
           const inv = d > 1e-6 ? stepLen / d : 0;
-          o._fwd = normVec3(tx, ty, tz, 0, 0, 1);
+          if (d > 0.05) {
+            const wantFwd = normVec3(tx, ty, tz, 0, 0, 1);
+            o._fwd = turnPlanetFwd(o._fwd, wantFwd, up, 1 - Math.exp(-10 * dt));
+          }
           this.movePlanet(o, tx * inv, ty * inv, tz * inv);
         }
       }
@@ -2379,8 +2546,10 @@ export class Simulation {
         if (d > 0.15 || away) {
           const stepLen = away ? speed * dt : Math.min(speed * dt, d);
           this.move(o, (dx / (d || 1)) * stepLen, (dz / (d || 1)) * stepLen);
-          o.angle = Math.atan2(dx, dz);
-          if (dx) o.facing = Math.sign(dx);
+          if (d > 0.05) {
+            o.angle = lerpAngle(o.angle || 0, Math.atan2(dx, dz), 1 - Math.exp(-10 * dt));
+            if (Math.abs(dx) > 0.02) o.facing = Math.sign(dx);
+          }
         }
       }
     }

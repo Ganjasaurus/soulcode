@@ -51,8 +51,12 @@ const EXTRA_TILE_COLORS = {
   lava: { color: '#e65325', light: '#ffbe42', dark: '#942111' },
   bounce: { color: '#d4429e', light: '#ff9fe0', dark: '#852263' },
   breakable: { color: '#9c7858', light: '#c9a684', dark: '#543c2c' },
-  conveyor: { color: '#394c5c', light: '#6beeff', dark: '#202d38' },
+  conveyor: { color: '#22e5ff', light: '#c4ffff', dark: '#0b4a61' },
   snow: { color: '#dcebf5', light: '#ffffff', dark: '#9eb8cf' },
+};
+
+const HEIGHTFIELD_TILE_COLORS = {
+  conveyor: '#22e5ff',
 };
 
 const PALETTES = {
@@ -95,6 +99,10 @@ const _tmpV1 = new THREE.Vector3();
 const _tmpV2 = new THREE.Vector3();
 const _tmpV3 = new THREE.Vector3();
 const _tmpV4 = new THREE.Vector3();
+const _tmpV5 = new THREE.Vector3();
+const _tmpV6 = new THREE.Vector3();
+const _tmpV7 = new THREE.Vector3();
+const _tmpV8 = new THREE.Vector3();
 const _tmpQ1 = new THREE.Quaternion();
 const _tmpQ2 = new THREE.Quaternion();
 const _tmpE1 = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -115,6 +123,7 @@ function nextPow2(n) {
 const _tileLinearRgbCache = new Map();
 
 function tileBaseHex(tile) {
+  if (HEIGHTFIELD_TILE_COLORS[tile]) return HEIGHTFIELD_TILE_COLORS[tile];
   const t = TILESETS[tile] || EXTRA_TILE_COLORS[tile];
   return (t && t.color) || '#4ca875';
 }
@@ -376,6 +385,46 @@ function makeTileCanvasSafe(tile) {
   return c;
 }
 
+function makeBoostChevronCanvas() {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = c.height = 32;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  // Dark cyan-navy deck so glowing electric cyan chevrons & side rails pop cleanly
+  ctx.fillStyle = '#092d40';
+  ctx.fillRect(0, 0, 32, 32);
+  // Glowing neon side rails
+  ctx.fillStyle = '#18b8d6';
+  ctx.fillRect(0, 0, 3, 32);
+  ctx.fillRect(29, 0, 3, 32);
+  ctx.fillStyle = '#7ef8ff';
+  ctx.fillRect(1, 0, 1, 32);
+  ctx.fillRect(30, 0, 1, 32);
+  // Seamless scrolling electric cyan chevrons pointing North (-Z / v -> 1 / y -> 0)
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (let y = 0; y <= 32; y += 16) {
+    // Soft outer glow stroke
+    ctx.strokeStyle = '#22d8ff';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(6, y + 6);
+    ctx.lineTo(16, y - 2);
+    ctx.lineTo(26, y + 6);
+    ctx.stroke();
+    // Crisp hot cyan-white core chevron
+    ctx.strokeStyle = '#d4ffff';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(6, y + 6);
+    ctx.lineTo(16, y - 2);
+    ctx.lineTo(26, y + 6);
+    ctx.stroke();
+  }
+  return c;
+}
+
 // ---------------------------------------------------------------------------
 // Planetfolk/Dog Balls 4x4 Bayer Dither Occlusion Cutaway & 8-Style Shader Engine
 // ---------------------------------------------------------------------------
@@ -525,13 +574,13 @@ export function patchSoulMaterial(material, styleUniforms, cutUniforms, enableCu
           '    scCol += vec3( 0.12, 0.14, 0.18 ) * smoothstep( 0.52, 0.78, scRim ) * uStyleP2.z;',
           '    scCol = mix( scCol, vec3( 0.08, 0.06, 0.13 ), smoothstep( 0.72, 0.90, scRim ) * uStyleP1.x );',
           '  } else if ( uStyleMode >= 1.5 && uStyleMode < 2.5 ) {',
-          '    vec2 scBp = mod( floor( ( gl_FragCoord.xy + vec2( 2.0, 1.0 ) ) / max( 1.0, floor( uStyleP1.w * 0.5 ) ) ), 4.0 );',
+          '    vec2 scBp = mod( floor( gl_FragCoord.xy ), 4.0 );',
           '    vec2 scBq = floor( scBp * 0.5 );',
           '    float scBay = fract( scBp.x * 0.5 + scBp.y * scBp.y * 0.75 ) + fract( scBq.x * 0.5 + scBq.y * scBq.y * 0.75 ) * 0.25;',
           '    float lv = max( 4.0, uStyleP2.w );',
           '    scCol = floor( scCol * lv + ( scBay - 0.5 ) * 0.85 ) / lv;',
           '  } else if ( uStyleMode >= 2.5 && uStyleMode < 3.5 ) {',
-          '    vec2 scBp = mod( floor( ( gl_FragCoord.xy + vec2( 2.0, 1.0 ) ) / max( 1.0, floor( uStyleP1.w * 0.5 ) ) ), 4.0 );',
+          '    vec2 scBp = mod( floor( gl_FragCoord.xy ), 4.0 );',
           '    vec2 scBq = floor( scBp * 0.5 );',
           '    float scBay = fract( scBp.x * 0.5 + scBp.y * scBp.y * 0.75 ) + fract( scBq.x * 0.5 + scBq.y * scBq.y * 0.75 ) * 0.25;',
           '    float ql = clamp( floor( ( scLum + ( scBay - 0.5 ) * 0.24 ) * 3.99 ), 0.0, 3.0 );',
@@ -627,6 +676,7 @@ class MaterialPool {
         metalness: 0.14,
         transparent: true,
         opacity: 0.72,
+        depthWrite: false,
         side: doubleSided ? THREE.DoubleSide : THREE.FrontSide,
       });
     } else if (bucket === 'skirt') {
@@ -1719,7 +1769,7 @@ function computeStreamedSkirtBounds(map, streamR, anchorXRaw, anchorZRaw) {
   const acx = Math.floor((anchorXRaw || 0) / CHUNK_SIZE);
   const acz = Math.floor((anchorZRaw || 0) / CHUNK_SIZE);
   if (map && map.worldShape === 'infinite') {
-    const halfSpan = streamR * CHUNK_SIZE + 7.5;
+    const halfSpan = streamR * CHUNK_SIZE + 8.0;
     return {
       acx,
       acz,
@@ -1748,8 +1798,8 @@ function computeStreamedSkirtBounds(map, streamR, anchorXRaw, anchorZRaw) {
     acz,
     centerX: (loadMinX + loadMaxX) * 0.5,
     centerZ: (loadMinZ + loadMaxZ) * 0.5,
-    rx: Math.max(4, (loadMaxX - loadMinX) * 0.5 - 0.5),
-    rz: Math.max(4, (loadMaxZ - loadMinZ) * 0.5 - 0.5),
+    rx: Math.max(4, (loadMaxX - loadMinX) * 0.5),
+    rz: Math.max(4, (loadMaxZ - loadMinZ) * 0.5),
   };
 }
 
@@ -1800,13 +1850,40 @@ function buildHorizonSkirtMesh(map, theme, materialPool, horizonColor, opts) {
   const idx = new Uint16Array(rings * segs * 6);
 
   const innerHex = tileBaseHex((map && map.tileset) || 'grass');
-  const innerCol = new THREE.Color(innerHex);
+  const baseInnerCol = new THREE.Color(innerHex);
+  const litInnerCol = new THREE.Color();
+  const _hemiTintCol = new THREE.Color();
+  const _sunTintCol = new THREE.Color();
+  const computeLitInner = (out, lightLook) => {
+    out.copy(baseInnerCol);
+    if (lightLook) {
+      const hInt = Number.isFinite(lightLook.hemiIntensity) ? lightLook.hemiIntensity : 1.7;
+      const sInt = Number.isFinite(lightLook.sunIntensity) ? lightLook.sunIntensity : 2.2;
+      const lum = clamp(hInt * 0.35 + sInt * 0.25, 0.26, 1.05);
+      if (lightLook.hemiSky) {
+        _hemiTintCol.set(lightLook.hemiSky);
+        if (lightLook.sunColor) {
+          _sunTintCol.set(lightLook.sunColor);
+          const tr = clamp(_hemiTintCol.r * (hInt * 0.28) + _sunTintCol.r * (sInt * 0.22), 0.14, 1.05);
+          const tg = clamp(_hemiTintCol.g * (hInt * 0.28) + _sunTintCol.g * (sInt * 0.22), 0.14, 1.05);
+          const tb = clamp(_hemiTintCol.b * (hInt * 0.28) + _sunTintCol.b * (sInt * 0.22), 0.14, 1.05);
+          out.setRGB(out.r * tr, out.g * tg, out.b * tb);
+        } else {
+          out.multiplyScalar(lum);
+          _tmpCol2.copy(_hemiTintCol).multiply(baseInnerCol);
+          out.lerp(_tmpCol2, 0.45);
+        }
+      } else {
+        out.multiplyScalar(lum);
+      }
+    }
+    return out;
+  };
+  const innerCol = computeLitInner(litInnerCol, options.lightLook || null);
   const outerCol = horizonColor ? horizonColor.clone() : new THREE.Color((PALETTES[theme] && PALETTES[theme].fog) || '#7fb9b8');
   const midCol = innerCol.clone().lerp(outerCol, 0.48);
   const seed = (map && Number.isFinite(Number(map.seed)) ? (Number(map.seed) >>> 0) : 1337);
   const chunkStore = options.chunkStore || null;
-  const hillAmp = (map && map.hills && Number.isFinite(Number(map.hills.amp))) ? Math.abs(Number(map.hills.amp)) : (isInf ? 4.2 : 2.2);
-  const streamedCap = -hillAmp - 0.5;
 
   const sampleEdgeY = (wx, wz) => {
     if (chunkStore && typeof chunkStore.sampleHeight === 'function') {
@@ -1874,7 +1951,7 @@ function buildHorizonSkirtMesh(map, theme, materialPool, horizonColor, opts) {
       let shade = 1.0;
       if (ri === 0) {
         if (isStreamed) {
-          wy = Math.min(edgeY - 0.25, streamedCap);
+          wy = edgeY - 0.12;
         } else if (hasHills) {
           wy = edgeY - 0.04;
         } else {
@@ -1886,19 +1963,16 @@ function buildHorizonSkirtMesh(map, theme, materialPool, horizonColor, opts) {
         if (ri === rings) {
           wy = -1.6;
         } else if (ri === 1) {
+          const waveTerm = Math.max(-2.0, hillWave * 0.45);
+          ri1Wave[si] = waveTerm;
           if (isStreamed) {
-            // Keep both inner ring and ring 1 strictly below every playable valley across all tiers (R=1,2,3)
-            const waveTerm = Math.min(0, hillWave * 0.25);
-            ri1Wave[si] = waveTerm;
-            wy = Math.min(edgeY - 0.25, streamedCap) + waveTerm;
+            wy = (edgeY - 0.2) + waveTerm;
           } else {
-            const waveTerm = Math.max(-2.0, hillWave * 0.45);
-            ri1Wave[si] = waveTerm;
             wy = (hasHills ? Math.min(edgeY - 0.15, 0.4) : -0.45) + waveTerm;
           }
         } else {
           const ampFactor = ri === 2 ? 1.0 : 0.65;
-          wy = (isStreamed ? -0.5 : (hasHills ? 0.5 : -0.45)) + Math.max(-2.2, hillWave * ampFactor);
+          wy = (isStreamed ? -0.35 : (hasHills ? 0.5 : -0.45)) + Math.max(-2.2, hillWave * ampFactor);
         }
         shade = 1 + clamp(hillWave * 0.03, -0.1, 0.12) * (1 - blend);
       }
@@ -1965,9 +2039,8 @@ function buildHorizonSkirtMesh(map, theme, materialPool, horizonColor, opts) {
       const o3 = si * 3;
       const edgeY = hasHills ? sampleEdgeY(baseAx + edgeBx[si], baseAz + edgeBz[si]) : 0;
       if (isStreamed) {
-        const cap = Math.min(edgeY - 0.25, streamedCap);
-        arr[o3 + 1] = cap;
-        arr[ring1Offset + o3 + 1] = cap + ri1Wave[si];
+        arr[o3 + 1] = edgeY - 0.12;
+        arr[ring1Offset + o3 + 1] = (edgeY - 0.2) + ri1Wave[si];
       } else {
         arr[o3 + 1] = hasHills ? (edgeY - 0.04) : -0.32;
         arr[ring1Offset + o3 + 1] = (hasHills ? Math.min(edgeY - 0.15, 0.4) : -0.45) + ri1Wave[si];
@@ -1980,8 +2053,9 @@ function buildHorizonSkirtMesh(map, theme, materialPool, horizonColor, opts) {
   mesh.userData.updateInnerHeights = updateInnerHeights;
   mesh.userData.updateInfiniteInner = updateInnerHeights;
 
-  mesh.userData.updateHorizonColor = (nextHorizonColor) => {
+  mesh.userData.updateHorizonColor = (nextHorizonColor, lightLook) => {
     if (!nextHorizonColor) return;
+    if (lightLook) computeLitInner(innerCol, lightLook);
     const nextOuter = nextHorizonColor.clone();
     const nextMid = innerCol.clone().lerp(nextOuter, 0.48);
     const colAttr = geo.attributes.color;
@@ -2061,6 +2135,11 @@ export class Renderer {
     this.lookAtPoint = new THREE.Vector3();
     this._lastSkirtChunkKey = '';
     this._lastSkirtHorizonHex = null;
+    this._lastSkirtLightKey = '';
+    this._lastLightLook = null;
+    this._conveyorMesh = null;
+    this._conveyorTex = null;
+    this._lastDrawPerfMs = undefined;
     this._terrainBaseSig = '';
     this._lastPressureShrinkTime = -999;
     this._terrain2dBuf = null;
@@ -2403,6 +2482,7 @@ export class Renderer {
       document.removeEventListener('visibilitychange', this._onVisibilityChange);
       this._onVisibilityChange = null;
     }
+    this._clearConveyorOverlay();
     if (this.sky) { this.sky.dispose(); this.sky = null; }
     if (this.vfx) { this.vfx.dispose(); this.vfx = null; }
     if (this.backdropTex) { this.backdropTex.dispose(); this.backdropTex = null; }
@@ -2427,6 +2507,8 @@ export class Renderer {
     this._lastTerrainVersion = -1;
     this._terrainBaseSig = '';
     this._lastSkirtHorizonHex = null;
+    this._lastSkirtLightKey = '';
+    this._lastLightLook = null;
     this._lastSkirtChunkKey = '';
     this.sun = null;
     this.hemi = null;
@@ -2525,10 +2607,12 @@ export class Renderer {
       const bufW = Math.max(1, this.w * dpr);
       const bufH = Math.max(1, this.h * dpr);
       this._styleUniforms.uStyleRes.value.set(1 / bufW, 1 / bufH, bufW, bufH);
-      this.perspective.aspect = this.w / this.h;
+      const ar = this.w / Math.max(1, this.h);
+      this.perspective.aspect = ar;
       this.perspective.updateProjectionMatrix();
+      if (this.sky) this.sky._aspect = ar;
       if (this.viewmodel && typeof this.viewmodel.setAspect === 'function') {
-        this.viewmodel.setAspect(this.w / Math.max(1, this.h));
+        this.viewmodel.setAspect(ar);
       }
       this._cutUniforms.uCutP.value.w = Math.max(1, Math.round(dpr));
       this.updateCamera();
@@ -2720,7 +2804,12 @@ export class Renderer {
     const py = (player && player.y) || 0;
     const pz = (player && player.z) || 0;
     this.followPoint.set(px, py, pz);
-    this.cameraYaw = ((config && config.yaw) || 0) * Math.PI / 180;
+    if (player && hasBeh(player, 'drive')) {
+      const pAng = player.angle != null ? player.angle : (player.rotation || 0);
+      this.cameraYaw = pAng + Math.PI;
+    } else {
+      this.cameraYaw = ((config && config.yaw) || 0) * Math.PI / 180;
+    }
     this.cameraPitch = ((config && config.angle) || 0) * Math.PI / 180;
     this.cameraReady = false;
     this.secondObserverPos = null;
@@ -2841,7 +2930,9 @@ export class Renderer {
     vm.vmSword.visible = showSword;
     vm.vmSpell.visible = showSpell;
 
-    const spd = Math.hypot(player.vx || 0, player.vz || 0);
+    const spd = this.isPlanet
+      ? Math.hypot(player.vx || 0, player.vy || 0, player.vz || 0)
+      : Math.hypot(player.vx || 0, player.vz || 0);
     const moving = player.animState === 'run' || spd > 0.25;
     const bobAmp = moving ? 0.004 : 0.0012;
     const bobFreq = moving ? 10.5 : 2.2;
@@ -2855,10 +2946,10 @@ export class Renderer {
         const p = clamp(1 - atk / 0.15, 0, 1);
         const arc = Math.sin(p * Math.PI);
         vm.vmSword.position.set(rest[0] - arc * 0.025, rest[1] - arc * 0.014, rest[2] - arc * 0.028);
-        vm.vmSword.rotation.set(-0.3 - arc * 1.05 + p * 0.5, -0.22 - arc * 0.35, 0.4 - arc * 1.1);
+        vm.vmSword.rotation.set(-0.3 - arc * 1.05 + p * 0.5, -0.22 - arc * 0.35, 0.16 - arc * 0.95);
       } else {
         vm.vmSword.position.set(rest[0] + bobX, rest[1] - bobY, rest[2]);
-        vm.vmSword.rotation.set(-0.3 + bobY * 6, -0.22, 0.4 - bobX * 5);
+        vm.vmSword.rotation.set(-0.3 + bobY * 6, -0.22, 0.16 - bobX * 5);
       }
     }
 
@@ -2888,10 +2979,42 @@ export class Renderer {
   updatePlayCamera(player, dt, shakeOffset, objects) {
     if (!player) return;
     const c = this.camConfig;
-    const a = 1 - Math.exp(-8 * dt);
+    const aXZ = 1 - Math.exp(-18 * dt);
+    const aY = 1 - Math.exp(-14 * dt);
+    const aCam = 1 - Math.exp(-12 * dt);
+    const aPull = 1 - Math.exp(-24 * dt);
     const target = _tmpV1.set(player.x, player.y || 0, player.z);
     if (c.follow || c.preset === 'first' || c.preset === 'third' || c.preset === 'second' || c.preset === 'side') {
-      this.followPoint.lerp(target, c.preset === 'first' ? 1 : a);
+      if (!this.cameraReady || this.followPoint.distanceToSquared(target) > 64) {
+        this.followPoint.copy(target);
+        this.cameraReady = false;
+      } else if (this.isPlanet) {
+        const curLen = this.followPoint.length();
+        const tgtLen = target.length();
+        if (tgtLen > 1e-4 && curLen > 1e-4) {
+          const smoothR = curLen + (tgtLen - curLen) * aY;
+          if (c.preset === 'first') {
+            this.followPoint.copy(target).multiplyScalar(smoothR / tgtLen);
+          } else {
+            _tmpV5.copy(this.followPoint).multiplyScalar(1 / curLen);
+            _tmpV6.copy(target).multiplyScalar(1 / tgtLen);
+            _tmpV5.lerp(_tmpV6, aXZ);
+            if (_tmpV5.lengthSq() > 1e-8) _tmpV5.normalize();
+            else _tmpV5.copy(_tmpV6);
+            this.followPoint.copy(_tmpV5).multiplyScalar(smoothR);
+          }
+        } else {
+          this.followPoint.lerp(target, c.preset === 'first' ? 1 : aXZ);
+        }
+      } else if (c.preset === 'first') {
+        this.followPoint.x = target.x;
+        this.followPoint.z = target.z;
+        this.followPoint.y += (target.y - this.followPoint.y) * aY;
+      } else {
+        this.followPoint.x += (target.x - this.followPoint.x) * aXZ;
+        this.followPoint.z += (target.z - this.followPoint.z) * aXZ;
+        this.followPoint.y += (target.y - this.followPoint.y) * aY;
+      }
     } else {
       this.followPoint.set(0, 0, 0);
     }
@@ -2948,20 +3071,25 @@ export class Renderer {
         const lookDir = _tmpV3.set(lookRot.x, lookRot.y, lookRot.z).normalize();
         const localUp = _tmpV1.crossVectors(right, lookDir).normalize();
 
-        this.camera.position.set(f.x + U.x * eyeH + sx, f.y + U.y * eyeH + sy, f.z + U.z * eyeH + sz);
-        _tmpM1.makeBasis(right, localUp, lookDir.clone().negate());
+        this.camera.position.set(
+          f.x + U.x * eyeH + sx * 0.25,
+          f.y + U.y * eyeH + sy * 0.25,
+          f.z + U.z * eyeH + sz * 0.25
+        );
+        _tmpV5.copy(lookDir).negate();
+        _tmpM1.makeBasis(right, localUp, _tmpV5);
         this.camera.quaternion.setFromRotationMatrix(_tmpM1);
+        if (sx !== 0 || sy !== 0) {
+          _tmpE1.set(sy * 0.06, sx * 0.06, sx * 0.04, 'YXZ');
+          _tmpQ2.setFromEuler(_tmpE1);
+          this.camera.quaternion.multiply(_tmpQ2);
+        }
         this.camera.up.copy(localUp);
       } else {
-        const position = _tmpV2.set(f.x, f.y + eyeH, f.z);
-        const look = _tmpV3.set(
-          position.x - Math.sin(yaw) * Math.cos(pitch),
-          position.y - Math.sin(pitch),
-          position.z - Math.cos(yaw) * Math.cos(pitch)
-        );
         this.camera.up.set(0, 1, 0);
-        this.camera.position.set(position.x + sx, position.y + sy, position.z + sz);
-        this.camera.lookAt(look.x + sx * 0.3, look.y + sy * 0.3, look.z + sz * 0.3);
+        this.camera.position.set(f.x + sx * 0.25, f.y + eyeH + sy * 0.25, f.z + sz * 0.25);
+        _tmpE1.set(-pitch + sy * 0.06, yaw + sx * 0.06, sx * 0.04, 'YXZ');
+        this.camera.quaternion.setFromEuler(_tmpE1);
       }
       this.cameraReady = true;
     } else if (c.preset === 'second') {
@@ -2977,24 +3105,24 @@ export class Renderer {
       const obs = this._resolveSecondObserver(player, objects || this._lastObjects, c);
       let desiredPos;
       let lookTarget;
-      let desiredUp = _tmpV4.set(0, 1, 0);
+      const desiredUp = _tmpV4.set(0, 1, 0);
 
       if (this.isPlanet) {
         const pLen = Math.hypot(f.x, f.y, f.z) || 1;
-        const pUp = new THREE.Vector3(f.x / pLen, f.y / pLen, f.z / pLen);
-        lookTarget = new THREE.Vector3(f.x + pUp.x * 0.9 * pScale, f.y + pUp.y * 0.9 * pScale, f.z + pUp.z * 0.9 * pScale);
+        const pUp = _tmpV2.set(f.x / pLen, f.y / pLen, f.z / pLen);
+        lookTarget = _tmpV3.set(f.x + pUp.x * 0.9 * pScale, f.y + pUp.y * 0.9 * pScale, f.z + pUp.z * 0.9 * pScale);
         if (obs) {
           this._activeObserverId = obs.id;
           const oLen = Math.hypot(obs.x, obs.y || 0, obs.z) || 1;
-          const oUp = new THREE.Vector3(obs.x / oLen, (obs.y || 0) / oLen, obs.z / oLen);
+          const oUp = _tmpV5.set(obs.x / oLen, (obs.y || 0) / oLen, obs.z / oLen);
           const oSc = obs.scale || 1;
-          const eye = new THREE.Vector3(obs.x + oUp.x * 1.25 * oSc, (obs.y || 0) + oUp.y * 1.25 * oSc, obs.z + oUp.z * 1.25 * oSc);
-          const toP = lookTarget.clone().sub(eye);
+          const eye = _tmpV6.set(obs.x + oUp.x * 1.25 * oSc, (obs.y || 0) + oUp.y * 1.25 * oSc, obs.z + oUp.z * 1.25 * oSc);
+          const toP = _tmpV7.copy(lookTarget).sub(eye);
           if (toP.lengthSq() > 1e-4) toP.normalize();
           desiredPos = eye.addScaledVector(toP, 0.35 * oSc);
           desiredUp.copy(oUp);
           // Track tangent direction toward observer (un-rotated by -cameraYaw so observer-death/horizon failover stays seamless)
-          const toObs = desiredPos.clone().sub(f);
+          const toObs = _tmpV8.copy(desiredPos).sub(f);
           toObs.addScaledVector(pUp, -toObs.dot(pUp));
           if (toObs.lengthSq() > 1e-6) {
             toObs.normalize();
@@ -3032,7 +3160,7 @@ export class Renderer {
             : this._planetCamRefFwd;
           const dist = Math.max(3.5, Number(c.distance) || 6.2);
           const h = Math.max(1.2, Number(c.height) || 2.6);
-          desiredPos = new THREE.Vector3(
+          desiredPos = _tmpV6.set(
             f.x + vDir.x * dist + pUp.x * h,
             f.y + vDir.y * dist + pUp.y * h,
             f.z + vDir.z * dist + pUp.z * h
@@ -3046,12 +3174,12 @@ export class Renderer {
           if (pl < minR) desiredPos.multiplyScalar(minR / pl);
         }
       } else {
-        lookTarget = new THREE.Vector3(f.x, f.y + 0.95 * pScale, f.z);
+        lookTarget = _tmpV3.set(f.x, f.y + 0.95 * pScale, f.z);
         if (obs) {
           this._activeObserverId = obs.id;
           const oSc = obs.scale || 1;
-          const eye = new THREE.Vector3(obs.x, (obs.y || 0) + 1.25 * oSc, obs.z);
-          const toP = lookTarget.clone().sub(eye);
+          const eye = _tmpV6.set(obs.x, (obs.y || 0) + 1.25 * oSc, obs.z);
+          const toP = _tmpV7.copy(lookTarget).sub(eye);
           if (toP.lengthSq() > 1e-4) toP.normalize();
           desiredPos = eye.addScaledVector(toP, 0.35 * oSc);
         } else {
@@ -3069,7 +3197,7 @@ export class Renderer {
           const ang = this._secondVantageYaw + (this.cameraYaw || 0);
           const dist = Math.max(3.5, Number(c.distance) || 6.2);
           const h = Math.max(1.2, Number(c.height) || 2.6);
-          desiredPos = new THREE.Vector3(
+          desiredPos = _tmpV6.set(
             f.x + Math.sin(ang) * dist,
             Math.max(f.y + 0.6, f.y + h),
             f.z + Math.cos(ang) * dist
@@ -3083,7 +3211,6 @@ export class Renderer {
       if (desiredUp.lengthSq() < 1e-8) desiredUp.set(0, 1, 0);
       else desiredUp.normalize();
 
-      const rate = 1 - Math.exp(-10 * dt);
       const baseFinite = Number.isFinite(this._camBasePos.x) && Number.isFinite(this._camBasePos.y) && Number.isFinite(this._camBasePos.z);
       if (!this.cameraReady || !baseFinite) {
         this._camBasePos.copy(desiredPos);
@@ -3096,9 +3223,9 @@ export class Renderer {
         this.lookAtPoint.copy(lookTarget);
         this.camera.up.copy(desiredUp);
       } else {
-        this._camBasePos.lerp(desiredPos, rate);
-        this.lookAtPoint.lerp(lookTarget, rate);
-        this.camera.up.lerp(desiredUp, 1 - Math.exp(-12 * dt));
+        this._camBasePos.lerp(desiredPos, aCam);
+        this.lookAtPoint.lerp(lookTarget, aCam);
+        this.camera.up.lerp(desiredUp, aCam);
         if (this.camera.up.length() < 1e-4) {
           this.camera.up.copy(desiredUp);
         } else {
@@ -3124,12 +3251,11 @@ export class Renderer {
       const f = this.followPoint;
       const yaw = this.cameraYaw || 0;
       const pitch = clamp(this.cameraPitch || 0, -0.55, 1.15);
-      let position;
-      let look;
+      this.cameraPitch = pitch;
 
       if (this.isPlanet) {
         const len = Math.hypot(f.x, f.y, f.z) || 1;
-        const U = new THREE.Vector3(f.x / len, f.y / len, f.z / len);
+        const U = _tmpV2.set(f.x / len, f.y / len, f.z / len);
         // Parallel-transport tangent north N' without pole lock
         if (this._planetCamUp.dot(U) < 0.999999) {
           if (this._planetCamUp.dot(U) < -0.95) {
@@ -3150,13 +3276,13 @@ export class Renderer {
         this._planetCamUp.copy(U);
 
         const N = this._planetCamRefFwd;
-        const E = new THREE.Vector3().crossVectors(N, U).normalize();
-        look = f.clone().addScaledVector(U, 0.9 * (player.scale || 1));
-        const radialOffset = new THREE.Vector3()
+        const E = _tmpV3.crossVectors(N, U).normalize();
+        const look = _tmpV4.copy(f).addScaledVector(U, 0.9 * (player.scale || 1));
+        const radialOffset = _tmpV5.set(0, 0, 0)
           .addScaledVector(E, Math.sin(yaw))
           .addScaledVector(N, Math.cos(yaw))
           .multiplyScalar(c.distance * Math.cos(pitch));
-        position = look.clone()
+        const position = _tmpV6.copy(look)
           .add(radialOffset)
           .addScaledVector(U, c.height + c.distance * Math.sin(pitch) * 0.45);
 
@@ -3167,7 +3293,7 @@ export class Renderer {
           if (pl < minR) position.multiplyScalar(minR / pl);
         }
 
-        if (!this.cameraReady) {
+        if (!this.cameraReady || this._camBasePos.distanceToSquared(position) > 64) {
           this._camBasePos.copy(position);
           this.lookAtPoint.copy(look);
           this.camera.up.copy(U);
@@ -3177,9 +3303,9 @@ export class Renderer {
           this.lookAtPoint.copy(look);
           this.camera.up.copy(U);
         } else {
-          this._camBasePos.lerp(position, a);
-          this.lookAtPoint.lerp(look, a);
-          this.camera.up.lerp(U, 1 - Math.exp(-12 * dt));
+          this._camBasePos.lerp(position, aCam);
+          this.lookAtPoint.lerp(look, aCam);
+          this.camera.up.lerp(U, aCam);
           if (this.camera.up.length() < 1e-4) {
             this.camera.up.copy(U);
           } else {
@@ -3189,20 +3315,22 @@ export class Renderer {
         this.camera.position.set(this._camBasePos.x + sx, this._camBasePos.y + sy, this._camBasePos.z + sz);
         this.camera.lookAt(this.lookAtPoint.x + sx * 0.3, this.lookAtPoint.y + sy * 0.3, this.lookAtPoint.z + sz * 0.3);
       } else {
-        look = new THREE.Vector3(f.x, f.y + 0.9, f.z);
-        position = new THREE.Vector3(
+        const look = _tmpV2.set(f.x, f.y + 0.9, f.z);
+        const position = _tmpV3.set(
           f.x + Math.sin(yaw) * c.distance * Math.cos(pitch),
           Math.max(f.y + 0.25, f.y + c.height + Math.sin(pitch) * c.distance * 0.45),
           f.z + Math.cos(yaw) * c.distance * Math.cos(pitch)
         );
-        const direction = position.clone().sub(look);
+        const direction = _tmpV5.copy(position).sub(look);
         const distance = direction.length();
+        let occluded = false;
         if (distance > 0.001) {
           direction.normalize();
           for (let d = 0.5; d < distance; d += 0.25) {
-            const point = look.clone().addScaledVector(direction, d);
+            const point = _tmpV6.copy(look).addScaledVector(direction, d);
             if (this.terrainIndex && this.terrainIndex.blocked(point.x, point.z, point.y, 0.15, 0.12)) {
-              position = look.clone().addScaledVector(direction, Math.max(0.4, d - 0.3));
+              position.copy(look).addScaledVector(direction, Math.max(0.4, d - 0.3));
+              occluded = true;
               break;
             }
           }
@@ -3212,13 +3340,14 @@ export class Renderer {
         if (position.y < camGround + 0.45) position.y = camGround + 0.45;
 
         this.camera.up.set(0, 1, 0);
-        if (!this.cameraReady) {
+        if (!this.cameraReady || this._camBasePos.distanceToSquared(position) > 64) {
           this._camBasePos.copy(position);
           this.lookAtPoint.copy(look);
           this.cameraReady = true;
         } else {
-          this._camBasePos.lerp(position, a);
-          this.lookAtPoint.lerp(look, a);
+          const pullingIn = occluded && position.distanceToSquared(look) < this._camBasePos.distanceToSquared(look);
+          this._camBasePos.lerp(position, pullingIn ? aPull : aCam);
+          this.lookAtPoint.lerp(look, aCam);
         }
         this.camera.position.set(this._camBasePos.x + sx, this._camBasePos.y + sy, this._camBasePos.z + sz);
         this.camera.lookAt(this.lookAtPoint.x + sx * 0.3, this.lookAtPoint.y + sy * 0.3, this.lookAtPoint.z + sz * 0.3);
@@ -3236,6 +3365,7 @@ export class Renderer {
       );
       this.camera.lookAt(f.x + sx * 0.3, f.y + 0.3 + sy * 0.3, f.z + sz * 0.3);
       this.camera.updateProjectionMatrix();
+      this.cameraReady = true;
     }
     this.camera.updateMatrixWorld();
   }
@@ -3503,10 +3633,11 @@ export class Renderer {
 
     const m = this.map;
     const isLargeOrInf = this.isInfinite || m.width > 48 || m.depth > 48;
+    const followTarget = isLargeOrInf || (this.playing && (m.width > 36 || m.depth > 36));
     let fx = 0;
     let fy = 0;
     let fz = 0;
-    if (isLargeOrInf) {
+    if (followTarget) {
       const rawX = this.playing ? this.followPoint.x : this.pan.x;
       const rawZ = this.playing ? this.followPoint.z : this.pan.z;
       const rawY = this.playing ? this.followPoint.y : (this._groundYAt(rawX, rawZ) + this.pan.y);
@@ -3516,7 +3647,9 @@ export class Renderer {
       fy = Math.round(rawY * 0.5) * 2;
     }
     const gridSpan = this.isInfinite ? 48 : Math.min(128, Math.max(m.width || 18, m.depth || 12));
-    const extent = this.isInfinite ? 34 : Math.min(44, Math.max(18, gridSpan * 0.65));
+    const extent = this.playing
+      ? Math.min(24, Math.max(16, gridSpan * 0.65))
+      : (this.isInfinite ? 34 : Math.min(44, Math.max(18, gridSpan * 0.65)));
     const dist = Math.max(28, extent * 1.15);
     const far = dist * 2.5 + 32;
     this.sun.target.position.set(fx, fy, fz);
@@ -3544,6 +3677,13 @@ export class Renderer {
       timeOfDay: this.scene.timeOfDay,
       skybox,
     });
+    if (look && look.sunDir) {
+      const sd = look.sunDir;
+      const sign = sd.y < -0.05 ? -1 : 1;
+      this._sunDir.set(sd.x * sign, Math.max(0.28, sd.y * sign), sd.z * sign);
+      if (this._sunDir.lengthSq() > 1e-6) this._sunDir.normalize();
+      else this._sunDir.set(-0.42, 0.76, 0.49).normalize();
+    }
     if (this.sun && look) {
       this.sun.color.set(look.sunColor);
       this.sun.intensity = look.sunIntensity;
@@ -3553,15 +3693,25 @@ export class Renderer {
       this.hemi.groundColor.set(look.hemiGround);
       this.hemi.intensity = look.hemiIntensity;
     }
+    if (look) {
+      this._lastLightLook = {
+        hemiSky: look.hemiSky,
+        hemiIntensity: look.hemiIntensity,
+        sunColor: look.sunColor,
+        sunIntensity: look.sunIntensity,
+      };
+    }
     if (look && look.fogColor) {
       this._horizonColor.copy(look.fogColor);
       const nextHex = this._horizonColor.getHex();
-      if (this._lastSkirtHorizonHex !== nextHex && this.skirtGroup && this.skirtGroup.children[0]) {
+      const lightKey = nextHex + '|' + (look.hemiSky || '') + '|' + Math.round((look.hemiIntensity || 0) * 100) + '|' + Math.round((look.sunIntensity || 0) * 100);
+      if ((this._lastSkirtHorizonHex !== nextHex || this._lastSkirtLightKey !== lightKey) && this.skirtGroup && this.skirtGroup.children[0]) {
         const skirtMesh = this.skirtGroup.children[0];
         if (skirtMesh.userData && typeof skirtMesh.userData.updateHorizonColor === 'function') {
-          skirtMesh.userData.updateHorizonColor(this._horizonColor);
+          skirtMesh.userData.updateHorizonColor(this._horizonColor, this._lastLightLook);
         }
         this._lastSkirtHorizonHex = nextHex;
+        this._lastSkirtLightKey = lightKey;
       }
       const suppressFog = this.isPlanet || this.scene.theme === 'space' || skybox === 'nebula';
       if (suppressFog) {
@@ -3585,6 +3735,7 @@ export class Renderer {
     this.skirtGroup.clear();
     this._lastSkirtChunkKey = '';
     this._lastSkirtHorizonHex = null;
+    this._lastSkirtLightKey = '';
     const m = this.map;
     const s = this.scene;
     if (!m || !s) return;
@@ -3612,13 +3763,157 @@ export class Renderer {
       chunkStore: this.terrainIndex ? this.terrainIndex.chunkStore : null,
       anchorX,
       anchorZ,
+      lightLook: this._lastLightLook,
     });
     if (isStreamed && sb) {
       skirt.position.set(anchorX, 0, anchorZ);
       this._lastSkirtChunkKey = sb.acx + ',' + sb.acz + '|' + sb.rx + ',' + sb.rz;
     }
     this._lastSkirtHorizonHex = this._horizonColor.getHex();
+    if (this._lastLightLook) {
+      this._lastSkirtLightKey = this._lastSkirtHorizonHex + '|' + (this._lastLightLook.hemiSky || '') + '|' +
+        Math.round((this._lastLightLook.hemiIntensity || 0) * 100) + '|' +
+        Math.round((this._lastLightLook.sunIntensity || 0) * 100);
+    }
     this.skirtGroup.add(skirt);
+  }
+
+  _clearConveyorOverlay() {
+    if (this._conveyorMesh) {
+      if (this.scatterGroup) this.scatterGroup.remove(this._conveyorMesh);
+      if (this._conveyorMesh.geometry) this._conveyorMesh.geometry.dispose();
+      if (this._conveyorMesh.material) this._conveyorMesh.material.dispose();
+      if (typeof this._conveyorMesh.dispose === 'function') this._conveyorMesh.dispose();
+      this._conveyorMesh = null;
+    }
+    if (this._conveyorTex) {
+      this._conveyorTex.dispose();
+      this._conveyorTex = null;
+    }
+  }
+
+  _rebuildConveyorOverlay() {
+    if (!this.renderer || !this.scatterGroup || !this.map || this.isPlanet) {
+      this._clearConveyorOverlay();
+      return;
+    }
+    const m = this.map;
+    const store = this.terrainIndex ? this.terrainIndex.chunkStore : null;
+    if (!store || m.base === false) {
+      this._clearConveyorOverlay();
+      return;
+    }
+    const cellMap = new Map();
+    const tiles = Array.isArray(m.tiles) ? m.tiles : [];
+    for (let i = 0; i < tiles.length; i++) {
+      const t = tiles[i];
+      if (!t || t.tile !== 'conveyor') continue;
+      const ix = Math.floor(t.x);
+      const iz = Math.floor(t.z);
+      const resolved = this.chunkManager ? this.chunkManager._resolveTile(ix, iz) : 'conveyor';
+      if (resolved !== 'conveyor') continue;
+      cellMap.set(ix + ',' + iz, { x: ix, z: iz, rot: Number(t.rot) || Number(t.dir) || 0 });
+    }
+    if (store.chunks && typeof store.chunks.forEach === 'function') {
+      store.chunks.forEach((ch) => {
+        if (!ch || !ch.t) return;
+        const baseX = ch.cx * CHUNK_SIZE;
+        const baseZ = ch.cz * CHUNK_SIZE;
+        for (let ci = 0; ci < ch.t.length; ci++) {
+          const tIdx = ch.t[ci];
+          if (tIdx > 0 && indexToTile(tIdx) === 'conveyor') {
+            const ix = baseX + (ci % CHUNK_SIZE);
+            const iz = baseZ + Math.floor(ci / CHUNK_SIZE);
+            const key = ix + ',' + iz;
+            if (!cellMap.has(key)) cellMap.set(key, { x: ix, z: iz, rot: 0 });
+          }
+        }
+      });
+    }
+    if (!cellMap.size) {
+      if (this._conveyorMesh) {
+        this._conveyorMesh.count = 0;
+        this._conveyorMesh.visible = false;
+      }
+      return;
+    }
+
+    const list = Array.from(cellMap.values());
+    if (!this._conveyorTex) {
+      const cv = makeBoostChevronCanvas();
+      if (!cv) return;
+      const tex = new THREE.CanvasTexture(cv);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.magFilter = THREE.LinearFilter;
+      tex.minFilter = THREE.LinearFilter;
+      tex.needsUpdate = true;
+      this._conveyorTex = tex;
+    }
+
+    const reqCap = nextPow2(Math.max(8, list.length));
+    if (!this._conveyorMesh || this._conveyorMesh.userData.capacity < list.length) {
+      let geo = this._conveyorMesh ? this._conveyorMesh.geometry : null;
+      let mat = this._conveyorMesh ? this._conveyorMesh.material : null;
+      if (this._conveyorMesh) {
+        this.scatterGroup.remove(this._conveyorMesh);
+        if (typeof this._conveyorMesh.dispose === 'function') this._conveyorMesh.dispose();
+        this._conveyorMesh = null;
+      }
+      if (!geo) {
+        geo = new THREE.PlaneGeometry(0.96, 0.96);
+        geo.rotateX(-Math.PI / 2);
+      }
+      if (!mat) {
+        mat = new THREE.MeshStandardMaterial({
+          map: this._conveyorTex,
+          color: '#ffffff',
+          emissive: '#38eeff',
+          emissiveMap: this._conveyorTex,
+          emissiveIntensity: 0.95,
+          roughness: 0.24,
+          metalness: 0.1,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
+        });
+        patchSoulMaterial(mat, this._styleUniforms, this._cutUniforms, false);
+      }
+      const mesh = new THREE.InstancedMesh(geo, mat, reqCap);
+      mesh.castShadow = false;
+      mesh.receiveShadow = true;
+      mesh.frustumCulled = false;
+      mesh.userData.isConveyorOverlay = true;
+      mesh.userData.capacity = reqCap;
+      this.scatterGroup.add(mesh);
+      this._conveyorMesh = mesh;
+    }
+
+    const mesh = this._conveyorMesh;
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      const wx = c.x + 0.5;
+      const wz = c.z + 0.5;
+      const wy = store.sampleHeight(wx, wz);
+      const hL = store.sampleHeight(wx - 0.5, wz);
+      const hR = store.sampleHeight(wx + 0.5, wz);
+      const hD = store.sampleHeight(wx, wz - 0.5);
+      const hU = store.sampleHeight(wx, wz + 0.5);
+      _tmpV1.set(hL - hR, 1.0, hD - hU).normalize();
+      _tmpQ1.setFromUnitVectors(_unitY, _tmpV1);
+      if (c.rot) {
+        _tmpQ2.setFromAxisAngle(_unitY, -((c.rot & 3) * Math.PI * 0.5));
+        _tmpQ1.multiply(_tmpQ2);
+      }
+      _tmpV2.set(wx, wy + 0.035, wz);
+      _tmpS1.set(1, 1, 1);
+      _tmpM1.compose(_tmpV2, _tmpQ1, _tmpS1);
+      mesh.setMatrixAt(i, _tmpM1);
+    }
+    mesh.count = list.length;
+    mesh.visible = true;
+    mesh.instanceMatrix.needsUpdate = true;
   }
 
   _terrainBaseSignature(m) {
@@ -3805,6 +4100,7 @@ export class Renderer {
     if (!this.renderer) return;
 
     if (this.chunkManager) this.chunkManager.clear();
+    this._clearConveyorOverlay();
     this.disposeTree(this.terrainGroup);
     this.terrainGroup.clear();
     this.planetMesh = null;
@@ -3867,6 +4163,7 @@ export class Renderer {
       const isSmallBounded = m.worldShape !== 'infinite' && m.width <= 64 && m.depth <= 64;
       // Build full bounded <=64x64 meadow immediately (<=16 chunks, <3ms), or 9 center chunks on infinite/128x128
       this.chunkManager.updateStream(anchorX, anchorZ, isSmallBounded ? 0 : 9);
+      this._rebuildConveyorOverlay();
       this._addPlacedBlocks(m);
     } else {
       // Exact legacy InstancedMesh floor + blocks path (preserves terrainBatches === 2 on flat 64x64!)
@@ -4029,10 +4326,13 @@ export class Renderer {
       this.chunkManager.chunkStore = this.terrainIndex.chunkStore;
     }
     this.chunkManager.rebuildDirty(keys);
-    if (Array.isArray(keys) && keys.length && this.skirtGroup && this.skirtGroup.children[0]) {
-      const skirtMesh = this.skirtGroup.children[0];
-      if (skirtMesh.userData && typeof skirtMesh.userData.updateInnerHeights === 'function') {
-        skirtMesh.userData.updateInnerHeights(skirtMesh.position.x, skirtMesh.position.z);
+    if (Array.isArray(keys) && keys.length) {
+      this._rebuildConveyorOverlay();
+      if (this.skirtGroup && this.skirtGroup.children[0]) {
+        const skirtMesh = this.skirtGroup.children[0];
+        if (skirtMesh.userData && typeof skirtMesh.userData.updateInnerHeights === 'function') {
+          skirtMesh.userData.updateInnerHeights(skirtMesh.position.x, skirtMesh.position.z);
+        }
       }
     }
   }
@@ -4752,76 +5052,163 @@ export class Renderer {
     }
   }
 
-  _animateLimbRig(rig, o, t) {
+  _animateLimbRig(rig, o, t, dt = 1 / 60) {
     if (!rig) return;
     const state = o.animState || 'idle';
     const atk = Number(o.attackT) || 0;
     const cast = Number(o.castT) || 0;
-    const spd = Math.hypot(o.vx || 0, o.vz || 0);
-    const isRun = state === 'run' || (state === 'idle' && spd > 0.25);
+    const safeDt = Math.min(0.05, Math.max(0.001, Number.isFinite(dt) ? dt : (1 / 60)));
+
+    let spd;
+    if (this.isPlanet) {
+      const vx = o.vx || 0;
+      const vy = o.vy || 0;
+      const vz = o.vz || 0;
+      const rLen = Math.hypot(o.x || 0, o.y || 0, o.z || 0);
+      if (rLen > 1e-4) {
+        const ux = (o.x || 0) / rLen;
+        const uy = (o.y || 0) / rLen;
+        const uz = (o.z || 0) / rLen;
+        const vRad = vx * ux + vy * uy + vz * uz;
+        spd = Math.hypot(vx - ux * vRad, vy - uy * vRad, vz - uz * vRad);
+      } else {
+        spd = Math.hypot(vx, vy, vz);
+      }
+    } else {
+      spd = Math.hypot(o.vx || 0, o.vz || 0);
+    }
+
+    const isAir = state === 'jump' || state === 'fall' || state === 'dash';
+    const isRun = !isAir && (state === 'run' || (state === 'idle' && spd > 0.25));
+    const runTarget = isRun ? clamp(spd / 3.2, 0.45, 1.0) : 0;
+    if (!Number.isFinite(rig._phase)) rig._phase = 0;
+    if (!Number.isFinite(rig._runBlend)) rig._runBlend = 0;
+    rig._runBlend += (runTarget - rig._runBlend) * (1 - Math.exp(-14 * safeDt));
+    if (isRun || rig._runBlend > 0.02) {
+      rig._phase += safeDt * clamp(spd * 2.4, 5.5, 13.5);
+    }
 
     const restY = (rig.body.userData.restPos && rig.body.userData.restPos[1]) || 0.56;
-    rig.body.position.y = restY;
-    rig.body.rotation.set(0, 0, 0);
-    rig.legL.rotation.set(0, 0, 0);
-    rig.legR.rotation.set(0, 0, 0);
-    rig.armL.rotation.set(0, 0, 0);
-    rig.armR.rotation.set(0, 0, 0);
-    rig.scarf.rotation.set(0, 0, 0);
+    const b = Math.sin(t * 2.8);
+    let bodyY = restY + b * 0.018;
+    let bodyRX = 0;
+    let bodyRY = 0;
+    let bodyRZ = 0;
+    let legLRX = 0;
+    let legRRX = 0;
+    let armLRX = 0;
+    let armLRZ = -0.06 - b * 0.03;
+    let armRRX = 0;
+    let armRRZ = 0.06 + b * 0.03;
+    let scarfRX = 0.06 + Math.cos(t * 2.4) * 0.08;
+    let scarfRY = Math.sin(t * 3.1) * 0.15;
 
-    if (state === 'jump' || state === 'fall' || state === 'dash') {
-      rig.legL.rotation.x = -0.46;
-      rig.legR.rotation.x = 0.36;
-      rig.armL.rotation.set(-0.35, 0, -0.52);
-      rig.armR.rotation.set(-0.35, 0, 0.52);
-      rig.body.rotation.x = state === 'dash' ? 0.24 : 0.08;
-      rig.scarf.rotation.x = 0.62 + Math.sin(t * 16) * 0.18;
-      rig.scarf.rotation.y = Math.cos(t * 11) * 0.16;
-    } else if (isRun) {
-      const s = Math.sin(t * 11);
-      const bounce = Math.abs(Math.sin(t * 11));
-      rig.legL.rotation.x = s * 0.65;
-      rig.legR.rotation.x = -s * 0.65;
-      rig.armL.rotation.x = -s * 0.58;
-      rig.armR.rotation.x = s * 0.58;
-      rig.body.position.y = restY + bounce * 0.055;
-      rig.body.rotation.x = 0.08;
-      rig.body.rotation.z = s * 0.04;
-      rig.scarf.rotation.x = 0.34 + Math.sin(t * 14) * 0.22;
-      rig.scarf.rotation.y = Math.cos(t * 9.5) * 0.22;
-    } else {
-      // Cozy idle breathing + gentle scarf flutter
-      const b = Math.sin(t * 2.8);
-      rig.body.position.y = restY + b * 0.018;
-      rig.armL.rotation.z = -0.06 - b * 0.03;
-      rig.armR.rotation.z = 0.06 + b * 0.03;
-      rig.scarf.rotation.y = Math.sin(t * 3.1) * 0.15;
-      rig.scarf.rotation.x = 0.06 + Math.cos(t * 2.4) * 0.08;
+    if (isAir) {
+      legLRX = -0.46;
+      legRRX = 0.36;
+      armLRX = -0.35;
+      armLRZ = -0.52;
+      armRRX = -0.35;
+      armRRZ = 0.52;
+      bodyY = restY;
+      bodyRX = state === 'dash' ? 0.24 : 0.08;
+      scarfRX = 0.62 + Math.sin(t * 16) * 0.18;
+      scarfRY = Math.cos(t * 11) * 0.16;
+    } else if (rig._runBlend > 0.01) {
+      const rb = rig._runBlend;
+      const invRb = 1 - rb;
+      const s = Math.sin(rig._phase);
+      const bounce = Math.abs(s);
+      legLRX = s * 0.65 * rb;
+      legRRX = -s * 0.65 * rb;
+      armLRX = -s * 0.58 * rb;
+      armRRX = s * 0.58 * rb;
+      armLRZ *= invRb;
+      armRRZ *= invRb;
+      bodyY = restY + (b * 0.018) * invRb + (bounce * 0.055) * rb;
+      bodyRX = 0.08 * rb;
+      bodyRZ = s * 0.04 * rb;
+      scarfRX = scarfRX * invRb + (0.34 + Math.sin(t * 14) * 0.22) * rb;
+      scarfRY = scarfRY * invRb + (Math.cos(t * 9.5) * 0.22) * rb;
     }
 
     // Overlay right-arm sword slash or left-arm spell cast
-    if (atk > 0 || state === 'attack') {
+    const isAttack = atk > 0 || state === 'attack';
+    const isCast = cast > 0 || state === 'cast';
+    if (isAttack) {
       const p = atk > 0 ? clamp(1 - atk / 0.15, 0, 1) : ((t * 4) % 1);
       const slash = Math.sin(p * Math.PI);
-      rig.armR.rotation.set(-1.35 + p * 1.45, 0, 0.32 * slash);
-      rig.body.rotation.y = -0.22 * slash;
+      armRRX = -1.35 + p * 1.45;
+      armRRZ = 0.32 * slash;
+      bodyRY = -0.22 * slash;
     }
-    if (cast > 0 || state === 'cast') {
+    if (isCast) {
       const p = cast > 0 ? clamp(1 - cast / 0.25, 0, 1) : ((t * 3) % 1);
       const thrust = Math.sin(p * Math.PI);
-      rig.armL.rotation.set(-1.35 * thrust - 0.3, 0, -0.25 * thrust);
-      rig.scarf.rotation.x += 0.35 * thrust;
+      armLRX = -1.35 * thrust - 0.3;
+      armLRZ = -0.25 * thrust;
+      scarfRX += 0.35 * thrust;
+    }
+
+    const kBase = 1 - Math.exp(-16 * safeDt);
+    const kAct = 1 - Math.exp(-24 * safeDt);
+    const kArmR = isAttack ? kAct : kBase;
+    const kArmL = isCast ? kAct : kBase;
+    const kBody = (isAttack || isCast) ? kAct : kBase;
+
+    if (!rig._initPose) {
+      rig._initPose = true;
+      rig.body.position.y = bodyY;
+      rig.body.rotation.set(bodyRX, bodyRY, bodyRZ);
+      rig.legL.rotation.set(legLRX, 0, 0);
+      rig.legR.rotation.set(legRRX, 0, 0);
+      rig.armL.rotation.set(armLRX, 0, armLRZ);
+      rig.armR.rotation.set(armRRX, 0, armRRZ);
+      rig.scarf.rotation.set(scarfRX, scarfRY, 0);
+    } else {
+      rig.body.position.y += (bodyY - rig.body.position.y) * kBase;
+      rig.body.rotation.x += (bodyRX - rig.body.rotation.x) * kBody;
+      rig.body.rotation.y += (bodyRY - rig.body.rotation.y) * kBody;
+      rig.body.rotation.z += (bodyRZ - rig.body.rotation.z) * kBody;
+      rig.legL.rotation.x += (legLRX - rig.legL.rotation.x) * kBase;
+      rig.legL.rotation.y += (0 - rig.legL.rotation.y) * kBase;
+      rig.legL.rotation.z += (0 - rig.legL.rotation.z) * kBase;
+      rig.legR.rotation.x += (legRRX - rig.legR.rotation.x) * kBase;
+      rig.legR.rotation.y += (0 - rig.legR.rotation.y) * kBase;
+      rig.legR.rotation.z += (0 - rig.legR.rotation.z) * kBase;
+      rig.armL.rotation.x += (armLRX - rig.armL.rotation.x) * kArmL;
+      rig.armL.rotation.y += (0 - rig.armL.rotation.y) * kArmL;
+      rig.armL.rotation.z += (armLRZ - rig.armL.rotation.z) * kArmL;
+      rig.armR.rotation.x += (armRRX - rig.armR.rotation.x) * kArmR;
+      rig.armR.rotation.y += (0 - rig.armR.rotation.y) * kArmR;
+      rig.armR.rotation.z += (armRRZ - rig.armR.rotation.z) * kArmR;
+      rig.scarf.rotation.x += (scarfRX - rig.scarf.rotation.x) * kBase;
+      rig.scarf.rotation.y += (scarfRY - rig.scarf.rotation.y) * kBase;
+      rig.scarf.rotation.z += (0 - rig.scarf.rotation.z) * kBase;
     }
   }
 
-  draw(objects, t = 0, simulation = null) {
+  draw(objects, t = 0, simulation = null, explicitDt) {
     if (!this.scene) return;
     this._lastObjects = objects;
     this._lastSim = simulation;
 
-    const rawDt = t - (this.lastDrawTime || t);
-    const dt = Math.min(0.05, Math.max(0.001, rawDt));
+    const nowMs = (typeof performance !== 'undefined' && typeof performance.now === 'function')
+      ? performance.now()
+      : Date.now();
+    let rawDt;
+    if (Number.isFinite(explicitDt) && explicitDt > 0) {
+      rawDt = explicitDt;
+    } else if (this.lastDrawTime !== undefined && t > this.lastDrawTime) {
+      rawDt = t - this.lastDrawTime;
+    } else if (this._lastDrawPerfMs !== undefined) {
+      rawDt = (nowMs - this._lastDrawPerfMs) * 0.001;
+    } else {
+      rawDt = 1 / 60;
+    }
+    const dt = Math.min(0.05, Math.max(0.001, Number.isFinite(rawDt) ? rawDt : (1 / 60)));
     this.lastDrawTime = t;
+    this._lastDrawPerfMs = nowMs;
     if (rawDt > 0.0005 && rawDt < 0.5) {
       this._fpsSmooth = this._fpsSmooth * 0.9 + (1 / rawDt) * 0.1;
     }
@@ -5034,7 +5421,7 @@ export class Renderer {
           }
         }
 
-        // Procedural squash & stretch (gentle when limbRig drives explorer)
+        // Procedural squash & stretch (smooth damped transitions during gameplay)
         if (o.kind === 'slime') {
           sy = baseScale * (1 + Math.sin(t * 3 + o.x) * 0.05);
         } else if (o.animState === 'jump' || o.animState === 'dash') {
@@ -5046,11 +5433,22 @@ export class Renderer {
           sx = sz = baseScale * 1.1;
           sy = baseScale * 0.88;
         }
-        g.scale.set(sx, sy, sz);
+        if (!simulation || !g.userData._scaleInit || Math.abs((g.userData._lastBaseScale || 0) - baseScale) > 0.001) {
+          g.scale.set(sx, sy, sz);
+          g.userData._scaleInit = true;
+          g.userData._lastBaseScale = baseScale;
+        } else {
+          const sk = 1 - Math.exp(-16 * dt);
+          g.scale.set(
+            g.scale.x + (sx - g.scale.x) * sk,
+            g.scale.y + (sy - g.scale.y) * sk,
+            g.scale.z + (sz - g.scale.z) * sk
+          );
+        }
 
         // Animate Folk Explorer articulated limbRig (legL/legR/armL/armR/scarf/body)
         if (g.userData.limbRig) {
-          this._animateLimbRig(g.userData.limbRig, o, t);
+          this._animateLimbRig(g.userData.limbRig, o, t, dt);
         }
 
         // Animated sprite strip UV advance
@@ -5081,15 +5479,21 @@ export class Renderer {
         this.vfx.setShadows(xboxShadows || []);
       }
 
+      if (this._conveyorTex && this._conveyorMesh && this._conveyorMesh.visible) {
+        this._conveyorTex.offset.y = -((t * 1.4) % 1);
+      }
+
       this.updateCutaway(simulation && simulation.player, dt);
       this._applyAtmosphere(t);
       this._updateSunShadow();
+      this.world.updateMatrixWorld(true);
+      if (this.camera && typeof this.camera.updateMatrixWorld === 'function') {
+        this.camera.updateMatrixWorld(true);
+      }
       if (this.sky) {
         this.sky.mesh.visible = !this.world.background;
         if (this.sky.mesh.visible) this.sky.setCamera(this.camera, this.w / Math.max(1, this.h));
       }
-
-      this.world.updateMatrixWorld(true);
       this.selection.visible = Boolean(selected && !simulation);
       this.selectionLabel.hidden = Boolean(simulation || !selected);
       if (selected && !simulation) {
@@ -5515,6 +5919,7 @@ export class Renderer {
       window.removeEventListener('resize', this._onResize);
       window.removeEventListener('orientationchange', this._onResize);
     }
+    this._clearConveyorOverlay();
     if (this.sky) { this.sky.dispose(); this.sky = null; }
     if (this.vfx) { this.vfx.dispose(); this.vfx = null; }
     if (this.backdropTex) { this.backdropTex.dispose(); this.backdropTex = null; }
@@ -5544,6 +5949,8 @@ export class Renderer {
     this._planet2dDisc = null;
     this._terrainBaseSig = '';
     this._lastSkirtHorizonHex = null;
+    this._lastSkirtLightKey = '';
+    this._lastLightLook = null;
     if (this.canvas) this.canvas.remove();
     if (this.selectionLabel) this.selectionLabel.remove();
   }

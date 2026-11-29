@@ -52,7 +52,7 @@ export const GLYPHS = {
   },
 };
 
-const BUTTONS = ['action', 'interact', 'attack'];
+const BUTTONS = ['action', 'interact', 'attack', 'spell'];
 
 function num(name, def, min, max, step, o) {
   const f = { name: name, kind: 'num', def: def, min: min, max: max, step: step };

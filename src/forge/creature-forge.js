@@ -1061,16 +1061,27 @@ export function openCreatureForge(ctx) {
   }
 
   let cachedMeshData = null;
+  let activeTransform = null;
+  let sculptTransformFrozen = false;
 
   function rebuildPreviewMesh() {
     let md = null;
+    const fixedTf = sculptTransformFrozen && activeTransform ? activeTransform : null;
     if (clayField && clayEng && typeof clayEng.buildClayMeshData === 'function') {
-      try { md = clayEng.buildClayMeshData(clayField, projection); } catch (e) { md = null; }
+      try { md = clayEng.buildClayMeshData(clayField, projection, fixedTf); } catch (e) { md = null; }
     }
     if (!md) {
       md = buildFallbackClayMesh(clayState, projection);
     }
     cachedMeshData = md;
+    if (!sculptTransformFrozen && md && md.transform && Number.isFinite(Number(md.transform.scale)) && Number(md.transform.scale) > 0) {
+      activeTransform = {
+        cx: Number(md.transform.cx) || 0,
+        minY: Number(md.transform.minY) || 0,
+        cz: Number(md.transform.cz) || 0,
+        scale: Number(md.transform.scale),
+      };
+    }
 
     const vc = Math.floor(md.positions.length / 3);
     const activeBones = bones.slice(0, FORGE_LIMITS.maxBones);
@@ -1428,10 +1439,18 @@ export function openCreatureForge(ctx) {
   }
 
   function finishSculptDrag() {
-    if (!dragUndoBase) return;
+    const wasFrozen = sculptTransformFrozen;
+    sculptTransformFrozen = false;
+    if (!dragUndoBase) {
+      if (wasFrozen && !destroyed) rebuildPreviewMesh();
+      return;
+    }
     const base = dragUndoBase;
     dragUndoBase = null;
-    if (!base.mutated) return;
+    if (!base.mutated) {
+      if (wasFrozen && !destroyed) rebuildPreviewMesh();
+      return;
+    }
     let delta = null;
     if (clayField && base.beforeValues && base.beforePigment) {
       const sz = clayField.size;
@@ -1445,6 +1464,9 @@ export function openCreatureForge(ctx) {
       };
     }
     pushLockstepHistory(base.metaSnap, delta);
+    if (wasFrozen && !destroyed) {
+      rebuildPreviewMesh();
+    }
   }
 
   function syncHistoryButtons() {
@@ -1465,14 +1487,19 @@ export function openCreatureForge(ctx) {
     const wx = Number.isFinite(Number(s.x)) ? Number(s.x) : 0;
     const wy = Number.isFinite(Number(s.y)) ? Number(s.y) : 0.72;
     const wz = Number.isFinite(Number(s.z)) ? Number(s.z) : 0.34;
+    const tf = activeTransform || (cachedMeshData && cachedMeshData.transform) || null;
+    const tfScale = tf && Number.isFinite(Number(tf.scale)) && Number(tf.scale) > 1e-4 ? Number(tf.scale) : 0.65;
+    const tfCx = tf && Number.isFinite(Number(tf.cx)) ? Number(tf.cx) : 0;
+    const tfMinY = tf && Number.isFinite(Number(tf.minY)) ? Number(tf.minY) : (-0.7 / 0.65);
+    const tfCz = tf && Number.isFinite(Number(tf.cz)) ? Number(tf.cz) : 0;
     const sdfPos = Array.isArray(s.pos) && s.pos.length >= 3
       ? [Number(s.pos[0]) || 0, Number(s.pos[1]) || 0, Number(s.pos[2]) || 0]
       : [
-        Math.round((wx / 0.65) * 100) / 100,
-        Math.round(((wy - 0.7) / 0.65) * 100) / 100,
-        Math.round((wz / 0.65) * 100) / 100,
+        Math.round((tfCx + wx / tfScale) * 100) / 100,
+        Math.round((tfMinY + wy / tfScale) * 100) / 100,
+        Math.round((tfCz + wz / tfScale) * 100) / 100,
       ];
-    return {
+    const out = {
       tool: CLAY_TOOLS.indexOf(s.tool) >= 0 ? s.tool : clayTool,
       stamp: CLAY_STAMPS.indexOf(s.stamp) >= 0 ? s.stamp : clayStamp,
       x: Math.round(wx * 100) / 100,
@@ -1485,6 +1512,14 @@ export function openCreatureForge(ctx) {
       color: typeof s.color === 'string' && s.color ? s.color : clayColor,
       mirrorX: s.mirrorX !== undefined ? Boolean(s.mirrorX) : mirrorX,
     };
+    if (Array.isArray(s.dir) && s.dir.length >= 3) {
+      out.dir = [
+        Math.round((Number(s.dir[0]) || 0) * 100) / 100,
+        Math.round((Number(s.dir[1]) || 0) * 100) / 100,
+        Math.round((Number(s.dir[2]) || 0) * 100) / 100,
+      ];
+    }
+    return out;
   }
 
   function applySculptStroke(rawStroke) {
@@ -1513,41 +1548,66 @@ export function openCreatureForge(ctx) {
     };
   }
 
-  function applyStageSculptAt(clientX, clientY) {
-    if (!previewCanvas) return;
-    const rect = previewCanvas.getBoundingClientRect();
-    const nx = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
-    const ny = -(((clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1);
+  const _sculptRay = new THREE.Raycaster();
+  const _sculptNdc = new THREE.Vector2();
 
-    // Project onto creature surface in camera-oriented frame
-    let wx = nx * 0.55;
-    let wy = clamp(0.72 + ny * 0.62, 0.08, 1.48);
-    let wz = 0.34;
+  function pickStageSculptPoint(clientX, clientY) {
+    if (!previewCanvas) return null;
+    const rect = previewCanvas.getBoundingClientRect();
+    const w = Math.max(1, rect.width);
+    const h = Math.max(1, rect.height);
+    const nx = ((clientX - rect.left) / w) * 2 - 1;
+    const ny = -(((clientY - rect.top) / h) * 2 - 1);
+
     if (hasWebGL && glCamera && skinnedMesh) {
-      const ray = new THREE.Raycaster();
-      ray.setFromCamera(new THREE.Vector2(nx, ny), glCamera);
-      const hits = ray.intersectObject(skinnedMesh, false);
+      glCamera.updateMatrixWorld();
+      skinnedMesh.updateMatrixWorld(true);
+      _sculptNdc.set(nx, ny);
+      _sculptRay.setFromCamera(_sculptNdc, glCamera);
+      const hits = _sculptRay.intersectObject(skinnedMesh, false);
       if (hits && hits.length > 0 && hits[0].point) {
-        wx = hits[0].point.x;
-        wy = clamp(hits[0].point.y, 0.06, 1.52);
-        wz = hits[0].point.z;
-      } else {
-        const bs = new THREE.Sphere(new THREE.Vector3(0, 0.72, 0), 0.52);
-        const hitPt = new THREE.Vector3();
-        if (ray.ray.intersectSphere(bs, hitPt)) {
-          wx = hitPt.x;
-          wy = clamp(hitPt.y, 0.06, 1.52);
-          wz = hitPt.z;
-        }
+        const pt = hits[0].point;
+        const rd = _sculptRay.ray.direction;
+        return {
+          x: pt.x,
+          y: pt.y,
+          z: pt.z,
+          dir: [-rd.x, -rd.y, -rd.z],
+        };
       }
+      return null;
     }
 
+    const px = clientX - rect.left;
+    const py = clientY - rect.top;
+    const cx2d = w * 0.5 + puppet.nx * 18;
+    const cy2d = h * 0.58 + puppet.ny * 12;
+    const r2d = Math.min(w, h) * 0.24 * zoom;
+    const dx2d = px - cx2d;
+    const dy2d = py - cy2d;
+    if (dx2d * dx2d + dy2d * dy2d > r2d * r2d * 1.35) {
+      return null;
+    }
+    const ux = clamp(dx2d / Math.max(1, r2d), -1, 1);
+    const uy = clamp(-dy2d / Math.max(1, r2d), -1, 1);
+    const uz = Math.sqrt(Math.max(0.04, 1 - Math.min(0.96, ux * ux + uy * uy)));
+    return {
+      x: ux * 0.52,
+      y: clamp(0.72 + uy * 0.56, 0.06, 1.52),
+      z: uz * 0.52,
+      dir: [0, 0, 1],
+    };
+  }
+
+  function applyStageSculptHit(hit) {
+    if (!hit) return;
     const stroke = normalizeSculptStroke({
       tool: clayTool,
       stamp: clayStamp,
-      x: wx,
-      y: wy,
-      z: wz,
+      x: hit.x,
+      y: hit.y,
+      z: hit.z,
+      dir: hit.dir,
       size: brushSize,
       strength: brushStrength,
       color: clayColor,
@@ -1565,6 +1625,12 @@ export function openCreatureForge(ctx) {
     rebuildPreviewMesh();
   }
 
+  function applyStageSculptAt(clientX, clientY) {
+    const hit = pickStageSculptPoint(clientX, clientY);
+    if (!hit) return;
+    applyStageSculptHit(hit);
+  }
+
   if (previewCanvas) {
     previewCanvas.addEventListener('pointerdown', function (e) {
       e.preventDefault();
@@ -1573,16 +1639,28 @@ export function openCreatureForge(ctx) {
       }
       const isOrbit = stageMode === 'orbit' || e.button === 2 || e.shiftKey || activeTab === 'flipnote' || activeTab === 'mocap';
       if (!isOrbit && activeTab === 'sculpt') {
-        finishSculptDrag();
-        dragUndoBase = {
-          metaSnap: captureClayMetaSnapshot(),
-          beforeValues: clayField && clayField.values ? new Float32Array(clayField.values) : null,
-          beforePigment: clayField && clayField.pigment ? new Uint8Array(clayField.pigment) : null,
-          mutated: false,
-        };
-        applyStageSculptAt(e.clientX, e.clientY);
-        stageDrag = { kind: 'sculpt', x: e.clientX, y: e.clientY, lastApply: Date.now() };
-        return;
+        const hit = pickStageSculptPoint(e.clientX, e.clientY);
+        if (hit) {
+          finishSculptDrag();
+          if (!activeTransform && cachedMeshData && cachedMeshData.transform) {
+            activeTransform = {
+              cx: Number(cachedMeshData.transform.cx) || 0,
+              minY: Number(cachedMeshData.transform.minY) || 0,
+              cz: Number(cachedMeshData.transform.cz) || 0,
+              scale: Number(cachedMeshData.transform.scale) || 0.65,
+            };
+          }
+          sculptTransformFrozen = true;
+          dragUndoBase = {
+            metaSnap: captureClayMetaSnapshot(),
+            beforeValues: clayField && clayField.values ? new Float32Array(clayField.values) : null,
+            beforePigment: clayField && clayField.pigment ? new Uint8Array(clayField.pigment) : null,
+            mutated: false,
+          };
+          applyStageSculptHit(hit);
+          stageDrag = { kind: 'sculpt', x: e.clientX, y: e.clientY, lastApply: Date.now() };
+          return;
+        }
       }
       if (!isOrbit && activeTab === 'rig' && glCamera) {
         // Pick closest bone in screen space
@@ -1702,6 +1780,7 @@ export function openCreatureForge(ctx) {
     qa('[data-clay-starter]').forEach(function (btn) {
       btn.onclick = function () {
         finishSculptDrag();
+        activeTransform = null;
         const metaSnap = captureClayMetaSnapshot();
         const beforeValues = clayField && clayField.values ? new Float32Array(clayField.values) : null;
         const beforePigment = clayField && clayField.pigment ? new Uint8Array(clayField.pigment) : null;
@@ -2775,6 +2854,7 @@ export function openCreatureForge(ctx) {
 
   return {
     getAsset: buildAssetObject,
+    getActiveTransform: function () { return activeTransform ? Object.assign({}, activeTransform) : null; },
     setTab: setTab,
     setProjection: setProjection,
     getProjection: function () { return projection; },

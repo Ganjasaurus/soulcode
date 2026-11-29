@@ -1926,11 +1926,8 @@ export function buildViewmodelGroup(onMaterial, aspect) {
   root.visible = false;
 
   const computeRestX = (ar) => {
-    const base = 0.055;
-    if (Number.isFinite(ar) && ar > 0 && ar < 0.8) {
-      return base * clamp(ar / 0.8, 0.48, 1);
-    }
-    return base;
+    const safeAr = Number.isFinite(ar) && ar > 0 ? ar : 1.33;
+    return clamp(safeAr * 0.056, 0.030, 0.092);
   };
   const initRestX = computeRestX(aspect);
 
@@ -1950,6 +1947,8 @@ export function buildViewmodelGroup(onMaterial, aspect) {
   const swordMat = new THREE.MeshStandardMaterial({
     color: '#ffffff',
     vertexColors: true,
+    emissive: '#1c3d4f',
+    emissiveIntensity: 0.35,
     roughness: 0.36,
     metalness: 0.3,
   });
@@ -1962,7 +1961,7 @@ export function buildViewmodelGroup(onMaterial, aspect) {
   vmSword.name = 'vmSword';
   vmSword.position.set(initRestX, -0.048, -0.14);
   vmSword.scale.setScalar(0.12);
-  vmSword.rotation.set(-0.3, -0.22, 0.4);
+  vmSword.rotation.set(-0.3, -0.22, 0.16);
   vmSword.add(swordMesh);
   vmSword.visible = false;
   root.add(vmSword);
@@ -2009,6 +2008,7 @@ export function buildViewmodelGroup(onMaterial, aspect) {
     color: '#ffd18a',
     transparent: true,
     opacity: 0.75,
+    depthWrite: false,
   });
   if (typeof onMaterial === 'function') onMaterial(ringMat, false);
   const spellRing = new THREE.Mesh(ringGeo, ringMat);

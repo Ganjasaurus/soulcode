@@ -91,7 +91,7 @@ const VFX_VERT = [
   'attribute vec4 aD;', // x life (0=kept), y code (face*8+shape), z gravity, w flicker
   'attribute vec4 aE;', // rgb colorEnd, w sizeEnd
   'attribute vec4 aF;', // x wind, y swirl, z spin, w drag
-  'uniform highp float uTime;',
+  'uniform float uTime;',
   'varying vec2 vUv;',
   'varying vec4 vCol;',
   'varying float vShape;',
@@ -157,7 +157,6 @@ const VFX_VERT = [
 ].join('\n');
 
 const VFX_FRAG = [
-  'precision mediump float;',
   'varying vec2 vUv;',
   'varying vec4 vCol;',
   'varying float vShape;',

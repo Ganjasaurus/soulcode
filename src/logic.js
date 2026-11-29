@@ -28,7 +28,7 @@ function deepFreeze(value) {
 export const RULE_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 // Group tags: no whitespace, quotes, separators, operator chars, sigils or slashes.
 export const GROUP_RE = /^[^\s"\u201c\u201d;\uff1b<>=!#@$\/\\]{1,24}$/;
-export const PRESS_BUTTONS = deepFreeze(['action', 'interact', 'attack']);
+export const PRESS_BUTTONS = deepFreeze(['action', 'interact', 'attack', 'spell']);
 export const TEXT_MAX = 200;
 
 const VA = LIMITS.varAbs;

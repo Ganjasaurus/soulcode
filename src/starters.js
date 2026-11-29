@@ -1037,20 +1037,20 @@ export function makeProject(type = 'quest', lang = 'en') {
         }
       }
     }
-    // Start/finish gate spanning west straight at z = 2: outer pillars at x = -23, -15 + overhead crossbar at y: gy + 3
-    const gy = Math.max(0, Math.round(hy(-19.5, 2)));
+    // Start/finish gate spanning west straight at z = -2 (world center z = -1.5): outer pillars at x = -23, -15 + overhead crossbar at y: gy + 3
+    const gy = Math.max(0, Math.round(hy(-19.5, -2)));
     for (const px of [-23, -15]) {
       for (let py = 0; py < 3; py++) {
-        map.blocks.push({ x: px, y: gy + py, z: 2, shape: 'cube', tile: 'brick' });
+        map.blocks.push({ x: px, y: gy + py, z: -2, shape: 'cube', tile: 'brick' });
       }
     }
     for (let bx = -23; bx <= -15; bx++) {
-      map.blocks.push({ x: bx, y: gy + 3, z: 2, shape: 'cube', tile: (bx + 23) % 2 === 0 ? 'brick' : 'metal' });
+      map.blocks.push({ x: bx, y: gy + 3, z: -2, shape: 'cube', tile: (bx + 23) % 2 === 0 ? 'brick' : 'metal' });
     }
 
     // Clockwise loop waypoints along track centerline: pts[0] north and pts[N-1] south of start gate
     const trackWaypoints = [
-      [-19.5, -2.5],
+      [-19.5, -5.0],
       [-19.5, -6.5],
       [-17.5, -11.5],
       [-12, -13.6],
@@ -1065,39 +1065,39 @@ export function makeProject(type = 'quest', lang = 'en') {
       [-12, 13.6],
       [-17.5, 11.5],
       [-19.5, 8.0],
-      [-19.5, 3.5],
+      [-19.5, 0.5],
     ].map(([x, z]) => ({ x, z, y: hy(x, z) }));
 
     const objs = [
-      makeObj('car', -19.5, 5.5, {
-        y: hy(-19.5, 5.5),
+      makeObj('car', -18.8, 4.5, {
+        y: hy(-18.8, 4.5),
         rotation: Math.PI,
         name: isZh ? '地平线号' : 'Horizon GT',
         color: '#ff6b57',
         behaviors: [makeBehavior('drive', { speed: 8.6 })],
       }, isZh),
-      makeObj('car', -21.0, 7.2, {
-        y: hy(-21.0, 7.2),
+      makeObj('car', -20.5, 6.2, {
+        y: hy(-20.5, 6.2),
         rotation: Math.PI,
         name: isZh ? '赤焰劲敌' : 'Blaze Rival',
         color: '#ffb703',
-        behaviors: [makeBehavior('aiDrive', { speed: 7.5, skill: 0.85, laneOffset: -1.3, boost: 1.35 })],
+        behaviors: [makeBehavior('aiDrive', { speed: 7.4, skill: 0.85, laneOffset: -1.0, boost: 1.35 })],
         path: trackWaypoints,
       }, isZh),
-      makeObj('car', -19.5, 8.2, {
-        y: hy(-19.5, 8.2),
+      makeObj('car', -18.8, 7.9, {
+        y: hy(-18.8, 7.9),
         rotation: Math.PI,
         name: isZh ? '蔚蓝劲敌' : 'Cobalt Rival',
         color: '#38bdf8',
-        behaviors: [makeBehavior('aiDrive', { speed: 7.2, skill: 0.78, laneOffset: 0, boost: 1.35 })],
+        behaviors: [makeBehavior('aiDrive', { speed: 7.1, skill: 0.78, laneOffset: 0.9, boost: 1.35 })],
         path: trackWaypoints,
       }, isZh),
-      makeObj('car', -18.0, 7.2, {
-        y: hy(-18.0, 7.2),
+      makeObj('car', -20.5, 9.6, {
+        y: hy(-20.5, 9.6),
         rotation: Math.PI,
         name: isZh ? '翠影劲敌' : 'Emerald Rival',
         color: '#34d399',
-        behaviors: [makeBehavior('aiDrive', { speed: 6.9, skill: 0.72, laneOffset: 1.3, boost: 1.35 })],
+        behaviors: [makeBehavior('aiDrive', { speed: 6.8, skill: 0.72, laneOffset: -0.9, boost: 1.35 })],
         path: trackWaypoints,
       }, isZh),
       ...[[-19.5, -6], [-6, -13.6], [10, -13.6], [19.5, 0], [8, 13.6], [-8, 13.6]].map(([x, z], idx) => makeObj('star', x, z, {
@@ -1109,7 +1109,7 @@ export function makeProject(type = 'quest', lang = 'en') {
         y: hy(x, z),
         scale: 1.15,
       }, isZh)),
-      makeObj('checkpoint', -16.5, 2, { y: hy(-16.5, 2) }, isZh),
+      makeObj('checkpoint', -16.5, -1.5, { y: hy(-16.5, -1.5) }, isZh),
     ];
 
     const s = makeScene(isZh ? '落日环山赛道' : 'Sunset Horizon Circuit', 'race', objs, {

@@ -86,8 +86,11 @@ export function openVfxStudio(ctx = {}) {
   const pick = (pair) => (pair ? (isZh ? pair[1] : pair[0]) : '');
 
   const assets = (ctx.project && Array.isArray(ctx.project.assets)) ? ctx.project.assets : (Array.isArray(ctx.assets) ? ctx.assets : null);
+  const mergedInput = (asset && asset.vfx && initialConfig && typeof initialConfig === 'object')
+    ? Object.assign({}, asset.vfx, initialConfig)
+    : ((initialConfig && typeof initialConfig === 'object') ? initialConfig : (asset && asset.vfx));
   const seedCfg = normalizeVfxConfig(
-    (asset && asset.vfx) || initialConfig || VFX_PRESET_DEFS.sparkle,
+    mergedInput || VFX_PRESET_DEFS.sparkle,
     assets
   ) || Object.assign({}, VFX_PRESET_DEFS.sparkle);
 

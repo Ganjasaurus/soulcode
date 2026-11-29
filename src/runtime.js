@@ -1097,7 +1097,7 @@ export class GameSession {
       this._mouseSpell = false;
       if (allowContextMenu()) return;
       const preset = this.project.camera && this.project.camera.preset;
-      if (preset === 'first' && this.renderer && e.target === this.renderer.canvas) {
+      if ((preset === 'first' || preset === 'third') && this.renderer && e.target === this.renderer.canvas) {
         e.preventDefault();
       }
     };
@@ -1161,12 +1161,13 @@ export class GameSession {
       if (!isCursorLocked(this.renderer.canvas)) return;
       const preset = this.project.camera && this.project.camera.preset;
       if (preset !== 'first' && preset !== 'third') return;
-      const mx = Number(e.movementX) || 0;
-      const my = Number(e.movementY) || 0;
+      const mx = clamp(Number(e.movementX) || 0, -120, 120);
+      const my = clamp(Number(e.movementY) || 0, -120, 120);
       if (!mx && !my) return;
-      const maxPitch = preset === 'first' ? 1.35 : 1.2;
+      const minPitch = preset === 'first' ? -1.35 : -0.55;
+      const maxPitch = preset === 'first' ? 1.35 : 1.15;
       this.renderer.cameraYaw -= mx * 0.0032;
-      this.renderer.cameraPitch = clamp(this.renderer.cameraPitch + my * 0.0028, -maxPitch, maxPitch);
+      this.renderer.cameraPitch = clamp((this.renderer.cameraPitch || 0) + my * 0.0028, minPitch, maxPitch);
       this._dismissHint();
     };
     if (typeof document !== 'undefined') {
@@ -1260,13 +1261,14 @@ export class GameSession {
       }
       if (!this.lookDrag || this.lookDrag.id !== e.pointerId) return;
       const preset = this.project.camera && this.project.camera.preset;
-      const maxPitch = preset === 'first' ? 1.35 : 1.2;
+      const minPitch = preset === 'first' ? -1.35 : -0.55;
+      const maxPitch = preset === 'first' ? 1.35 : 1.15;
       const dx = e.clientX - this.lookDrag.x;
       const dy = e.clientY - this.lookDrag.y;
       const totalMove = Math.hypot(e.clientX - this.lookDrag.startX, e.clientY - this.lookDrag.startY);
       if (totalMove > 6) this.lookMoved = true;
       this.renderer.cameraYaw -= dx * 0.005;
-      this.renderer.cameraPitch = clamp(this.renderer.cameraPitch + dy * 0.004, -maxPitch, maxPitch);
+      this.renderer.cameraPitch = clamp((this.renderer.cameraPitch || 0) + dy * 0.004, minPitch, maxPitch);
       this.lookDrag.x = e.clientX;
       this.lookDrag.y = e.clientY;
     };
@@ -2263,7 +2265,7 @@ export class GameSession {
     this.hudCache = key;
 
     this.ui.querySelector('.hud-title').textContent = this.sim.scene.name;
-    this.ui.querySelector('.hud-score').textContent = '◆ ' + this.sim.score + (goal ? ' / ' + goal : '');
+    this.ui.querySelector('.hud-score').textContent = '◆ ' + dispScore + (goal ? ' / ' + goal : '');
     this.ui.querySelector('.hud-hearts').textContent = '♥ '.repeat(Math.max(0, this.sim.lives)).trim();
 
     const hudEl = this.ui.querySelector('.game-hud');
@@ -2583,10 +2585,28 @@ export class GameSession {
         const yawTurn = (merged.turnLeft ? 1 : 0) - (merged.turnRight ? 1 : 0);
         const rx = merged.lookX || 0;
         const ry = merged.lookY || 0;
-        const maxPitch = preset === 'first' ? 1.35 : 1.2;
+        const minPitch = preset === 'first' ? -1.35 : -0.55;
+        const maxPitch = preset === 'first' ? 1.35 : 1.15;
         this.renderer.cameraYaw = (this.renderer.cameraYaw || 0) + (rx !== 0 ? -rx * 2.0 : yawTurn * 1.7) * dt;
+        const pl = this.sim && this.sim.player;
+        if (
+          preset === 'third' &&
+          pl &&
+          has(pl, 'drive') &&
+          !has(pl, 'aiDrive') &&
+          !this.lookDrag &&
+          !merged.turnLeft &&
+          !merged.turnRight &&
+          Math.abs(rx) < 0.05
+        ) {
+          const targetYaw = (pl.angle || 0) + Math.PI;
+          const curYaw = this.renderer.cameraYaw || 0;
+          const diffYaw = Math.atan2(Math.sin(targetYaw - curYaw), Math.cos(targetYaw - curYaw));
+          const alignRate = (1 - Math.exp(-4.5 * dt)) * clamp(Math.abs(pl.velocity || 0) / 1.5, 0, 1);
+          this.renderer.cameraYaw = curYaw + diffYaw * alignRate;
+        }
         if (ry !== 0) {
-          this.renderer.cameraPitch = clamp((this.renderer.cameraPitch || 0) + ry * 1.6 * dt, -maxPitch, maxPitch);
+          this.renderer.cameraPitch = clamp((this.renderer.cameraPitch || 0) + ry * 1.6 * dt, minPitch, maxPitch);
         }
         merged.moveYaw = this.renderer.cameraYaw || 0;
         merged.lookPitch = this.renderer.cameraPitch || 0;
@@ -2645,7 +2665,11 @@ export class GameSession {
           const dx = obsPos ? Number(obsPos.x) - Number(pl.x) : NaN;
           const dz = obsPos ? Number(obsPos.z) - Number(pl.z) : NaN;
           const dist = Math.hypot(dx, dz);
-          if (Number.isFinite(dx) && Number.isFinite(dz) && dist > 1e-4) {
+          const hasMoveInput = Boolean(
+            merged.up || merged.down || merged.left || merged.right ||
+            Math.hypot(merged.moveX || 0, merged.moveZ || 0) > 0.15
+          );
+          if (Number.isFinite(dx) && Number.isFinite(dz) && dist > 1e-4 && (dist >= 2.2 || (!hasMoveInput && dist > 0.35))) {
             merged.moveYaw = Math.atan2(dx, dz);
             this._lastSecondYaw = merged.moveYaw;
           } else {
@@ -2687,16 +2711,15 @@ export class GameSession {
         const stepD = planetReversePrePos
           ? Math.hypot((curPl.x || 0) - planetReversePrePos.x, (curPl.y || 0) - planetReversePrePos.y, (curPl.z || 0) - planetReversePrePos.z)
           : 0;
-        const fDot = curPl._fwd.x * planetReversePreFwd.x + curPl._fwd.y * planetReversePreFwd.y + curPl._fwd.z * planetReversePreFwd.z;
-        if (stepD < 3 && fDot < 0) {
-          curPl._fwd = { x: -curPl._fwd.x, y: -curPl._fwd.y, z: -curPl._fwd.z };
+        if (stepD < 3) {
+          curPl._fwd = { x: planetReversePreFwd.x, y: planetReversePreFwd.y, z: planetReversePreFwd.z };
         }
       }
       this._checkGoalUnlock();
       this._syncCreatureAnimStates(dt);
     }
 
-    this.renderer.draw(this.sim.objects, t / 1000, this.sim);
+    this.renderer.draw(this.sim.objects, t / 1000, this.sim, dt);
     this._updateOverlays();
     this.updateHud();
     this.frame = requestAnimationFrame((ts) => this.loop(ts));
