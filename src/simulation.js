@@ -1649,7 +1649,7 @@ export class Simulation {
           let px = 0;
           let pz = 0;
           if (o.grounded && spec.push) {
-            const v = ROT_VECTORS[(sup.block && sup.block.rot) || 0];
+            const v = ROT_VECTORS[(sup.block && sup.block.rot) || sup.tileRot || 0];
             px = v.x * spec.push;
             pz = this.side ? 0 : v.z * spec.push;
           }

@@ -111,35 +111,59 @@ function kindShapes(kind, color = '#5cdeed') {
   if (kind === 'explorer') {
     return [
       { t: 'ellipse', cx: 40, cy: 70, rx: 19, ry: 5, fill: '#000000', op: 0.2 },
-      // Expedition backpack + bedroll peeking behind shoulders
-      { t: 'rect', x: 18, y: 40, w: 44, h: 20, rx: 6, fill: '#8c6239' },
-      { t: 'rect', x: 22, y: 36, w: 36, h: 7, rx: 3.5, fill: '#ffd166' },
-      // Boots / legs
-      { t: 'rect', x: 29, y: 60, w: 8, h: 10, rx: 3, fill: '#5b3f2b' },
-      { t: 'rect', x: 43, y: 60, w: 8, h: 10, rx: 3, fill: '#5b3f2b' },
-      // Emerald traveler coat / tunic
-      { t: 'path', d: 'M25 42h30l4 21H21Z', fill: color },
-      { t: 'rect', x: 24, y: 51, w: 32, h: 4, rx: 1.5, fill: '#6d4c33' },
+      // Cozy backpack peeking behind shoulders
+      { t: 'rect', x: 20, y: 42, w: 40, h: 18, rx: 6, fill: '#8c6239' },
+      // Boots & legs
+      { t: 'rect', x: 29, y: 60, w: 8, h: 10, rx: 3, fill: '#4e3729' },
+      { t: 'rect', x: 43, y: 60, w: 8, h: 10, rx: 3, fill: '#4e3729' },
+      // Planetfolk traveler tunic + belt
+      { t: 'path', d: 'M25 42h30l4 20H21Z', fill: color },
+      { t: 'rect', x: 24, y: 51, w: 32, h: 4, rx: 1.5, fill: '#5b3f2b' },
       { t: 'rect', x: 37, y: 50, w: 6, h: 6, rx: 1.5, fill: '#ffd166' },
       // Sleeved arms
       { t: 'path', d: 'M24 46l-6 11m38-11 6 11', stroke: color, sw: 7, cap: 'round' },
-      // Coral scarf + fluttering tail
-      { t: 'rect', x: 25, y: 39, w: 30, h: 7, rx: 3.5, fill: '#ff6f59' },
-      { t: 'path', d: 'M46 44q10 3 13 11l-7 3q-4-6-8-10Z', fill: '#ff6f59' },
-      // Warm friendly head & face
+      // Coral scarf + tail
+      { t: 'rect', x: 25, y: 39, w: 30, h: 7, rx: 3.5, fill: '#ff5a4f' },
+      { t: 'path', d: 'M46 44q10 3 13 11l-7 3q-4-6-8-10Z', fill: '#ff5a4f' },
+      // Planetfolk chibi head, side-swept hair & bright eyes (no saucer hat)
+      { t: 'circle', cx: 40, cy: 29, r: 14, fill: '#5e3c2c' },
       { t: 'circle', cx: 40, cy: 31, r: 12, fill: '#ffe1be' },
-      { t: 'circle', cx: 35, cy: 31, r: 2.2, fill: '#222b38' },
-      { t: 'circle', cx: 45, cy: 31, r: 2.2, fill: '#222b38' },
-      { t: 'circle', cx: 31, cy: 34, r: 2.2, fill: '#ff9ca6', op: 0.65 },
-      { t: 'circle', cx: 49, cy: 34, r: 2.2, fill: '#ff9ca6', op: 0.65 },
-      { t: 'path', d: 'M37 36q3 3 6 0', stroke: '#7a4938', sw: 1.8, cap: 'round' },
-      // Warm traveler brimmed hat + ribbon
-      { t: 'ellipse', cx: 40, cy: 23, rx: 22, ry: 5.5, fill: '#d68942' },
-      { t: 'path', d: 'M26 23c1-11 7-15 14-15s13 4 14 15Z', fill: '#e59a52' },
-      { t: 'rect', x: 27, y: 18, w: 26, h: 4.5, rx: 2, fill: '#d9534f' },
+      { t: 'path', d: 'M27 28c1-10 9-15 15-15c7 0 12 6 11 14c-4-5-8-6-13-4c-4 2-8 2-13 5Z', fill: '#6e4734' },
+      { t: 'circle', cx: 35, cy: 31, r: 2.3, fill: '#222b38' },
+      { t: 'circle', cx: 45, cy: 31, r: 2.3, fill: '#222b38' },
+      { t: 'circle', cx: 35.8, cy: 30, r: 0.9, fill: '#ffffff' },
+      { t: 'circle', cx: 45.8, cy: 30, r: 0.9, fill: '#ffffff' },
+      { t: 'circle', cx: 30.5, cy: 34.5, r: 2.2, fill: '#ff96a6', op: 0.7 },
+      { t: 'circle', cx: 49.5, cy: 34.5, r: 2.2, fill: '#ff96a6', op: 0.7 },
+      { t: 'path', d: 'M37.5 36.5q2.5 2.5 5 0', stroke: '#8b4f3a', sw: 1.8, cap: 'round' },
     ];
   }
-  if (kind === 'hero' || kind === 'npc') {
+  if (kind === 'hero') {
+    return [
+      { t: 'ellipse', cx: 40, cy: 69, rx: 19, ry: 5, fill: '#000000', op: 0.22 },
+      // MASQUE Chibi Satyr: hooves/legs + fur pants
+      { t: 'rect', x: 28, y: 57, w: 9, h: 12, rx: 3, fill: '#4c3a62' },
+      { t: 'rect', x: 43, y: 57, w: 9, h: 12, rx: 3, fill: '#4c3a62' },
+      // Tunic + gold wrist cuffs
+      { t: 'path', d: 'M25 40h30l3 20H22Z', fill: '#453e86' },
+      { t: 'path', d: 'M24 44l-6 11m38-11 6 11', stroke: '#5d4a88', sw: 7, cap: 'round' },
+      { t: 'circle', cx: 18, cy: 55, r: 3.5, fill: '#ffd166' },
+      { t: 'circle', cx: 62, cy: 55, r: 3.5, fill: '#ffd166' },
+      // Curled cream horns
+      { t: 'path', d: 'M27 20c-8-4-10-12-2-13c4-1 7 3 8 8Z', fill: '#f6ead2' },
+      { t: 'path', d: 'M53 20c8-4 10-12 2-13c-4-1-7 3-8 8Z', fill: '#f6ead2' },
+      // Magenta hair & warm violet-lavender face with bright amber eyes
+      { t: 'circle', cx: 40, cy: 29, r: 14, fill: '#c84b96' },
+      { t: 'circle', cx: 40, cy: 31, r: 11.5, fill: '#7e65a8' },
+      { t: 'path', d: 'M28 26c3-7 9-10 14-10c6 0 10 4 11 11c-4-4-9-4-14-2c-4 1-7 1-11 1Z', fill: '#d6529e' },
+      { t: 'circle', cx: 35, cy: 32, r: 2.5, fill: '#ffb84d' },
+      { t: 'circle', cx: 45, cy: 32, r: 2.5, fill: '#ffb84d' },
+      { t: 'circle', cx: 35, cy: 32, r: 1.1, fill: '#221830' },
+      { t: 'circle', cx: 45, cy: 32, r: 1.1, fill: '#221830' },
+      { t: 'path', d: 'M37.5 37q2.5 2 5 0', stroke: '#ffd1e3', sw: 1.6, cap: 'round' },
+    ];
+  }
+  if (kind === 'npc') {
     return [
       { t: 'ellipse', cx: 40, cy: 68, rx: 18, ry: 5, fill: '#000000', op: 0.2 },
       { t: 'rect', x: 27, y: 42, w: 26, h: 21, rx: 9, fill: color },

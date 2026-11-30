@@ -897,7 +897,7 @@ export function makeDefaultFlipnote(preset, rawSize) {
   const doc = createFlipnoteDoc({
     size,
     frames: 4,
-    fps: 6,
+    fps: 2,
     projection: 'face',
     expressions: {
       neutral: [0, 0],
@@ -1193,7 +1193,7 @@ export function makeShowcaseCreature(lang) {
   const baked = bakeFlipnoteStrip(doc);
 
   // Build crisp 64x64 Mochi portrait thumbnail (pink chibi bunny silhouette + pink inner ear tips + frame 0 face)
-  const thumbDoc = createFlipnoteDoc({ size: 64, frames: 1, fps: 6 });
+  const thumbDoc = createFlipnoteDoc({ size: 64, frames: 1, fps: 2 });
   // Head
   thumbDoc.frames[0].layers[0].fill(0);
   flipDrawBrush(thumbDoc, {
@@ -1695,11 +1695,11 @@ export function mountFlipnoteCanvas(container, opts) {
           if (!mainCanvas.isConnected) { stopPlay(); return; }
           playFrame = (playFrame + 1) % doc.frames.length;
           paintCanvases(playFrame);
-        }, Math.round(1000 / Math.max(4, doc.fps)));
+        }, Math.round(1000 / Math.max(1, doc.fps)));
       }
     };
     q('#fn-fps').oninput = function (e) {
-      doc.fps = clampNum(Number(e.target.value) || 6, 1, 24);
+      doc.fps = clampNum(Number(e.target.value) || 2, 1, 24);
       fpsEdited = true;
       if (playing) { stopPlay(); }
       q('#fn-play').innerHTML = iconFn('play') + '<span>' + doc.fps + ' fps</span>';

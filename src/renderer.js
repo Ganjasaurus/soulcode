@@ -84,6 +84,7 @@ const UNBATCHED_KINDS = {
   model: 1,
   creature: 1,
   explorer: 1,
+  knight: 1,
   voxel: 1,
   portal: 1,
   car: 1,
@@ -391,38 +392,37 @@ function makeTileCanvasSafe(tile) {
 function makeBoostChevronCanvas() {
   if (typeof document === 'undefined') return null;
   const c = document.createElement('canvas');
-  c.width = c.height = 32;
+  c.width = c.height = 64;
   const ctx = c.getContext('2d');
   if (!ctx) return null;
-  // Dark cyan-navy deck so glowing electric cyan chevrons & side rails pop cleanly
-  ctx.fillStyle = '#092d40';
-  ctx.fillRect(0, 0, 32, 32);
-  // Glowing neon side rails
-  ctx.fillStyle = '#18b8d6';
-  ctx.fillRect(0, 0, 3, 32);
-  ctx.fillRect(29, 0, 3, 32);
-  ctx.fillStyle = '#7ef8ff';
-  ctx.fillRect(1, 0, 1, 32);
-  ctx.fillRect(30, 0, 1, 32);
-  // Seamless scrolling electric cyan chevrons pointing North (-Z / v -> 1 / y -> 0)
+  // Sleek translucent dark-teal track strip so multi-lane boost pads look seamless (no thick cell box walls)
+  ctx.fillStyle = '#072233';
+  ctx.fillRect(0, 0, 64, 64);
+  // Subtle speed lane ticks on outer edges
+  ctx.fillStyle = 'rgba(56, 224, 255, 0.28)';
+  ctx.fillRect(0, 6, 2, 18);
+  ctx.fillRect(62, 6, 2, 18);
+  ctx.fillRect(0, 38, 2, 18);
+  ctx.fillRect(62, 38, 2, 18);
+  // Seamless scrolling electric-cyan & white-gold forward chevrons pointing North (-Z / v -> 1 / y -> 0)
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  for (let y = 0; y <= 32; y += 16) {
-    // Soft outer glow stroke
-    ctx.strokeStyle = '#22d8ff';
-    ctx.lineWidth = 5;
+  for (let y = -16; y <= 80; y += 32) {
+    // Wide outer neon cyan aura
+    ctx.strokeStyle = '#18d8ff';
+    ctx.lineWidth = 9;
     ctx.beginPath();
-    ctx.moveTo(6, y + 6);
-    ctx.lineTo(16, y - 2);
-    ctx.lineTo(26, y + 6);
+    ctx.moveTo(11, y + 13);
+    ctx.lineTo(32, y - 3);
+    ctx.lineTo(53, y + 13);
     ctx.stroke();
-    // Crisp hot cyan-white core chevron
-    ctx.strokeStyle = '#d4ffff';
-    ctx.lineWidth = 2.2;
+    // Crisp white-gold hot core chevron
+    ctx.strokeStyle = '#e8ffff';
+    ctx.lineWidth = 4;
     ctx.beginPath();
-    ctx.moveTo(6, y + 6);
-    ctx.lineTo(16, y - 2);
-    ctx.lineTo(26, y + 6);
+    ctx.moveTo(13, y + 12);
+    ctx.lineTo(32, y - 2);
+    ctx.lineTo(51, y + 12);
     ctx.stroke();
   }
   return c;
@@ -2857,6 +2857,13 @@ export class Renderer {
     this._lastStatsTris = 0;
     this._terrain2dOrigin = { x: 0, z: 0 };
     this._horizonColor = new THREE.Color('#7fb9b8');
+    this._vmSwordAnim = 0;
+    this._vmSpellAnim = 0;
+    this._vmPrevAtk = 0;
+    this._vmPrevCast = 0;
+    this._vmLastYaw = 0;
+    this._vmSwayX = 0;
+    this._vmSwayY = 0;
 
     this.canvas = document.createElement('canvas');
     this.canvas.setAttribute('aria-label', this.mode === '3d' ? '3D game world' : '2D game world');
@@ -2988,6 +2995,7 @@ export class Renderer {
     this.chunkManager = new ChunkMeshManager(this.terrainGroup, this.scatterGroup, this.materialPool, isXbox);
     this.planetMesh = null;
     this.planetWaterMesh = null;
+    this.planetAtmoMesh = null;
 
     this.vfx = new VfxSystem('3d');
     if (isXbox) this.vfx.density = 0.7;
@@ -3201,6 +3209,7 @@ export class Renderer {
     if (this.meshes) this.meshes.clear();
     this.planetMesh = null;
     this.planetWaterMesh = null;
+    this.planetAtmoMesh = null;
     this.viewmodel = null;
     this.grid = null;
     this.selection = null;
@@ -4012,6 +4021,10 @@ export class Renderer {
     this.playing = false;
     this.cutStrength = 0;
     this.secondObserverPos = null;
+    this._vmSwordAnim = 0;
+    this._vmSpellAnim = 0;
+    this._vmPrevAtk = 0;
+    this._vmPrevCast = 0;
     this._activeObserverId = null;
     this._secondVantageYaw = null;
     this._cutUniforms.uCutP.value.z = 0;
@@ -4089,7 +4102,15 @@ export class Renderer {
     const vm = this.viewmodel;
     const show = Boolean(this.playing && this.camConfig.preset === 'first' && player && !player.removed);
     vm.visible = show;
-    if (!show) return;
+    if (!show) {
+      this._vmSwordAnim = 0;
+      this._vmSpellAnim = 0;
+      this._vmPrevAtk = 0;
+      this._vmPrevCast = 0;
+      this._vmSwayX = 0;
+      this._vmSwayY = 0;
+      return;
+    }
 
     if (typeof vm.setAspect === 'function') {
       vm.setAspect(this.w / Math.max(1, this.h));
@@ -4101,31 +4122,59 @@ export class Renderer {
     vm.vmSword.visible = showSword;
     vm.vmSpell.visible = showSpell;
 
+    const safeDt = clamp(dt || 0.016, 0.001, 0.05);
+    const curYaw = this.cameraYaw || 0;
+    let dYaw = curYaw - (this._vmLastYaw || 0);
+    while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+    while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+    this._vmLastYaw = curYaw;
+    const swayDecay = 1 - Math.exp(-12 * safeDt);
+    this._vmSwayX += (clamp(-dYaw * 0.25, -0.012, 0.012) - this._vmSwayX) * swayDecay;
     const spd = this.isPlanet
       ? Math.hypot(player.vx || 0, player.vy || 0, player.vz || 0)
       : Math.hypot(player.vx || 0, player.vz || 0);
     const moving = player.animState === 'run' || spd > 0.25;
-    const bobAmp = moving ? 0.004 : 0.0012;
-    const bobFreq = moving ? 10.5 : 2.2;
+    const bobAmp = moving ? 0.0038 : 0.0011;
+    const bobFreq = moving ? 10.0 : 2.1;
     const bobX = Math.cos(t * bobFreq * 0.5) * bobAmp;
     const bobY = Math.abs(Math.sin(t * bobFreq * 0.5)) * bobAmp;
+    const smooth01 = (v) => {
+      const c = clamp(v, 0, 1);
+      return c * c * (3 - 2 * c);
+    };
 
     if (showSword) {
       const rest = vm.userData.swordRest;
+      const rRot = vm.userData.swordRestRot || [-0.22, -0.18, 0.14];
       const atk = Math.max(0, Number(player.attackT) || 0);
-      if (atk > 0) {
-        const p = clamp(1 - atk / 0.15, 0, 1);
-        const arc = Math.sin(p * Math.PI);
-        vm.vmSword.position.set(rest[0] - arc * 0.025, rest[1] - arc * 0.014, rest[2] - arc * 0.028);
-        vm.vmSword.rotation.set(-0.3 - arc * 1.05 + p * 0.5, -0.22 - arc * 0.35, 0.16 - arc * 0.95);
+      if (atk > this._vmPrevAtk + 0.02 || (atk > 0 && this._vmSwordAnim <= 0 && this._vmPrevAtk <= 0)) {
+        this._vmSwordAnim = 1;
+      }
+      this._vmPrevAtk = atk;
+      if (this._vmSwordAnim > 0) {
+        this._vmSwordAnim = Math.max(0, this._vmSwordAnim - safeDt / 0.32);
+        const u = 1 - this._vmSwordAnim;
+        const wind = u < 0.22 ? smooth01(u / 0.22) : (1 - smooth01((u - 0.22) / 0.30));
+        const slash = u < 0.18 ? 0 : (u < 0.58 ? smooth01((u - 0.18) / 0.40) : (1 - smooth01((u - 0.58) / 0.42)));
+        vm.vmSword.position.set(
+          rest[0] + bobX + this._vmSwayX + wind * 0.010 - slash * 0.042,
+          rest[1] - bobY + wind * 0.015 - slash * 0.012,
+          rest[2] + wind * 0.012 - slash * 0.032
+        );
+        vm.vmSword.rotation.set(
+          rRot[0] + bobY * 5 + wind * 0.24 - slash * 1.02,
+          rRot[1] + this._vmSwayX * 1.4 - wind * 0.12 - slash * 0.32,
+          rRot[2] - bobX * 4 - wind * 0.26 + slash * 0.58
+        );
       } else {
-        vm.vmSword.position.set(rest[0] + bobX, rest[1] - bobY, rest[2]);
-        vm.vmSword.rotation.set(-0.3 + bobY * 6, -0.22, 0.16 - bobX * 5);
+        vm.vmSword.position.set(rest[0] + bobX + this._vmSwayX, rest[1] - bobY, rest[2]);
+        vm.vmSword.rotation.set(rRot[0] + bobY * 5, rRot[1] + this._vmSwayX * 1.4, rRot[2] - bobX * 4);
       }
     }
 
     if (showSpell) {
       const rest = vm.userData.spellRest;
+      const sRot = vm.userData.spellRestRot || [-0.10, 0.16, -0.08];
       const elem = (spellBeh && spellBeh.element && SPELL_ORB_PALETTE[spellBeh.element]) ? spellBeh.element : 'fire';
       const pal = SPELL_ORB_PALETTE[elem];
       vm.spellOrbMat.color.set(pal.color);
@@ -4133,12 +4182,34 @@ export class Renderer {
       if (vm.spellRingMat) vm.spellRingMat.color.set(pal.ring);
 
       const cast = Math.max(0, Number(player.castT) || 0);
-      const flare = cast > 0 ? Math.sin(clamp(1 - cast / 0.25, 0, 1) * Math.PI) : 0;
-      vm.vmSpell.position.set(rest[0] - bobX + flare * 0.015, rest[1] - bobY + flare * 0.012, rest[2] - flare * 0.042);
-      vm.vmSpell.rotation.set(-flare * 0.45, flare * 0.2, 0);
+      if (cast > this._vmPrevCast + 0.02 || (cast > 0 && this._vmSpellAnim <= 0 && this._vmPrevCast <= 0)) {
+        this._vmSpellAnim = 1;
+      }
+      this._vmPrevCast = cast;
+      let flare = 0;
+      if (this._vmSpellAnim > 0) {
+        this._vmSpellAnim = Math.max(0, this._vmSpellAnim - safeDt / 0.36);
+        const u = 1 - this._vmSpellAnim;
+        const charge = u < 0.24 ? smooth01(u / 0.24) : (1 - smooth01((u - 0.24) / 0.26));
+        const thrust = u < 0.20 ? 0 : (u < 0.58 ? smooth01((u - 0.20) / 0.38) : (1 - smooth01((u - 0.58) / 0.42)));
+        flare = clamp(charge * 0.55 + thrust, 0, 1.15);
+        vm.vmSpell.position.set(
+          rest[0] - bobX + this._vmSwayX - charge * 0.008 + thrust * 0.016,
+          rest[1] - bobY - charge * 0.006 + thrust * 0.014,
+          rest[2] + charge * 0.010 - thrust * 0.044
+        );
+        vm.vmSpell.rotation.set(
+          sRot[0] + charge * 0.14 - thrust * 0.42,
+          sRot[1] + this._vmSwayX * 1.4 + thrust * 0.18,
+          sRot[2] + bobX * 3 - thrust * 0.08
+        );
+      } else {
+        vm.vmSpell.position.set(rest[0] - bobX + this._vmSwayX, rest[1] - bobY, rest[2]);
+        vm.vmSpell.rotation.set(sRot[0] + bobY * 4, sRot[1] + this._vmSwayX * 1.4, sRot[2] + bobX * 3);
+      }
       vm.spellOrb.rotation.y = t * 2.6 + flare * 3.5;
       vm.spellOrb.rotation.x = t * 1.8;
-      vm.spellOrb.scale.setScalar(1 + flare * 0.55 + Math.sin(t * 5) * 0.05);
+      vm.spellOrb.scale.setScalar(1 + flare * 0.52 + Math.sin(t * 5) * 0.05);
       vm.spellOrbMat.emissiveIntensity = 0.85 + flare * 1.15;
       if (vm.spellRing) {
         vm.spellRing.rotation.z = t * 3.2;
@@ -5034,7 +5105,7 @@ export class Renderer {
         this._conveyorMesh = null;
       }
       if (!geo) {
-        geo = new THREE.PlaneGeometry(0.96, 0.96);
+        geo = new THREE.PlaneGeometry(1.0, 1.0);
         geo.rotateX(-Math.PI / 2);
       }
       if (!mat) {
@@ -5277,6 +5348,7 @@ export class Renderer {
     this.terrainGroup.clear();
     this.planetMesh = null;
     this.planetWaterMesh = null;
+    this.planetAtmoMesh = null;
 
     const m = this.map;
     const isPlanet = m.worldShape === 'planet';
@@ -5312,6 +5384,48 @@ export class Renderer {
       wMesh.userData.isPlanetWater = true;
       this.terrainGroup.add(wMesh);
       this.planetWaterMesh = wMesh;
+
+      // 1-draw Planetary Atmosphere Fresnel Rim Halo (additive BackSide sphere)
+      const atmoGeo = new THREE.SphereGeometry(planet.radius * 1.085, 32, 24);
+      const atmoMat = new THREE.ShaderMaterial({
+        uniforms: {
+          uAtmoColor: { value: new THREE.Color('#5ce6ff') },
+        },
+        vertexShader: [
+          'varying vec3 vWorldPos;',
+          'varying vec3 vWorldNormal;',
+          'void main() {',
+          '  vec4 wp = modelMatrix * vec4(position, 1.0);',
+          '  vWorldPos = wp.xyz;',
+          '  vWorldNormal = normalize(mat3(modelMatrix) * normal);',
+          '  gl_Position = projectionMatrix * viewMatrix * wp;',
+          '}',
+        ].join('\n'),
+        fragmentShader: [
+          'uniform vec3 uAtmoColor;',
+          'varying vec3 vWorldPos;',
+          'varying vec3 vWorldNormal;',
+          'void main() {',
+          '  vec3 N = normalize(vWorldNormal);',
+          '  vec3 V = normalize(cameraPosition - vWorldPos);',
+          '  float limb = clamp(-dot(N, V), 0.0, 1.0);',
+          '  float rim = pow(clamp(limb / 0.42, 0.0, 1.0), 1.65) * smoothstep(0.0, 0.16, limb) * (1.0 - smoothstep(0.36, 0.65, limb));',
+          '  gl_FragColor = vec4(uAtmoColor * rim * 0.92, rim * 0.72);',
+          '}',
+        ].join('\n'),
+        side: THREE.BackSide,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const aMesh = new THREE.Mesh(atmoGeo, atmoMat);
+      aMesh.renderOrder = 3;
+      aMesh.castShadow = false;
+      aMesh.receiveShadow = false;
+      aMesh.userData.terrain = false;
+      aMesh.userData.isPlanetAtmo = true;
+      this.terrainGroup.add(aMesh);
+      this.planetAtmoMesh = aMesh;
 
       this._addPlacedBlocks(m);
       this._rebuildHorizonSkirt();
@@ -7138,6 +7252,7 @@ export class Renderer {
     if (this.meshes) this.meshes.clear();
     this.planetMesh = null;
     this.planetWaterMesh = null;
+    this.planetAtmoMesh = null;
     this.viewmodel = null;
     this.grid = null;
     this.selection = null;

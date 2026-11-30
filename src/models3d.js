@@ -9,6 +9,11 @@ import { clone as cloneSkeleton } from 'three/examples/jsm/utils/SkeletonUtils.j
 import { OCCLUDER_KINDS, MERGE_LADDER, KEY_COLORS } from './contracts.js';
 import { attachCreatureToGroup } from './creature-runtime.js';
 import { buildCroguelHandGeometry } from './croguel-hands.js';
+import {
+  hasBakedAvatarKind,
+  getBakedAvatarPivots,
+  buildBakedAvatarGeometry,
+} from './baked-avatars.js';
 
 const gltfLoader = new GLTFLoader();
 const objLoader = new OBJLoader();
@@ -764,91 +769,17 @@ export function buildMergedToyGeometry(kind, color, extraKey) {
   const cached = lruGet(toyGeoCache, cacheKey);
   if (cached) return cached;
 
+  if (hasBakedAvatarKind(kind)) {
+    const bakedGeo = buildBakedAvatarGeometry(kind, c);
+    lruSetToyGeo(cacheKey, bakedGeo);
+    return bakedGeo;
+  }
+
   const b = createPartBuilder();
   const dark = tintHex(c, 0.65);
   const light = tintHex(c, 1.25);
 
-  if (kind === 'explorer') {
-    // Bone 0: body (torso, flared tunic, belt, rounded backpack + bedroll, scarf collar, chibi head, brimmed hat)
-    b.setBone(0);
-    // Smooth rounded traveler coat / tunic (lathe silhouette for gentle skirt flare)
-    b.add(
-      new THREE.LatheGeometry(
-        [
-          new THREE.Vector2(0.01, 0.36),
-          new THREE.Vector2(0.31, 0.36),
-          new THREE.Vector2(0.34, 0.44),
-          new THREE.Vector2(0.28, 0.68),
-          new THREE.Vector2(0.25, 0.92),
-          new THREE.Vector2(0.01, 0.94),
-        ],
-        12
-      ),
-      c,
-      0,
-      0,
-      0
-    );
-    // Rounded leather belt + soft gold buckle
-    b.torus(0.28, 0.048, '#6d4c33', 0, 0.56, 0, Math.PI / 2, 0, 0);
-    b.pill(0.045, 0.04, '#ffd166', 0, 0.56, 0.305, 0, 0, Math.PI / 2, 1, 1, 0.7);
-    // Coral-red knit scarf collar
-    b.torus(0.23, 0.082, '#ff5a4f', 0, 0.92, 0, Math.PI / 2, 0, 0);
-    // Rounded chibi expedition backpack + rolled golden bedroll on back (-Z)
-    b.pill(0.18, 0.16, '#8c6239', 0, 0.72, -0.25, 0, 0, 0, 1.25, 1.0, 0.75, 4, 10);
-    b.pill(0.14, 0.14, '#6e4a2a', 0, 0.78, -0.34, 0, 0, Math.PI / 2, 0.75, 1.15, 0.55, 4, 8);
-    b.pill(0.085, 0.34, '#ffd166', 0, 0.95, -0.25, 0, 0, Math.PI / 2, 1, 1, 1, 4, 9);
-    // Cuter rounded chibi head & expressive face (+Z front)
-    b.ball(0.315, '#ffe0bd', 0, 1.2, 0.02, 1.06, 0.95, 1.01, 14, 10);
-    b.ball(0.048, '#222b38', -0.11, 1.22, 0.305, 0.95, 1.18, 0.65, 8, 6);
-    b.ball(0.048, '#222b38', 0.11, 1.22, 0.305, 0.95, 1.18, 0.65, 8, 6);
-    b.ball(0.016, '#ffffff', -0.095, 1.245, 0.335, 1, 1, 0.6, 5, 4);
-    b.ball(0.016, '#ffffff', 0.125, 1.245, 0.335, 1, 1, 0.6, 5, 4);
-    b.ball(0.055, '#ff9aa2', -0.195, 1.15, 0.255, 1.15, 0.68, 0.55, 6, 5);
-    b.ball(0.055, '#ff9aa2', 0.195, 1.15, 0.255, 1.15, 0.68, 0.55, 6, 5);
-    b.pill(0.015, 0.055, '#8b4f3a', 0, 1.1, 0.31, 0, 0, Math.PI / 2);
-    // Warm sculpted brimmed traveler hat + crimson ribbon band
-    b.ball(0.51, '#d68942', 0, 1.39, 0.01, 1.02, 0.09, 1.02, 14, 7);
-    b.ball(0.3, '#e59a52', 0, 1.44, 0.0, 1.0, 0.85, 1.0, 12, 8);
-    b.torus(0.285, 0.042, '#d9534f', 0, 1.44, 0.0, Math.PI / 2, 0, 0);
-
-    // Bone 1: legL (left trouser + rounded boot, hip pivot at -0.15, 0.42, 0)
-    b.setBone(1);
-    b.pill(0.085, 0.14, dark, -0.15, 0.29, 0, 0, 0, 0, 1, 1, 1, 4, 8);
-    b.pill(0.088, 0.12, '#5b3f2b', -0.15, 0.088, 0.04, Math.PI / 2, 0, 0, 1.05, 1, 0.95, 4, 8);
-
-    // Bone 2: legR (right trouser + rounded boot, hip pivot at 0.15, 0.42, 0)
-    b.setBone(2);
-    b.pill(0.085, 0.14, dark, 0.15, 0.29, 0, 0, 0, 0, 1, 1, 1, 4, 8);
-    b.pill(0.088, 0.12, '#5b3f2b', 0.15, 0.088, 0.04, Math.PI / 2, 0, 0, 1.05, 1, 0.95, 4, 8);
-
-    // Bone 3: armL (left sleeve + rounded mitten, shoulder pivot at -0.34, 0.88, 0)
-    b.setBone(3);
-    b.pill(0.075, 0.22, c, -0.36, 0.72, 0, 0, 0, 0.16, 1, 1, 1, 4, 8);
-    b.ball(0.088, '#ffe0bd', -0.39, 0.54, 0.02, 1, 1.05, 1, 8, 6);
-
-    // Bone 4: armR (right sleeve + rounded mitten, shoulder pivot at 0.34, 0.88, 0)
-    b.setBone(4);
-    b.pill(0.075, 0.22, c, 0.36, 0.72, 0, 0, 0, -0.16, 1, 1, 1, 4, 8);
-    b.ball(0.088, '#ffe0bd', 0.39, 0.54, 0.02, 1, 1.05, 1, 8, 6);
-
-    // Bone 5: scarf (fluttering coral-red scarf tail, pivot at 0.16, 0.94, -0.16)
-    b.setBone(5);
-    b.pill(0.055, 0.26, '#ff5a4f', 0.17, 0.88, -0.32, 1.25, 0.15, 0, 1.25, 1, 0.55, 4, 8);
-    b.pill(0.048, 0.14, '#ff7763', 0.19, 0.82, -0.52, 1.18, 0.22, 0, 1.15, 1, 0.5, 4, 8);
-  } else if (kind === 'hero') {
-    b.box(0.53, 0.56, 0.42, c, 0, 0.63, 0);
-    b.box(0.83, 0.58, 0.57, c, 0, 1.19, 0);
-    b.box(0.64, 0.29, 0.06, '#153649', 0, 1.23, 0.302);
-    b.box(0.1, 0.14, 0.04, '#d8ffff', -0.18, 1.24, 0.335);
-    b.box(0.1, 0.14, 0.04, '#d8ffff', 0.18, 1.24, 0.335);
-    b.ball(0.12, c, -0.4, 0.7, 0);
-    b.ball(0.12, c, 0.4, 0.7, 0);
-    b.box(0.18, 0.24, 0.28, '#264650', -0.17, 0.19, 0.03);
-    b.box(0.18, 0.24, 0.28, '#264650', 0.17, 0.19, 0.03);
-    b.cyl(0.025, 0.025, 0.2, 6, c, 0, 1.58, 0);
-    b.ball(0.07, '#d9ffff', 0, 1.71, 0);
-  } else if (kind === 'npc') {
+  if (kind === 'npc') {
     // Adorable rounded Chibi Bunny Friend
     const bellyCol = '#fff6f8';
     const innerEarCol = '#ffb3cb';
@@ -883,8 +814,17 @@ export function buildMergedToyGeometry(kind, color, extraKey) {
     b.cone(0.78, 1.4, 7, c, 0, 1.9, 0);
     b.cone(0.55, 1.2, 7, '#62c99e', 0, 2.45, 0);
   } else if (kind === 'crystal') {
-    b.oct(0.43, c, 0, 0.8, 0, 0.73, 1.35, 0.73);
-    b.oct(0.2, light, -0.24, 0.42, 0.12, 0.65, 1.15, 0.65, 0.2, 0.4, 0.25);
+    // Sculpted multi-shard arcane crystal cluster + brass collar (grounded minY >= 0)
+    b.cyl(0.28, 0.34, 0.14, 8, '#8a6b48', 0, 0.07, 0);
+    b.torus(0.26, 0.035, '#ffd770', 0, 0.13, 0, Math.PI / 2, 0, 0);
+    // Tall primary 6-sided spire
+    b.cyl(0.16, 0.24, 0.78, 6, c, 0, 0.52, 0);
+    b.cone(0.16, 0.38, 6, light, 0, 1.1, 0);
+    // Flanking angled crystal shards
+    b.cyl(0.08, 0.14, 0.46, 6, light, -0.22, 0.38, 0.08, 0.18, 0.2, 0.34);
+    b.cone(0.08, 0.22, 6, '#e6ffff', -0.32, 0.68, 0.14, 0.18, 0.2, 0.34);
+    b.cyl(0.07, 0.12, 0.40, 6, dark, 0.21, 0.34, -0.09, -0.2, -0.3, -0.32);
+    b.cone(0.07, 0.20, 6, light, 0.30, 0.60, -0.15, -0.2, -0.3, -0.32);
   } else if (kind === 'slime') {
     b.ball(0.58, c, 0, 0.46, 0, 1, 0.78, 1, 14, 10);
     b.ball(0.075, '#252844', -0.2, 0.56, 0.47);
@@ -952,9 +892,21 @@ export function buildMergedToyGeometry(kind, color, extraKey) {
     b.box(1.62, 0.12, 0.88, '#263847', 0, 0.06, 0);
     b.cone(0.18, 0.4, 3, '#164655', 0, 0.38, 0, 0, 0, -Math.PI / 2);
   } else if (kind === 'coin') {
-    b.cyl(0.42, 0.42, 0.11, 14, c, 0, 0.58, 0, Math.PI / 2, 0, 0);
-    b.cyl(0.3, 0.3, 0.14, 12, light, 0, 0.58, 0, Math.PI / 2, 0, 0);
-    b.box(0.11, 0.26, 0.16, dark, 0, 0.58, 0);
+    // Thick rimmed beveled Star Medallion
+    b.torus(0.39, 0.068, '#ffcf48', 0, 0.58, 0, 0, 0, 0);
+    b.cyl(0.37, 0.37, 0.10, 18, c, 0, 0.58, 0, Math.PI / 2, 0, 0);
+    b.cyl(0.28, 0.28, 0.125, 16, light, 0, 0.58, 0, Math.PI / 2, 0, 0);
+    const medStar = new THREE.Shape();
+    for (let i = 0; i < 10; i++) {
+      const r = i % 2 === 0 ? 0.21 : 0.095;
+      const a = (i * Math.PI) / 5 + Math.PI / 2;
+      const mx = Math.cos(a) * r;
+      const my = Math.sin(a) * r;
+      if (i === 0) medStar.moveTo(mx, my);
+      else medStar.lineTo(mx, my);
+    }
+    medStar.closePath();
+    b.extrude(medStar, { depth: 0.15, bevelEnabled: true, bevelThickness: 0.018, bevelSize: 0.015, bevelSegments: 1, steps: 1 }, '#fff4b8', 0, 0.58, -0.075);
   } else if (kind === 'heart') {
     const hs = new THREE.Shape();
     hs.moveTo(0, -0.35);
@@ -1131,7 +1083,8 @@ export function buildMergedToyGeometry(kind, color, extraKey) {
     const tier = clamp(Number(extraKey) || 1, 1, MERGE_LADDER.length);
     const fc = FRUIT_COLORS[tier - 1] || c;
     const rad = 0.28 + tier * 0.055;
-    b.ball(rad, fc, 0, rad + 0.02, 0, 1.02, tier === 9 ? 1.22 : 0.96, 1.02, 14, 10);
+    b.ball(rad, fc, 0, rad + 0.02, 0, 1.04, tier === 9 ? 1.22 : 0.94, 1.04, 14, 10);
+    b.ball(rad * 0.42, tintHex(fc, 1.28), rad * 0.24, rad * 1.28, rad * 0.26, 0.9, 0.7, 0.9, 8, 6);
     if (tier === 9) {
       // Pineapple leafy crown
       for (let i = 0; i < 5; i++) {
@@ -1139,8 +1092,12 @@ export function buildMergedToyGeometry(kind, color, extraKey) {
         b.cone(0.12, 0.45, 5, '#4ac47b', Math.cos(a) * 0.14, rad * 2.18, Math.sin(a) * 0.14, Math.sin(a) * 0.35, 0, -Math.cos(a) * 0.35);
       }
     } else {
-      b.cyl(0.03, 0.035, 0.2, 6, '#7a5233', 0, rad * 2 + 0.06, 0, 0, 0, 0.15);
-      b.box(0.22, 0.04, 0.12, '#5ad17c', 0.12, rad * 2 + 0.08, 0, 0.2, 0, 0.3);
+      b.pill(0.028, 0.16, '#7a5233', -0.02, rad * 2 + 0.07, 0, 0, 0, 0.22, 1, 1, 1, 4, 6);
+      const leaf = new THREE.Shape();
+      leaf.moveTo(0, 0);
+      leaf.quadraticCurveTo(0.12, 0.09, 0.25, 0.02);
+      leaf.quadraticCurveTo(0.12, -0.06, 0, 0);
+      b.extrude(leaf, { depth: 0.02, bevelEnabled: false, steps: 1 }, '#5ad17c', 0.02, rad * 2 + 0.09, -0.01, 0.25, 0.15, 0.28);
     }
   } else if (kind === 'house') {
     b.box(1.9, 1.35, 1.7, '#f2e8d5', 0, 0.675, 0); // walls
@@ -1161,9 +1118,10 @@ export function buildMergedToyGeometry(kind, color, extraKey) {
     b.ball(0.48, c, 0, 0.48, 0, 1, 1, 1, 14, 10);
     b.torus(0.47, 0.055, '#fff8e6', 0, 0.48, 0, Math.PI / 2, 0, 0);
   } else if (kind === 'star') {
+    // Chunky beveled 5-pointed golden Power Star with luminous inner core
     const st = new THREE.Shape();
     for (let i = 0; i < 10; i++) {
-      const r = i % 2 === 0 ? 0.52 : 0.23;
+      const r = i % 2 === 0 ? 0.56 : 0.25;
       const a = (i * Math.PI) / 5 + Math.PI / 2;
       const x = Math.cos(a) * r;
       const y = Math.sin(a) * r;
@@ -1171,7 +1129,18 @@ export function buildMergedToyGeometry(kind, color, extraKey) {
       else st.lineTo(x, y);
     }
     st.closePath();
-    b.extrude(st, { depth: 0.16, bevelEnabled: true, bevelThickness: 0.06, bevelSize: 0.05, bevelSegments: 1, steps: 1 }, c, 0, 0.72, -0.08);
+    b.extrude(st, { depth: 0.18, bevelEnabled: true, bevelThickness: 0.075, bevelSize: 0.055, bevelSegments: 2, steps: 1 }, c, 0, 0.72, -0.09);
+    const core = new THREE.Shape();
+    for (let i = 0; i < 10; i++) {
+      const r = i % 2 === 0 ? 0.29 : 0.13;
+      const a = (i * Math.PI) / 5 + Math.PI / 2;
+      const x = Math.cos(a) * r;
+      const y = Math.sin(a) * r;
+      if (i === 0) core.moveTo(x, y);
+      else core.lineTo(x, y);
+    }
+    core.closePath();
+    b.extrude(core, { depth: 0.26, bevelEnabled: true, bevelThickness: 0.035, bevelSize: 0.025, bevelSegments: 1, steps: 1 }, '#fff7cf', 0, 0.72, -0.13);
   } else if (kind === 'voxel') {
     // Fallback miniature voxel cube stack when no voxel assetId is linked yet
     b.box(0.5, 0.5, 0.5, c, -0.22, 0.25, 0);
@@ -1198,30 +1167,6 @@ export function buildMergedToyGeometry(kind, color, extraKey) {
     b.pill(0.072, 0.14, dark, -0.16, 0.14, -0.2, 0, 0, 0, 1, 1, 1.1, 4, 8);
     b.pill(0.072, 0.14, dark, 0.16, 0.14, -0.2, 0, 0, 0, 1, 1, 1.1, 4, 8);
     b.pill(0.055, 0.2, light, 0, 0.58, -0.36, -0.68, 0, 0, 1, 1, 1, 4, 7); // cute tail
-  } else if (kind === 'knight') {
-    // Chibi armored knight with domed helmet, sweeping plume & rounded pauldrons
-    b.cyl(0.24, 0.32, 0.52, 10, c, 0, 0.62, 0); // tapered cuirass
-    b.torus(0.29, 0.05, '#ffd257', 0, 0.44, 0, Math.PI / 2, 0, 0); // gold belt
-    b.ball(0.32, '#cfdce6', 0, 1.16, 0, 1.02, 0.98, 1.02, 14, 10); // domed helm
-    b.pill(0.068, 0.26, '#1e2736', 0, 1.14, 0.29, 0, 0, Math.PI / 2, 1, 1, 0.55, 4, 8); // visor
-    b.ball(0.036, '#64f4ff', -0.09, 1.14, 0.328, 1.1, 0.85, 0.6, 6, 5);
-    b.ball(0.036, '#64f4ff', 0.09, 1.14, 0.328, 1.1, 0.85, 0.6, 6, 5);
-    // Sweeping red feather plume crest
-    const plume = new THREE.Shape();
-    plume.moveTo(0, 0);
-    plume.quadraticCurveTo(0.2, 0.22, 0.48, 0.1);
-    plume.quadraticCurveTo(0.32, -0.06, 0.04, -0.08);
-    plume.closePath();
-    b.extrude(plume, { depth: 0.07, bevelEnabled: true, bevelThickness: 0.02, bevelSize: 0.02, bevelSegments: 1, steps: 1 }, '#ff596c', -0.035, 1.46, 0.12, 0, -Math.PI / 2, 0);
-    b.dome(0.145, '#b8cad6', -0.34, 0.82, 0, 0, 0, 0.38, 1, 0.9, 1, 10, 6);
-    b.dome(0.145, '#b8cad6', 0.34, 0.82, 0, 0, 0, -0.38, 1, 0.9, 1, 10, 6);
-    b.pill(0.072, 0.2, '#b8cad6', -0.36, 0.66, 0, 0, 0, 0.14, 1, 1, 1, 4, 8);
-    b.pill(0.072, 0.2, '#b8cad6', 0.36, 0.66, 0, 0, 0, -0.14, 1, 1, 1, 4, 8);
-    // Greave thighs + rounded grounded boots (minY = 0)
-    b.pill(0.082, 0.16, dark, -0.16, 0.27, 0, 0, 0, 0, 1, 1, 1, 4, 8);
-    b.pill(0.082, 0.16, dark, 0.16, 0.27, 0, 0, 0, 0, 1, 1, 1, 4, 8);
-    b.pill(0.092, 0.12, '#4c5b6e', -0.16, 0.09, 0.035, Math.PI / 2, 0, 0, 1, 1, 0.92, 4, 8);
-    b.pill(0.092, 0.12, '#4c5b6e', 0.16, 0.09, 0.035, Math.PI / 2, 0, 0, 1, 1, 0.92, 4, 8);
   } else if (kind === 'barrel') {
     b.cyl(0.42, 0.48, 0.48, 10, c, 0, 0.24, 0);
     b.cyl(0.48, 0.42, 0.48, 10, c, 0, 0.72, 0);
@@ -1990,8 +1935,8 @@ export function makeToyMesh(o, assets, opts) {
   } else if (o.kind === 'creature') {
     const asset = list.find((a) => a.id === o.assetId && a.kind === 'creature') || null;
     attachCreatureToGroup(g, o, asset, { onMaterial: onMaterial });
-  } else if (o.kind === 'explorer') {
-    const geo = buildMergedToyGeometry('explorer', c, '');
+  } else if (hasBakedAvatarKind(o.kind)) {
+    const geo = buildMergedToyGeometry(o.kind, c, '');
     retainToyGeometry(geo);
     let mat;
     if (typeof options.getMaterial === 'function') {
@@ -2000,39 +1945,24 @@ export function makeToyMesh(o, assets, opts) {
       mat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.76, metalness: 0.04, vertexColors: true });
       if (onMaterial) onMaterial(mat, isOccluder);
     }
-    const body = new THREE.Bone();
-    body.name = 'body';
-    body.position.set(0, 0.56, 0);
-    body.userData.restPos = [0, 0.56, 0];
-
-    const legL = new THREE.Bone();
-    legL.name = 'legL';
-    legL.position.set(-0.15, -0.14, 0);
-    legL.userData.restPos = [-0.15, -0.14, 0];
+    const pv = getBakedAvatarPivots(o.kind);
+    const makeLimbBone = (name, p) => {
+      const bn = new THREE.Bone();
+      bn.name = name;
+      bn.position.set(p[0], p[1], p[2]);
+      bn.userData.restPos = [p[0], p[1], p[2]];
+      return bn;
+    };
+    const body = makeLimbBone('body', pv[0]);
+    const legL = makeLimbBone('legL', pv[1]);
+    const legR = makeLimbBone('legR', pv[2]);
+    const armL = makeLimbBone('armL', pv[3]);
+    const armR = makeLimbBone('armR', pv[4]);
+    const scarf = makeLimbBone('scarf', pv[5]);
     body.add(legL);
-
-    const legR = new THREE.Bone();
-    legR.name = 'legR';
-    legR.position.set(0.15, -0.14, 0);
-    legR.userData.restPos = [0.15, -0.14, 0];
     body.add(legR);
-
-    const armL = new THREE.Bone();
-    armL.name = 'armL';
-    armL.position.set(-0.34, 0.32, 0);
-    armL.userData.restPos = [-0.34, 0.32, 0];
     body.add(armL);
-
-    const armR = new THREE.Bone();
-    armR.name = 'armR';
-    armR.position.set(0.34, 0.32, 0);
-    armR.userData.restPos = [0.34, 0.32, 0];
     body.add(armR);
-
-    const scarf = new THREE.Bone();
-    scarf.name = 'scarf';
-    scarf.position.set(0.16, 0.38, -0.16);
-    scarf.userData.restPos = [0.16, 0.38, -0.16];
     body.add(scarf);
 
     const mesh = new THREE.SkinnedMesh(geo, mat);
@@ -2226,12 +2156,14 @@ export function buildViewmodelGroup(onMaterial, aspect) {
 
   const computeLayout = (ar) => {
     const safeAr = Number.isFinite(ar) && ar > 0 ? ar : 1.33;
-    const rx = clamp(safeAr * 0.054, 0.031, 0.094);
-    const handScale = 0.122 * clamp(0.72 + safeAr * 0.28, 0.85, 1.0);
-    const spellY = safeAr < 0.85 ? -0.055 : -0.048;
-    return { rx, handScale, swordY: -0.048, spellY, restZ: -0.155 };
+    const rx = clamp(safeAr * 0.058, 0.034, 0.100);
+    const handScale = 0.120 * clamp(0.72 + safeAr * 0.28, 0.85, 1.0);
+    const spellY = safeAr < 0.85 ? -0.058 : -0.052;
+    return { rx, handScale, swordY: -0.056, spellY, restZ: -0.155 };
   };
   const init = computeLayout(aspect);
+  const swordRestRot = [-0.22, -0.18, 0.14];
+  const spellRestRot = [-0.10, 0.16, -0.08];
 
   // Right-hand Sword + sculpted CROGUEL 3D arm gripping the hilt cleanly
   const swordGeo = buildStarlightRuneBladeGeometry();
@@ -2264,7 +2196,7 @@ export function buildViewmodelGroup(onMaterial, aspect) {
   vmSword.name = 'vmSword';
   vmSword.position.set(init.rx, init.swordY, init.restZ);
   vmSword.scale.setScalar(init.handScale);
-  vmSword.rotation.set(-0.3, -0.22, 0.16);
+  vmSword.rotation.set(swordRestRot[0], swordRestRot[1], swordRestRot[2]);
   vmSword.add(swordMesh);
   vmSword.add(rightHandMesh);
   vmSword.userData.defaultHand = rightHandMesh;
@@ -2318,6 +2250,7 @@ export function buildViewmodelGroup(onMaterial, aspect) {
   vmSpell.name = 'vmSpell';
   vmSpell.position.set(-init.rx, init.spellY, init.restZ);
   vmSpell.scale.setScalar(init.handScale);
+  vmSpell.rotation.set(spellRestRot[0], spellRestRot[1], spellRestRot[2]);
   vmSpell.add(handMesh);
   vmSpell.add(spellOrb);
   vmSpell.add(spellRing);
@@ -2342,6 +2275,8 @@ export function buildViewmodelGroup(onMaterial, aspect) {
     spellRingMat: ringMat,
     swordRest: [init.rx, init.swordY, init.restZ],
     spellRest: [-init.rx, init.spellY, init.restZ],
+    swordRestRot: swordRestRot.slice(),
+    spellRestRot: spellRestRot.slice(),
   };
   root.setAspect = (nextAspect) => {
     const lay = computeLayout(nextAspect);

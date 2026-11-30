@@ -32,7 +32,7 @@ import {
   planetStep,
   expMapFlatToPlanet,
 } from '../src/world-geo.js';
-import { TerrainIndex } from '../src/terrain.js';
+import { TerrainIndex, normalizeMap } from '../src/terrain.js';
 import { makeProject, validateProject, object } from '../src/model.js';
 import { Simulation } from '../src/simulation.js';
 import { TEMPLATES, makeProject as makeStarterProject } from '../src/starters.js';
@@ -41,6 +41,8 @@ import { SkyDome } from '../src/sky.js';
 import { buildClayMeshData, createClayVolume } from '../src/forge/clay-engine.js';
 import { buildCroguelHandGeometry } from '../src/croguel-hands.js';
 import { buildViewmodelGroup, setViewmodelCustomHand, disposeViewmodel } from '../src/models3d.js';
+import { buildBakedAvatarGeometry, getBakedAvatarPivots, hasBakedAvatarKind } from '../src/baked-avatars.js';
+import { makeDefaultFlipnote } from '../src/forge/flipnote-canvas.js';
 import { createMocapEngine } from '../src/forge/mocap-engine.js';
 import { buildFallbackRigPreset } from '../src/forge/creature-forge.js';
 
@@ -495,4 +497,75 @@ test('Phase 2 v3.2 regressions: CROGUEL hands, custom hand swap, sparse textures
   const plat = makeStarterProject('platformer', 'en');
   assert.equal(plat.scenes[0].map.width, 40);
   assert.equal(plat.world.style, 'retro64');
+});
+
+test('v3.3 regressions: rotated flat conveyor push, grandprix boost directions, planetfolk nebula + stars, calm 2fps flipnote & baked game avatars', () => {
+  // 1. normalizeMap preserves rot ONLY for flat conveyor tiles, strips rot from normal flat tiles
+  const norm = normalizeMap({
+    width: 16,
+    depth: 16,
+    tiles: [
+      { x: 0, z: 0, tile: 'conveyor', rot: 1 },
+      { x: 1, z: 0, tile: 'conveyor', rot: 0 },
+      { x: 2, z: 0, tile: 'stone', rot: 2 },
+    ],
+    blocks: [],
+  });
+  assert.equal(norm.tiles[0].rot, 1, 'flat conveyor rot=1 preserved');
+  assert.equal('rot' in norm.tiles[1], false, 'conveyor rot=0 stays omitted/sparse');
+  assert.equal('rot' in norm.tiles[2], false, 'non-conveyor flat tile does not keep rot');
+
+  // 2. TerrainIndex.support returns tileRot and Simulation pushes East (+X) on flat conveyor rot=1
+  const pushProj = makeProject('blank');
+  pushProj.scenes[0].map = normalizeMap({
+    width: 16,
+    depth: 16,
+    base: true,
+    tileset: 'grass',
+    tiles: [{ x: 0, z: 0, tile: 'conveyor', rot: 1 }],
+    blocks: [],
+  });
+  pushProj.scenes[0].objects = [object('explorer', 0.5, 0.5, { behaviors: [{ type: 'control', speed: 4 }] })];
+  const idx = new TerrainIndex(pushProj.scenes[0]);
+  assert.equal(idx.support(0.5, 0.5, 0).tileRot, 1);
+  const sim = new Simulation(pushProj);
+  for (let i = 0; i < 30; i++) sim.update(1 / 60, {});
+  assert.ok(sim.player.x > 0.75, 'flat rotated conveyor rot=1 pushes player East (+X)');
+  assert.ok(Math.abs(sim.player.z - 0.5) < 0.05, 'flat rotated conveyor rot=1 does not drift Z');
+
+  // 3. grandprix boost strip orientations (West=0/-Z, North=1/+X, South=3/-X)
+  const gp = makeStarterProject('grandprix', 'en');
+  const gpTiles = gp.scenes[0].map.tiles;
+  const westCell = gpTiles.find((t) => t.tile === 'conveyor' && t.x === -19 && t.z === 1);
+  const northCell = gpTiles.find((t) => t.tile === 'conveyor' && t.z === -13 && t.x === 1);
+  const southCell = gpTiles.find((t) => t.tile === 'conveyor' && t.z === 13 && t.x === -1);
+  assert.ok(westCell && !westCell.rot, 'West straight boost points North (-Z / rot 0)');
+  assert.ok(northCell && northCell.rot === 1, 'North straight boost points East (+X / rot 1)');
+  assert.ok(southCell && southCell.rot === 3, 'South straight boost points West (-X / rot 3)');
+
+  // 4. planetfolk uses cosmic nebula skybox & golden Power Star pickups
+  const pf = makeStarterProject('planetfolk', 'zh-CN');
+  assert.equal(pf.world.skybox, 'nebula');
+  const pfStars = pf.scenes[0].objects.filter((o) => o.kind === 'star');
+  assert.ok(pfStars.length >= 5, 'planetfolk has 5 golden Power Star pickups');
+
+  // 5. Flipnote default fps calmed to 2 fps
+  assert.equal(makeDefaultFlipnote('mochi', 64).fps, 2);
+
+  // 6. Baked Planetfolk & MASQUE avatars validate cleanly with 0 NaNs, grounded minY, and 6-bone pivots
+  for (const kind of ['explorer', 'knight', 'hero']) {
+    assert.equal(hasBakedAvatarKind(kind), true);
+    const pivots = getBakedAvatarPivots(kind);
+    assert.equal(pivots.length, 6);
+    const geo = buildBakedAvatarGeometry(kind, '#45b891');
+    const pos = geo.getAttribute('position');
+    const idxAttr = geo.getIndex();
+    assert.ok(pos && pos.count >= 500 && idxAttr && idxAttr.count >= 1000);
+    for (let i = 0; i < pos.array.length; i++) {
+      assert.ok(Number.isFinite(pos.array[i]), `${kind} vertex finite`);
+    }
+    geo.computeBoundingBox();
+    assert.ok(geo.boundingBox.min.y >= -0.02, `${kind} grounded minY=${geo.boundingBox.min.y}`);
+    geo.dispose();
+  }
 });

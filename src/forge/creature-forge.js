@@ -535,7 +535,7 @@ function makeFallbackFlipnoteStrip(size) {
       width: fw * frames,
       height: fw,
       frames: frames,
-      fps: 6,
+      fps: 2,
       frameWidth: fw,
       frameHeight: fw,
       projection: 'face',
@@ -580,7 +580,7 @@ function makeFallbackFlipnoteStrip(size) {
     width: fw * frames,
     height: fw,
     frames: frames,
-    fps: 6,
+    fps: 2,
     frameWidth: fw,
     frameHeight: fw,
     projection: 'face',
@@ -1199,10 +1199,10 @@ export function openCreatureForge(ctx) {
         return clamp(Math.floor(flipDoc.activeFrame), 0, total - 1);
       }
     }
-    const fps = clamp(Number(flipBaked && flipBaked.fps) || 6, 1, 24);
+    const fps = clamp(Number(flipBaked && flipBaked.fps) || 2, 1, 24);
     const exprs = (flipBaked && flipBaked.expressions) || {};
     let expr = activeExpression;
-    if (expr === 'neutral' && exprs.blink && (Math.floor(tSec * 2) % 7 === 0)) {
+    if (expr === 'neutral' && exprs.blink && (tSec % 3.5) > 3.22) {
       expr = 'blink';
     }
     const range = exprs[expr];
@@ -2014,7 +2014,7 @@ export function openCreatureForge(ctx) {
         width: 64,
         height: 64,
         frames: 1,
-        fps: 6,
+        fps: 2,
         frameWidth: 64,
         frameHeight: 64,
         projection: projection,
@@ -2766,7 +2766,7 @@ export function openCreatureForge(ctx) {
         width: Number(flipBaked.width) || 256,
         height: Number(flipBaked.height) || 64,
         frames: clamp(Number(flipBaked.frames) || 1, 1, FORGE_LIMITS.maxFlipFrames),
-        fps: clamp(Number(flipBaked.fps) || 6, 1, 24),
+        fps: clamp(Number(flipBaked.fps) || 2, 1, 24),
         frameWidth: Number(flipBaked.frameWidth || flipBaked.size) || 64,
         frameHeight: Number(flipBaked.frameHeight || flipBaked.size || flipBaked.height) || 64,
         projection: projection,

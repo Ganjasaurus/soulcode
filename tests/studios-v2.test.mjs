@@ -249,6 +249,8 @@ test('starters.js builds all 16 bilingual starters and preserves all v1 regressi
       assert.deepEqual(enProj.world, { backdropAssetId: '', skybox: 'aurora', hurt: 'knockback' }, 'arcane starter uses aurora skybox and knockback');
     } else if (id === 'grandprix') {
       assert.deepEqual(enProj.world, { backdropAssetId: '', skybox: 'sunset' }, 'grandprix starter uses sunset skybox');
+    } else if (id === 'planetfolk') {
+      assert.deepEqual(enProj.world, { backdropAssetId: '', skybox: 'nebula' }, 'planetfolk starter uses cosmic nebula skybox');
     } else {
       assert.deepEqual(enProj.world, { backdropAssetId: '' }, `sparse world required for ${id}`);
     }

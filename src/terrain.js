@@ -156,7 +156,12 @@ export function normalizeMap(value, theme = 'forest') {
     if (!t) continue;
     const x = Math.floor(number(t.x, 0, minX, maxX));
     const z = Math.floor(number(t.z, 0, minZ, maxZ));
-    if (TILESETS[t.tile] || t.tile === 'void') cells.set(x + ',' + z, { x, z, tile: t.tile });
+    if (TILESETS[t.tile] || t.tile === 'void') {
+      const entry = { x, z, tile: t.tile };
+      const rot = Math.floor(number(t.rot, 0, 0, 3));
+      if (t.tile === 'conveyor' && rot) entry.rot = rot;
+      cells.set(x + ',' + z, entry);
+    }
   }
   for (const b of (Array.isArray(m.blocks) ? m.blocks : []).slice(0, MAX_BLOCKS)) {
     if (!b) continue;
@@ -454,6 +459,13 @@ export class TerrainIndex {
     this.columns = new Map();
     this.planetBuckets = this.isPlanet ? new Map() : null;
     this.tiles = new Map((this.map.tiles || []).map(t => [t.x + ',' + t.z, t.tile]));
+    this.tileRots = new Map();
+    for (const t of (this.map.tiles || [])) {
+      if (t && t.tile === 'conveyor') {
+        const rot = (Number(t.rot) || 0) & 3;
+        if (rot) this.tileRots.set(t.x + ',' + t.z, rot);
+      }
+    }
     for (const b of (this.map.blocks || [])) this.add(b);
     this.lastChecks = 0;
     this.version = 0;
@@ -579,14 +591,26 @@ export class TerrainIndex {
     return undefined;
   }
 
-  setTile(x, z, tile) {
+  tileRotAt(x, z) {
+    if (!this.tileRots) return 0;
+    const key = Math.floor(x) + ',' + Math.floor(z);
+    return this.tileRots.get(key) || 0;
+  }
+
+  setTile(x, z, tile, rot = 0) {
     const ix = Math.floor(x);
     const iz = Math.floor(z);
     const key = ix + ',' + iz;
     if (tile === null || tile === undefined || tile === 'auto') {
       this.tiles.delete(key);
+      if (this.tileRots) this.tileRots.delete(key);
     } else {
       this.tiles.set(key, tile);
+      if (this.tileRots) {
+        const cleanRot = tile === 'conveyor' ? ((Number(rot) || 0) & 3) : 0;
+        if (cleanRot) this.tileRots.set(key, cleanRot);
+        else this.tileRots.delete(key);
+      }
     }
     if (this.chunkStore) {
       const cx = Math.floor(ix / CHUNK_SIZE);
@@ -630,7 +654,8 @@ export class TerrainIndex {
       }
     }
     const tile = block ? block.tile : (this.tileAt(x, z) || this.map.tileset);
-    return { top, block, tile };
+    const tileRot = block ? ((Number(block.rot) || 0) & 3) : this.tileRotAt(x, z);
+    return { top, block, tile, tileRot };
   }
 
   floor(x, z, feet = 0, r = 0.28) {

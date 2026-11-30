@@ -57,6 +57,7 @@ const KIND_DEFAULTS = {
   bush: { en: 'Berry bush', zh: '浆果丛', color: '#53c28b', beh: [] },
   crystal: { en: 'Crystal', zh: '能量晶石', color: '#50e9e5', beh: ['collect', 'spin', 'bounce'] },
   coin: { en: 'Star coin', zh: '星币', color: '#ffd45c', beh: ['collect', 'spin'] },
+  star: { en: 'Power Star', zh: '星辉之星', color: '#ffd954', beh: ['collect', 'spin', 'bounce'] },
   heart: { en: 'Heart', zh: '爱心', color: '#ff7592', beh: ['heal', 'bounce'] },
   key: { en: 'Golden key', zh: '金钥匙', color: '#ffd859', beh: ['key', 'spin'] },
   door: { en: 'Ancient gate', zh: '古老石门', color: '#c9935b', beh: ['door', 'solid'] },
@@ -381,9 +382,14 @@ export function makeProject(type = 'quest', lang = 'en') {
     // 6 trees -> 11 objects
     [[-8.5, -1.5, 1.25], [-9.2, 4.6, 1.05], [-3.5, -6.8, 1.15], [8.2, -1.2, 1.2], [9.0, 4.2, 0.95], [3.2, -7.2, 1.0]]
       .forEach(([x, z, scale]) => objs.push(makeObj('tree', x, z, { y: hy(x, z), scale }, isZh)));
-    // 5 crystals -> 16 objects
-    [[-0.8, 1.2], [1.2, -0.8], [3.0, -2.5], [4.8, -4.2], [-4.2, 0.6]]
-      .forEach(([x, z]) => objs.push(makeObj('crystal', x, z, { y: hy(x, z) }, isZh)));
+    // 5 varied pickups (2 crystals, 2 stars, 1 medallion coin) -> 16 objects (23 total)
+    [
+      [-0.8, 1.2, 'crystal', undefined],
+      [1.2, -0.8, 'star', '#ffd954'],
+      [3.0, -2.5, 'coin', '#ffd15c'],
+      [4.8, -4.2, 'star', '#ffd954'],
+      [-4.2, 0.6, 'crystal', undefined],
+    ].forEach(([x, z, kind, col]) => objs.push(makeObj(kind, x, z, col ? { y: hy(x, z), color: col } : { y: hy(x, z) }, isZh)));
     // 3 rocks -> 19 objects
     [[-5.8, 4.2, 0.95], [6.2, -2.2, 0.75], [-0.6, -5.2, 0.7]]
       .forEach(([x, z, scale]) => objs.push(makeObj('rock', x, z, { y: hy(x, z), scale }, isZh)));
@@ -420,7 +426,7 @@ export function makeProject(type = 'quest', lang = 'en') {
         y: 1,
         behaviors: [{ type: 'control', speed: 4.2, enabled: true }, { type: 'jump', power: 8, enabled: true }],
       }, isZh),
-      ...[-12, -4, 5, 13].map((x, i) => makeObj('crystal', x, 0.5, { y: i % 2 ? 3 : 2 }, isZh)),
+      ...[-12, -4, 5, 13].map((x, i) => makeObj(i % 2 ? 'star' : 'coin', x, 0.5, { y: i % 2 ? 3 : 2, color: '#ffd954' }, isZh)),
       makeObj('portal', 17, 0.5, { y: 1 }, isZh),
     ], {}, isZh);
     s.map = Object.assign({}, defaultMap('forest'), { width: 40, depth: 8, base: false, decorated: false, blocks: [] });
@@ -1103,14 +1109,19 @@ export function makeProject(type = 'quest', lang = 'en') {
         const dist = Math.hypot(x - cx, z - cz);
         if (dist >= 4.2 && dist <= 9.2) {
           const isStartFinish = x <= -15 && x >= -23 && (z === -2 || z === -3);
-          const isBoost =
-            (Math.abs(z - 13) <= 1 && x >= -3 && x <= 1) ||
-            (Math.abs(z + 13) <= 1 && x >= -1 && x <= 3) ||
-            (Math.abs(x + 19) <= 1 && z >= 0 && z <= 2);
+          const isWestBoost = Math.abs(x + 19) <= 1 && z >= 0 && z <= 2;
+          const isNorthBoost = Math.abs(z + 13) <= 1 && x >= -1 && x <= 3;
+          const isSouthBoost = Math.abs(z - 13) <= 1 && x >= -3 && x <= 1;
           if (isStartFinish) {
             map.tiles.push({ x, z, tile: ((x + z) & 1) === 0 ? 'brick' : 'stone' });
+          } else if (isWestBoost) {
+            map.tiles.push({ x, z, tile: 'conveyor' });
+          } else if (isNorthBoost) {
+            map.tiles.push({ x, z, tile: 'conveyor', rot: 1 });
+          } else if (isSouthBoost) {
+            map.tiles.push({ x, z, tile: 'conveyor', rot: 3 });
           } else {
-            map.tiles.push({ x, z, tile: isBoost ? 'conveyor' : 'stone' });
+            map.tiles.push({ x, z, tile: 'stone' });
           }
         } else {
           // Corner 1 (NW: x <= -12, z <= -6) & Corner 2 (NE: x >= 12, z <= -6) red/white apex & exit kerbs
@@ -1215,8 +1226,9 @@ export function makeProject(type = 'quest', lang = 'en') {
     }, isZh);
     p.scenes = [s];
   } else if (genre === 'planetfolk') {
-    // Tiny Planetfolk: walkable 3D Cube-Sphere globe (radius 18, res 24) with radial gravity & Mochi!
+    // Tiny Planetfolk: walkable 3D Cube-Sphere globe (radius 18, res 24) with cosmic Nebula skybox, radial gravity & Mochi!
     p.camera = cameraDefaults('third');
+    p.world = { backdropAssetId: '', skybox: 'nebula' };
     p.controls = { layout: 'joystick' };
     p.music = 'theme:meadow';
     p.rules.lives = 5;
@@ -1283,8 +1295,8 @@ export function makeProject(type = 'quest', lang = 'en') {
           speaker: mochiAsset.name,
           voice: { style: 'cozy', pitch: 1.28 },
           text: isZh
-            ? '噗啾~ 我刚刚滚过赤道，看到小星球南极藏着一座闪闪发光的星门呢！集齐五颗能量晶石一起去看看吧！'
-            : 'Puchu~ I rolled past the equator and spotted a shimmering Star Gate tucked down at the South Pole! Gather all five crystals to open it!',
+            ? '噗啾~ 我刚刚滚过赤道，看到小星球南极藏着一座闪闪发光的星门呢！集齐五颗星辉之星一起去看看吧！'
+            : 'Puchu~ I rolled past the equator and spotted a shimmering Star Gate tucked down at the South Pole! Gather all five Power Stars to open it!',
           choices: [
             {
               id: 'pat_mochi',
@@ -1335,8 +1347,8 @@ export function makeProject(type = 'quest', lang = 'en') {
           speaker: isZh ? '星球的守望者' : 'Star Keeper',
           voice: { style: 'bell', pitch: 1.1 },
           text: isZh
-            ? '五颗能量晶石散落在赤道与南北两岸，全部收集后，小星球底端的南极星门就会为你敞开！'
-            : 'Five glowing crystals rest along the equator and hemispheres — gather them all to awaken the Star Gate at the South Pole!',
+            ? '五颗星辉之星散落在赤道与南北两岸，全部收集后，小星球底端的南极星门就会为你敞开！'
+            : 'Five golden Power Stars rest along the equator and hemispheres — gather them all to awaken the Star Gate at the South Pole!',
           choices: [
             {
               id: 'where_gate',
@@ -1364,16 +1376,20 @@ export function makeProject(type = 'quest', lang = 'en') {
       objs.push(makeObj('house', pt.x, pt.z, { y: pt.y, color, scale: 1.15 }, isZh));
     });
 
-    // 5 crystals around North, Equator, and Southern Hemisphere!
+    // 5 golden Power Stars around North, Equator, and Southern Hemisphere!
     [
       [0.35, 0.85, -0.38],
       [0.88, 0.25, 0.4],
       [-0.85, 0.2, 0.48],
       [0.45, -0.72, 0.52],
       [-0.48, -0.68, -0.55],
-    ].forEach(([dx, dy, dz]) => {
+    ].forEach(([dx, dy, dz], idx) => {
       const pt = onGlobe(dx, dy, dz);
-      objs.push(makeObj('crystal', pt.x, pt.z, { y: pt.y }, isZh));
+      objs.push(makeObj('star', pt.x, pt.z, {
+        y: pt.y,
+        color: '#ffd954',
+        name: isZh ? ('星辉之星 ' + (idx + 1)) : ('Power Star ' + (idx + 1)),
+      }, isZh));
     });
 
     // Pines & moonflowers dotting the little planet
@@ -1402,8 +1418,8 @@ export function makeProject(type = 'quest', lang = 'en') {
       story: {
         title: isZh ? '小小星球人' : 'Tiny Planetfolk',
         text: isZh
-          ? '欢迎来到属于你的袖珍 3D 星球！沿着球面无缝环游南北半球，收集五颗能量晶石开启底端的南极星门，还能在「地形」里亲手隆起山脉！'
-          : 'Welcome to your pocket 3D globe! Walk seamlessly around the sphere, gather five crystals to unlock the South Pole Star Gate, and sculpt hills right on the planet.',
+          ? '欢迎来到属于你的袖珍 3D 星球！置身璀璨银河星空之下，沿着球面无缝环游南北半球，收集五颗星辉之星开启底端的南极星门，还能在「地形」里亲手隆起山脉！'
+          : 'Welcome to your pocket 3D globe! Beneath a luminous cosmic starfield, walk seamlessly around the sphere, gather five Power Stars to unlock the South Pole Star Gate, and sculpt hills right on the planet.',
         choices: [{ text: isZh ? '环游星球！' : 'Roam the globe!', target: 'close' }],
       },
     }, isZh);
@@ -1459,13 +1475,13 @@ export function makeProject(type = 'quest', lang = 'en') {
         name: isZh ? '远行路牌' : 'Trail Sign',
       }, isZh),
       ...[
-        [4.5, -5.5],
-        [10.5, -12.0],
-        [18.0, -18.5],
-        [-8.5, -11.0],
-        [-16.0, -19.0],
-        [2.0, -24.0],
-      ].map(([x, z]) => makeObj('crystal', x, z, { y: hy(x, z) }, isZh)),
+        [4.5, -5.5, 'star', '#ffd954', null],
+        [10.5, -12.0, 'coin', '#ffd15c', null],
+        [18.0, -18.5, 'star', '#ffd954', null],
+        [-8.5, -11.0, 'fruit', '#ff7b8a', [makeBehavior('collect'), makeBehavior('spin'), makeBehavior('bounce')]],
+        [-16.0, -19.0, 'coin', '#ffd15c', null],
+        [2.0, -24.0, 'star', '#ffd954', null],
+      ].map(([x, z, kind, col, beh]) => makeObj(kind, x, z, beh ? { y: hy(x, z), color: col, behaviors: beh } : { y: hy(x, z), color: col }, isZh)),
       makeObj('portal', 0, -30.0, {
         y: hy(0, -30.0),
         vfx: { preset: 'sparkle', trigger: 'always' },
