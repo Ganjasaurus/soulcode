@@ -17,8 +17,10 @@ Base commit `2d46695`. Source locations refer to the fixed worktree. Regression 
 
 ## Verification
 
+The clean-worker failure at `tests/bridge-models.test.mjs:211` exposed a build input stored only in `dist/`, which AgentHub omits from transfers. The Safari file inputs now come from `src/index.html:29`. Both `npm test` (`package.json:9`) and the production build (`build.mjs:723`) copy the Web Studio HTML, CSS, favicon, fonts and licenses into `dist/` via `build.mjs:595`.
+
 - GARNET job 37144 ran the focused file against the archived `2d46695` source. Node reported `tests 16`, `pass 0`, `fail 16`, `skipped 0`.
 - OBSIDIAN ran only `node --test tests/v33-audit.test.mjs`. Node reported `tests 16`, `pass 16`, `fail 0`, `skipped 0`.
-- DIAMOND job 37143 ran `npm run build` followed by `npm test` in the synced worktree. The build produced Web Studio and the worker (1,243,055 bytes), single-thread (1,204,898 bytes) and debug (1,243,253 bytes) RedNote ZIPs. Node reported `tests 328`, `pass 328`, `fail 0`, `cancelled 0`, `skipped 0`. The job exited 0.
-
-The hub omits `dist/` from workspace transfers. The job restored the tracked HTML, CSS, favicon, fonts and license from the base commit before building. It used the original `rednote-kit` from DIAMOND's `C:\Cluster\repos\soulcode` checkout for the worker and single-thread package audits.
+- GARNET job 37162 reported `dist/index.html before npm test = False`. Plain `npm test` passed the Safari check and exited 0 with `tests 328`, `pass 327`, `fail 0`, `skipped 1`. The existing RedNote audit at `tests/rednote-platform.test.mjs:719` runs after its packages have been built.
+- DIAMOND job 37161 reported `dist before npm run build = False`. The build produced Web Studio and the worker (1,243,055 bytes), single-thread (1,204,898 bytes) and debug (1,243,253 bytes) RedNote ZIPs. With DIAMOND's existing `rednote-kit` available for the package audit, `npm test` exited 0 with `tests 328`, `pass 328`, `fail 0`, `cancelled 0`, `skipped 0`.
+- DIAMOND job 37164 rebuilt the release and passed all 328 tests. The tracked studio bundle, standalone player, player pack and RedNote ZIP in `dist/` match that job's artifacts by SHA-256.

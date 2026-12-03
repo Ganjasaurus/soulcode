@@ -14,6 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { Script } from 'node:vm';
 
 const repoRoot = resolve(import.meta.dirname || '.');
+const srcDir = resolve(repoRoot, 'src');
 const distDir = resolve(repoRoot, 'dist');
 const distRednoteDir = resolve(repoRoot, 'dist-rednote');
 const polyfillsPath = resolve(repoRoot, 'src', 'xhs-polyfills.js');
@@ -591,30 +592,18 @@ const CREDITS_JSON = JSON.stringify(
   2
 ) + '\n';
 
-function resolveFontSourcePath() {
-  const candidates = [
-    resolve(distDir, 'fonts', 'dm-sans.woff2'),
-    resolve(distDir, 'assets', 'dm-sans.woff2'),
-    resolve(repoRoot, 'src', 'fonts', 'dm-sans.woff2'),
-    resolve(repoRoot, 'src', 'assets', 'dm-sans.woff2'),
-  ];
-  return candidates.find((p) => existsSync(p)) || '';
-}
-
-function resolveFaviconSourcePath() {
-  const candidates = [
-    resolve(distDir, 'favicon.svg'),
-    resolve(repoRoot, 'src', 'favicon.svg'),
-    resolve(repoRoot, 'favicon.svg'),
-  ];
-  return candidates.find((p) => existsSync(p)) || '';
+async function copyWebAssets() {
+  await mkdir(resolve(distDir, 'fonts'), { recursive: true });
+  await mkdir(resolve(distDir, 'assets'), { recursive: true });
+  for (const file of ['index.html', 'style.css', 'favicon.svg', 'fonts/OFL.txt', 'fonts/dm-sans.woff2']) {
+    await copyFile(resolve(srcDir, file), resolve(distDir, file));
+  }
+  await copyFile(resolve(srcDir, 'fonts/dm-sans.woff2'), resolve(distDir, 'assets/dm-sans.woff2'));
+  await copyFile(resolve(repoRoot, 'node_modules/three/LICENSE'), resolve(distDir, 'THREE-LICENSE.txt'));
 }
 
 async function buildRedNoteCss({ assetFontPath = './assets/dm-sans.woff2' } = {}) {
-  const baseCssPath = existsSync(resolve(repoRoot, 'src', 'style.css'))
-    ? resolve(repoRoot, 'src', 'style.css')
-    : resolve(distDir, 'style.css');
-  const baseCss = await readFile(baseCssPath, 'utf8');
+  const baseCss = await readFile(resolve(srcDir, 'style.css'), 'utf8');
   const overridePath = resolve(repoRoot, 'src', 'xhs-overrides.css');
   const overrideCss = existsSync(overridePath) ? await readFile(overridePath, 'utf8') : '';
   const touchGuardCss =
@@ -678,22 +667,12 @@ async function buildRedNoteVariant({
     );
   }
 
-  // 2. style.css & favicon.svg (verify favicon.svg is copied if referenced by index.html)
+  // 2. style.css & favicon.svg
   await writeFile(resolve(outDir, 'style.css'), rednoteCss, 'utf8');
-  const faviconSrc = resolveFaviconSourcePath();
-  if (faviconSrc) {
-    await copyFile(faviconSrc, resolve(outDir, 'favicon.svg'));
-  } else if (html.includes('favicon.svg')) {
-    throw new Error(`[${name}] index.html references favicon.svg, but favicon.svg was not found in dist/ or src/`);
-  }
+  await copyFile(resolve(srcDir, 'favicon.svg'), resolve(outDir, 'favicon.svg'));
 
-  // 3. Offloaded ./assets/ (dm-sans.woff2 from dist/fonts or dist/assets, player-pack.js, credits.json — zero .txt files!)
-  const fontSrc = resolveFontSourcePath();
-  if (fontSrc) {
-    await copyFile(fontSrc, resolve(outDir, 'assets', 'dm-sans.woff2'));
-  } else if (rednoteCss.includes('dm-sans.woff2')) {
-    throw new Error(`[${name}] style.css references ./assets/dm-sans.woff2, but dm-sans.woff2 was not found in dist/fonts/ or dist/assets/`);
-  }
+  // 3. Offloaded ./assets/ (font, player-pack.js and credits.json)
+  await copyFile(resolve(srcDir, 'fonts/dm-sans.woff2'), resolve(outDir, 'assets/dm-sans.woff2'));
   await writeFile(resolve(outDir, 'assets', 'player-pack.js'), playerPackCode, 'utf8');
   await writeFile(resolve(outDir, 'assets', 'credits.json'), CREDITS_JSON, 'utf8');
 
@@ -741,9 +720,7 @@ async function buildRedNoteVariant({
 }
 
 export async function runBuild() {
-  await mkdir(distDir, { recursive: true });
-  await mkdir(resolve(distDir, 'assets'), { recursive: true });
-  await mkdir(resolve(distDir, 'fonts'), { recursive: true });
+  await copyWebAssets();
   await mkdir(distRednoteDir, { recursive: true });
 
   // 1. Build standard Web Studio dist/app.js, dist/player.js (isRedNote: false for Xbox One!), dist/worker.js, dist/assets/player-pack.js
@@ -779,27 +756,8 @@ export async function runBuild() {
   });
   await writeFile(resolve(distDir, 'worker.js'), workerCode, 'utf8');
 
-  const srcStylePath = resolve(repoRoot, 'src', 'style.css');
-  if (existsSync(srcStylePath)) {
-    await copyFile(srcStylePath, resolve(distDir, 'style.css'));
-  }
-
-  const fontSrc = resolveFontSourcePath();
-  if (fontSrc) {
-    const distFontA = resolve(distDir, 'fonts', 'dm-sans.woff2');
-    const distFontB = resolve(distDir, 'assets', 'dm-sans.woff2');
-    if (fontSrc !== distFontA) await copyFile(fontSrc, distFontA);
-    if (fontSrc !== distFontB) await copyFile(fontSrc, distFontB);
-  }
-  if (existsSync(resolve(repoRoot, 'node_modules', 'three', 'LICENSE'))) {
-    await copyFile(
-      resolve(repoRoot, 'node_modules', 'three', 'LICENSE'),
-      resolve(distDir, 'THREE-LICENSE.txt')
-    );
-  }
-
   // 2. Build all 3 RedNote MiniTool variants in dist-rednote/
-  const baseHtml = await readFile(resolve(distDir, 'index.html'), 'utf8');
+  const baseHtml = await readFile(resolve(srcDir, 'index.html'), 'utf8');
   const rednoteCss = await buildRedNoteCss({ assetFontPath: './assets/dm-sans.woff2' });
 
   await buildRedNoteVariant({
@@ -846,7 +804,8 @@ export async function runBuild() {
 const isMainModule =
   process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 if (isMainModule) {
-  runBuild().catch((err) => {
+  const build = process.argv.includes('--static-only') ? copyWebAssets : runBuild;
+  build().catch((err) => {
     console.error(err);
     process.exit(1);
   });
