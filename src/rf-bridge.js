@@ -511,20 +511,19 @@ export function installRfImportReceiver({ appId, accepts, onImport, targetWindow
     }
     if (tok && inflightTokens.has(tok)) return;
 
-    let ab = null;
-    if (data.bytes instanceof ArrayBuffer) ab = data.bytes;
-    else if (ArrayBuffer.isView(data.bytes)) ab = data.bytes.buffer.slice(data.bytes.byteOffset, data.bytes.byteLength + data.bytes.byteOffset);
-    else if (data.blob instanceof Blob) ab = await data.blob.arrayBuffer();
-    if (!ab || ab.byteLength === 0 || ab.byteLength > 210 * 1024 * 1024) return;
-
     if (tok) inflightTokens.add(tok);
-    const safeName = String(data.name || 'imported-file').replace(/[^a-zA-Z0-9._ -]/g, '_');
-    const mime = String(data.mime || 'application/octet-stream');
-    const blob = new Blob([ab], { type: mime });
-    const file = typeof File !== 'undefined' ? new File([blob], safeName, { type: mime }) : Object.assign(blob, { name: safeName });
-
     try {
-      await onImport({
+      let ab = null;
+      if (data.bytes instanceof ArrayBuffer) ab = data.bytes;
+      else if (ArrayBuffer.isView(data.bytes)) ab = data.bytes.buffer.slice(data.bytes.byteOffset, data.bytes.byteOffset + data.bytes.byteLength);
+      else if (data.blob instanceof Blob) ab = await data.blob.arrayBuffer();
+      if (!ab || ab.byteLength === 0 || ab.byteLength > 210 * 1024 * 1024) return;
+
+      const safeName = String(data.name || 'imported-file').replace(/[^a-zA-Z0-9._ -]/g, '_');
+      const mime = String(data.mime || 'application/octet-stream');
+      const blob = new Blob([ab], { type: mime });
+      const file = typeof File !== 'undefined' ? new File([blob], safeName, { type: mime }) : Object.assign(blob, { name: safeName });
+      const inserted = await onImport({
         file,
         blob,
         bytes: ab,
@@ -535,8 +534,11 @@ export function installRfImportReceiver({ appId, accepts, onImport, targetWindow
         from: String(data.from || ''),
         meta: data.meta && typeof data.meta === 'object' ? data.meta : {},
       });
+      if (inserted !== true) return;
       if (tok) seenTokens.add(tok);
       sendAck(replySource, replyOrigin, tok);
+    } catch {
+      // A failed read or import leaves the token available for redelivery.
     } finally {
       if (tok) inflightTokens.delete(tok);
     }

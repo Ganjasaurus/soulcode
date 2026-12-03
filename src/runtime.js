@@ -772,6 +772,7 @@ export class GameSession {
     this.renderer.configure(project.camera);
 
     this.channels = createInputChannels();
+    this._pendingTouchTaps = new Set();
     this.input = mergeInputChannels(this.channels);
     this.lastInputSource = 'keyboard';
     this._padPrev = { a: false, b: false, menu: false, up: false, down: false, left: false, right: false };
@@ -973,6 +974,7 @@ export class GameSession {
       this._mouseSpell = false;
       clearChannel(this.channels.keyboard);
       clearChannel(this.channels.touch);
+      this._clearPendingTaps();
     };
 
     this._onGlobalPointerUp = (e) => {
@@ -1024,16 +1026,20 @@ export class GameSession {
         try { b.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
         this.channels.touch[slotKey] = true;
         if (!this.paused && this._tapLatch && Object.prototype.hasOwnProperty.call(this._tapLatch, slotKey)) {
-          this._tapLatch[slotKey] = true;
+          this._pendingTouchTaps.add(slotKey);
         }
         this.lastInputSource = 'touch';
       };
-      const releaseBtn = () => {
+      const cancelBtn = () => {
         this.channels.touch[slotKey] = false;
+        this._pendingTouchTaps.delete(slotKey);
       };
-      b.onpointerup = releaseBtn;
-      b.onpointercancel = releaseBtn;
-      b.onlostpointercapture = releaseBtn;
+      b.onpointerup = () => {
+        this.channels.touch[slotKey] = false;
+        if (this._pendingTouchTaps.delete(slotKey)) this._tapLatch[slotKey] = true;
+      };
+      b.onpointercancel = cancelBtn;
+      b.onlostpointercapture = cancelBtn;
     }
 
     if (this._stickEl) {
@@ -2136,15 +2142,15 @@ export class GameSession {
     }
   }
 
-  _closeDialogue(consumedPadBtn) {
+  _clearPendingTaps() {
+    this._pendingTouchTaps.clear();
     if (this._tapLatch) {
-      this._tapLatch.action = false;
-      this._tapLatch.interact = false;
-      this._tapLatch.attack = false;
-      this._tapLatch.spell = false;
-      this._tapLatch.dash = false;
-      this._tapLatch.parry = false;
+      for (const key in this._tapLatch) this._tapLatch[key] = false;
     }
+  }
+
+  _closeDialogue(consumedPadBtn) {
+    this._clearPendingTaps();
     this._mouseAttack = false;
     this._mouseSpell = false;
     const ds = this._dialogueState;
@@ -2563,12 +2569,7 @@ export class GameSession {
         if (this._tapLatch.spell) merged.spell = true;
         if (this._tapLatch.dash) merged.dash = true;
         if (this._tapLatch.parry) merged.parry = true;
-        this._tapLatch.action = false;
-        this._tapLatch.interact = false;
-        this._tapLatch.attack = false;
-        this._tapLatch.spell = false;
-        this._tapLatch.dash = false;
-        this._tapLatch.parry = false;
+        this._clearPendingTaps();
       }
       const camCfg = (this.project && this.project.camera) || {};
       const preset = camCfg.preset;

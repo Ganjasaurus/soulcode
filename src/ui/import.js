@@ -276,9 +276,7 @@ export function createImporter(api) {
   async function handleRfImport(pkt) {
     if (api.getSession()) api.stopGame();
     const startProjectId = api.getProject().id;
-    if (api.getProject().assets.length >= MAX_ASSETS) { toast(t('import.err.maxAssets', {max: MAX_ASSETS})); return; }
-    const totalUsed = function () { return totalBytes(api.getProject().assets); };
-    const fullMsg = function () { return t('import.err.fullShort', {mb: mbOf(MAX_TOTAL_ASSET_BYTES)}); };
+    if (api.getProject().assets.length >= MAX_ASSETS) { toast(t('import.err.maxAssets', {max: MAX_ASSETS})); return false; }
     const larger = function (mb) { toast(t('import.rf.larger', {name: pkt.name, mb: mb})); };
     const resolveRfSpot = function () {
       const sc = api.getScene();
@@ -302,73 +300,73 @@ export function createImporter(api) {
       return {x: clamp(Math.round((pan.x || 0) * 2) / 2, lim.minX, lim.maxX), y: 0, z: side ? 0.5 : clamp(Math.round((pan.z || 0) * 2) / 2, lim.minZ, lim.maxZ)};
     };
     const spot = resolveRfSpot();
+    let inserted = false;
     try {
+      let asset;
       if (pkt.kind === 'image') {
-        if (pkt.bytes.byteLength > MAX_MEDIA_BYTES) { larger(mbOf(MAX_MEDIA_BYTES)); return; }
+        if (pkt.bytes.byteLength > MAX_MEDIA_BYTES) { larger(mbOf(MAX_MEDIA_BYTES)); return false; }
         const small = await shrinkImage(await fileData(pkt.blob), true);
-        if (api.getProject().id !== startProjectId) return;
-        if (api.getProject().assets.length >= MAX_ASSETS) { toast(t('import.err.maxAssets', {max: MAX_ASSETS})); return; }
-        if (totalUsed() + dataUrlBytes(small.src) > MAX_TOTAL_ASSET_BYTES) { toast(fullMsg()); return; }
-        const asset = {id: api.uid(), kind: 'image', name: pkt.name.slice(0, 60), src: small.src, width: small.width, height: small.height, pixelArt: false};
-        api.finishBuild(false); api.finishPath(); api.closeModal();
-        api.change(function () {
-          const project = api.getProject(), scene = api.getScene();
-          project.assets.push(asset);
-          if (pkt.role === 'backdrop') {
-            if (!project.world) project.world = {backdropAssetId: ''};
-            project.world.backdropAssetId = asset.id;
-          } else if (scene.objects.length < MAX_SCENE_OBJECTS) {
-            const o = object('image', spot.x, spot.z, {y: spot.y, assetId: asset.id, name: asset.name, billboard: ['screen', 'upright', 'flat', 'wall'].indexOf(pkt.role) >= 0 ? pkt.role : 'upright'});
-            scene.objects.push(o);
-            api.setUiState({selectedId: o.id});
-          }
-        });
-        if (pkt.role === 'backdrop') { api.setUiState({panel: 'world'}); api.renderAll(); toast(t('import.rf.backdrop', {name: asset.name})); }
-        else { api.setUiState({category: 'Yours', panel: 'assets', libraryTab: 'library'}); api.renderAll(); toast(t('import.rf.image', {name: asset.name})); }
+        asset = {id: api.uid(), kind: 'image', name: pkt.name.slice(0, 60), src: small.src, width: small.width, height: small.height, pixelArt: false};
       } else if (pkt.kind === 'model3d' || pkt.kind === 'clai') {
         const isClaiPkt = pkt.kind === 'clai' || isClaiFilename(pkt.name) || looksLikeClaiJsonBytes(pkt.bytes);
-        if (isClaiPkt && pkt.bytes.byteLength > MAX_CLAI_BYTES) { larger(mbOf(MAX_CLAI_BYTES)); return; }
+        if (isClaiPkt && pkt.bytes.byteLength > MAX_CLAI_BYTES) { larger(mbOf(MAX_CLAI_BYTES)); return false; }
         const u8 = isClaiPkt ? convertClaiBytesToGlb(pkt.bytes) : new Uint8Array(pkt.bytes);
-        if (u8.byteLength > MAX_MODEL_BYTES) { larger(mbOf(MAX_MODEL_BYTES)); return; }
-        if (api.getProject().id !== startProjectId) return;
-        if (api.getProject().assets.length >= MAX_ASSETS) { toast(t('import.err.maxAssets', {max: MAX_ASSETS})); return; }
+        if (u8.byteLength > MAX_MODEL_BYTES) { larger(mbOf(MAX_MODEL_BYTES)); return false; }
         const isGlb = isClaiPkt || (u8.length >= 4 && u8[0] === 0x67 && u8[1] === 0x6c && u8[2] === 0x54 && u8[3] === 0x46);
         const format = modelFormat(pkt.name, pkt.mime, isGlb);
         const src = 'data:' + modelMime(format) + ';base64,' + bytesToBase64(u8);
-        if (totalUsed() + dataUrlBytes(src) > MAX_TOTAL_ASSET_BYTES) { toast(fullMsg()); return; }
         const displayName = pkt.name.replace(/\.clai\.json$/i, '.clai').slice(0, 60);
-        const asset = {id: api.uid(), kind: 'model', format: format, name: displayName, src: src, width: 1, height: 1, pixelArt: false};
-        api.finishBuild(false); api.finishPath(); api.closeModal();
-        api.change(function () {
-          const project = api.getProject(), scene = api.getScene();
-          project.assets.push(asset);
-          if (scene.objects.length < MAX_SCENE_OBJECTS) {
-            const cleanName = asset.name.replace(/\.(clai\.json|clai|glb|gltf|obj)$/i, '') || asset.name;
-            const extra = pkt.role === 'avatar' || pkt.role === 'character' ? {behaviors: [{type: 'control', enabled: true, speed: 4.2}, {type: 'jump', enabled: true, power: 6}]} : {};
-            const o = object('model', spot.x, spot.z, Object.assign({y: spot.y, assetId: asset.id, name: cleanName}, extra));
-            scene.objects.push(o);
-            api.setUiState({selectedId: o.id});
-          }
-        });
-        api.setUiState({category: 'Yours', panel: 'assets', libraryTab: 'library'});
-        api.renderAll();
-        toast(t('import.rf.model', {name: asset.name}));
+        asset = {id: api.uid(), kind: 'model', format: format, name: displayName, src: src, width: 1, height: 1, pixelArt: false};
       } else if (pkt.kind === 'audio') {
-        if (pkt.bytes.byteLength > MAX_MEDIA_BYTES) { larger(mbOf(MAX_MEDIA_BYTES)); return; }
-        if (totalUsed() + pkt.bytes.byteLength > MAX_TOTAL_ASSET_BYTES) { toast(fullMsg()); return; }
+        if (pkt.bytes.byteLength > MAX_MEDIA_BYTES) { larger(mbOf(MAX_MEDIA_BYTES)); return false; }
         const src = 'data:' + rfAudioMime(pkt.mime, pkt.name) + ';base64,' + bytesToBase64(new Uint8Array(pkt.bytes));
-        const asset = {id: api.uid(), kind: 'audio', name: pkt.name.slice(0, 60), src: src, width: 1, height: 1, pixelArt: false};
-        const curMusic = api.getProject().music;
-        const autoMusic = !curMusic || (pkt.role === 'music' && String(curMusic).indexOf('theme:') === 0);
-        api.finishBuild(false); api.finishPath(); api.closeModal();
-        api.change(function () { api.getProject().assets.push(asset); if (autoMusic) api.getProject().music = asset.id; }, false);
-        api.setUiState({panel: 'sounds'});
-        api.renderAll();
-        toast(autoMusic ? t('import.rf.song') : t('import.rf.sound', {name: asset.name}));
+        asset = {id: api.uid(), kind: 'audio', name: pkt.name.slice(0, 60), src: src, width: 1, height: 1, pixelArt: false};
+      } else {
+        return false;
       }
+
+      const project = api.getProject(), scene = api.getScene();
+      if (project.id !== startProjectId || api.getSession()) return false;
+      if (project.assets.length >= MAX_ASSETS) { toast(t('import.err.maxAssets', {max: MAX_ASSETS})); return false; }
+      if (totalBytes(project.assets) + assetBytes(asset) > MAX_TOTAL_ASSET_BYTES) {
+        toast(t('import.err.fullShort', {mb: mbOf(MAX_TOTAL_ASSET_BYTES)}));
+        return false;
+      }
+      const isAudio = asset.kind === 'audio';
+      const autoMusic = isAudio && (!project.music || (pkt.role === 'music' && String(project.music).indexOf('theme:') === 0));
+      const backdrop = asset.kind === 'image' && pkt.role === 'backdrop';
+      api.finishBuild(false); api.finishPath(); api.closeModal();
+      api.change(function () {
+        project.assets.push(asset);
+        inserted = true;
+        if (autoMusic) project.music = asset.id;
+        if (backdrop) {
+          if (!project.world) project.world = {};
+          project.world.backdropAssetId = asset.id;
+        } else if (!isAudio && scene.objects.length < MAX_SCENE_OBJECTS) {
+          const o = object(asset.kind, spot.x, spot.z, {y: spot.y, assetId: asset.id, name: asset.name});
+          if (asset.kind === 'image') o.billboard = ['screen', 'upright', 'flat', 'wall'].indexOf(pkt.role) >= 0 ? pkt.role : 'upright';
+          else o.name = asset.name.replace(/\.(clai\.json|clai|glb|gltf|obj)$/i, '') || asset.name;
+          if (asset.kind === 'model' && (pkt.role === 'avatar' || pkt.role === 'character')) {
+            o.behaviors = [{type: 'control', enabled: true, speed: 4.2}, {type: 'jump', enabled: true, power: 6}];
+            // The first visible controller owns input and the play camera, including after a save/load.
+            scene.objects.unshift(o);
+          } else {
+            scene.objects.push(o);
+          }
+          api.setUiState({selectedId: o.id});
+        }
+      }, !isAudio);
+      if (!inserted) return false;
+      const panel = isAudio ? {panel: 'sounds'} : backdrop ? {panel: 'world'} : {category: 'Yours', panel: 'assets', libraryTab: 'library'};
+      api.setUiState(panel);
+      api.renderAll();
+      const message = isAudio ? (autoMusic ? 'song' : 'sound') : backdrop ? 'backdrop' : asset.kind;
+      toast(t('import.rf.' + message, {name: asset.name}));
     } catch (e) {
       toast(t('import.rf.fail', {name: pkt.name}));
     }
+    return inserted;
   }
 
   return {

@@ -32,6 +32,8 @@ import {
   setViewmodelCustomHand,
   disposeViewmodel,
   loadModelTemplate,
+  computeModelCacheKey,
+  disposeMaterials,
   retainToyGeometry,
   releaseToyGeometry,
   releaseCachedToyGpuHandles,
@@ -3332,8 +3334,7 @@ export class Renderer {
     if (asset) {
       let payloadSig = '';
       if (asset.kind === 'model') {
-        const s = typeof asset.src === 'string' ? asset.src : '';
-        payloadSig = (asset.format || '') + '|' + s.length + ':' + s.slice(0, 32) + ':' + s.slice(-32);
+        payloadSig = computeModelCacheKey(asset);
       } else if (asset.kind === 'creature') {
         const cl = asset.creature && asset.creature.clay ? asset.creature.clay : null;
         payloadSig = cl
@@ -4654,11 +4655,9 @@ export class Renderer {
     if (!root || typeof root.traverse !== 'function') return;
     const geometries = new Set();
     const materials = new Set();
-    const textures = new Set();
     const instancedMeshes = new Set();
     const skeletons = new Set();
     const disposedSkeletons = new Set();
-    const texKeys = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap', 'alphaMap', 'bumpMap'];
     root.traverse((o) => {
       o.userData.disposed = true;
       if (o.userData.creatureCtrl && o.userData.creatureCtrl.dispose) {
@@ -4682,19 +4681,12 @@ export class Renderer {
         if (m && (!m.userData || !m.userData.sharedMaterial)) {
           materials.add(m);
         }
-        if (m) {
-          for (let k = 0; k < texKeys.length; k++) {
-            const tex = m[texKeys[k]];
-            if (tex && (!tex.userData || !tex.userData.cachedModelTexture)) textures.add(tex);
-          }
-        }
       }
     });
     skeletons.forEach((sk) => { if (!disposedSkeletons.has(sk)) sk.dispose(); });
     instancedMeshes.forEach((im) => im.dispose());
     geometries.forEach((g) => g.dispose());
-    materials.forEach((m) => m.dispose());
-    textures.forEach((t) => t.dispose());
+    disposeMaterials(materials);
   }
 
   setLang(lang) {
@@ -5458,7 +5450,7 @@ export class Renderer {
       const overrides = new Map();
       for (let i = 0; i < m.tiles.length; i++) {
         const t = m.tiles[i];
-        overrides.set(t.x + ',' + t.z, t.tile);
+        overrides.set(t.x + ',' + t.z, t);
       }
       const add = (tile, shape, cell) => {
         const key = tile + ':' + shape;
@@ -5467,9 +5459,9 @@ export class Renderer {
       };
       for (let x = -m.width / 2; x < m.width / 2; x++) {
         for (let z = -m.depth / 2; z < m.depth / 2; z++) {
-          const tile = overrides.get(x + ',' + z);
-          if (tile === 'void' || (!m.base && !tile)) continue;
-          add(tile || m.tileset, 'floor', { x, y: -0.3, z, rot: 0 });
+          const cell = overrides.get(x + ',' + z);
+          if ((cell && cell.tile === 'void') || (!m.base && !cell)) continue;
+          add(cell ? cell.tile : m.tileset, 'floor', { x, y: -0.3, z, rot: cell && cell.rot || 0 });
         }
       }
       for (let i = 0; i < m.blocks.length; i++) {
@@ -6369,9 +6361,9 @@ export class Renderer {
 
     let spd;
     if (this.isPlanet) {
-      const vx = o.vx || 0;
-      const vy = o.vy || 0;
-      const vz = o.vz || 0;
+      const vx = o._vel3 ? o._vel3.x : o.vx || 0;
+      const vy = o._vel3 ? o._vel3.y : o.vy || 0;
+      const vz = o._vel3 ? o._vel3.z : o.vz || 0;
       const rLen = Math.hypot(o.x || 0, o.y || 0, o.z || 0);
       if (rLen > 1e-4) {
         const ux = (o.x || 0) / rLen;

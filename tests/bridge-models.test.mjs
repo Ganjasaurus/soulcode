@@ -165,7 +165,7 @@ test('rf-bridge resolves URLs (including MASQUE coopRelay), validates origins, a
     appId: 'soulcode',
     accepts: ['image', 'model3d', 'audio'],
     targetWindow: mockWin,
-    onImport: async (pkt) => { received.push(pkt); },
+    onImport: async (pkt) => { received.push(pkt); return true; },
   });
 
   const payload = new Uint8Array([0x67, 0x6c, 0x54, 0x46, 2, 0, 0, 0]).buffer;
@@ -391,7 +391,7 @@ test('rf-bridge v1.1 rescues opener-severed sends via #rf_b64 and receives kind=
       appId: 'soulcode',
       accepts: ['image', 'model3d', 'clai', 'audio'],
       targetWindow: rxWin,
-      onImport: async (pkt) => { imported.push(pkt); },
+      onImport: async (pkt) => { imported.push(pkt); return true; },
     });
 
     await new Promise(r => setTimeout(r, 20));

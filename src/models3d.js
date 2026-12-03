@@ -50,18 +50,9 @@ function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
 }
 
-const MODEL_TEX_KEYS = [
-  'map',
-  'normalMap',
-  'roughnessMap',
-  'metalnessMap',
-  'emissiveMap',
-  'aoMap',
-  'alphaMap',
-  'bumpMap',
-  'specularMap',
-  'envMap',
-];
+function materialTextures(material) {
+  return Object.values(material).filter(value => value && value.isTexture);
+}
 
 function isSafeDataUri(uri) {
   if (typeof uri !== 'string') return false;
@@ -1433,11 +1424,20 @@ function markCachedTextures(root) {
     const mats = n.material ? (Array.isArray(n.material) ? n.material : [n.material]) : [];
     for (let i = 0; i < mats.length; i++) {
       const m = mats[i];
-      for (let k = 0; k < MODEL_TEX_KEYS.length; k++) {
-        if (m[MODEL_TEX_KEYS[k]]) m[MODEL_TEX_KEYS[k]].userData.cachedModelTexture = true;
-      }
+      if (m) for (const tex of materialTextures(m)) tex.userData.cachedModelTexture = true;
     }
   });
+}
+
+export function disposeMaterials(materials, includeCached = false) {
+  const textures = new Set();
+  for (const material of materials) {
+    for (const texture of materialTextures(material)) {
+      if (includeCached || !texture.userData.cachedModelTexture) textures.add(texture);
+    }
+    material.dispose();
+  }
+  textures.forEach(texture => texture.dispose());
 }
 
 /**
@@ -1450,7 +1450,6 @@ export function disposeObjectGroup(root, includeCached) {
   const instancedMeshes = new Set();
   const geometries = new Set();
   const materials = new Set();
-  const textures = new Set();
   root.traverse((n) => {
     n.userData.disposed = true;
     if (n.userData.mixer && typeof n.userData.mixer.stopAllAction === 'function') {
@@ -1479,20 +1478,13 @@ export function disposeObjectGroup(root, includeCached) {
         if (includeCached || !m.userData || !m.userData.sharedMaterial) {
           materials.add(m);
         }
-        for (let k = 0; k < MODEL_TEX_KEYS.length; k++) {
-          const tex = m[MODEL_TEX_KEYS[k]];
-          if (tex && typeof tex.dispose === 'function' && (includeCached || !tex.userData || !tex.userData.cachedModelTexture)) {
-            textures.add(tex);
-          }
-        }
       }
     }
   });
   skeletons.forEach((sk) => sk.dispose());
   instancedMeshes.forEach((im) => im.dispose());
   geometries.forEach((g) => g.dispose());
-  materials.forEach((m) => m.dispose());
-  textures.forEach((t) => t.dispose());
+  disposeMaterials(materials, includeCached);
 }
 
 function disposeCachedModelEntry(entry) {
@@ -1536,7 +1528,17 @@ export function loadModelTemplate(asset, onReady, onError) {
   lruSet(modelCache, key, entry, MAX_MODEL_CACHE, disposeCachedModelEntry);
 
   const finishReady = (scene, animations) => {
-    entry.scene = scene || new THREE.Group();
+    let hasMesh = false;
+    if (scene) scene.traverse((node) => {
+      const pos = node.isMesh && node.geometry && node.geometry.getAttribute('position');
+      if (pos && pos.count > 0) hasMesh = true;
+    });
+    if (!hasMesh) {
+      disposeObjectGroup(scene, true);
+      finishError(new Error(entry.format.toUpperCase() + ' payload contained no valid mesh geometry'));
+      return;
+    }
+    entry.scene = scene;
     entry.animations = animations || [];
     markCachedTextures(entry.scene);
     entry.status = 'ready';
@@ -1578,22 +1580,14 @@ export function loadModelTemplate(asset, onReady, onError) {
       throw new Error('Raw .clai model must be converted to GLB before loading');
     }
     if (format === 'obj') {
-      const parsed = objLoader.parse(new TextDecoder().decode(bytes));
-      let hasMesh = false;
-      parsed.traverse((n) => {
-        if (n.isMesh && n.geometry && n.geometry.attributes && n.geometry.attributes.position && n.geometry.attributes.position.count > 0) {
-          hasMesh = true;
-        }
-      });
-      if (!hasMesh) throw new Error('OBJ payload contained no valid mesh geometry');
-      finishReady(parsed, []);
+      finishReady(objLoader.parse(new TextDecoder().decode(bytes)), []);
     } else {
       const safeInput = inspectAndPrepareGltf(bytes, format);
       gltfLoader.parse(
         safeInput,
         '',
         (gltf) => {
-          finishReady(gltf.scene || (gltf.scenes && gltf.scenes[0]) || new THREE.Group(), gltf.animations || []);
+          finishReady(gltf.scene || (gltf.scenes && gltf.scenes[0]), gltf.animations);
         },
         (err) => {
           finishError(err || new Error('glTF parse failed'));

@@ -413,6 +413,45 @@ export function surfaceTop(b, x, z) {
 
 const overlaps = (x, z, r, bx) => x + r > bx.x0 && x - r < bx.x1 && z + r > bx.z0 && z - r < bx.z1;
 
+// Clip a segment against the block footprint expanded by the mover's radius.
+// The open interval matches overlaps() at faces and corners.
+function footprintInterval(x0, z0, x, z, r, bx) {
+  let enter = 0, leave = 1;
+  const dx = x - x0, dz = z - z0;
+  if (dx) {
+    const a = (bx.x0 - r - x0) / dx, b = (bx.x1 + r - x0) / dx;
+    enter = Math.max(enter, Math.min(a, b));
+    leave = Math.min(leave, Math.max(a, b));
+  } else if (x0 + r <= bx.x0 || x0 - r >= bx.x1) return null;
+  if (dz) {
+    const a = (bx.z0 - r - z0) / dz, b = (bx.z1 + r - z0) / dz;
+    enter = Math.max(enter, Math.min(a, b));
+    leave = Math.min(leave, Math.max(a, b));
+  } else if (z0 + r <= bx.z0 || z0 - r >= bx.z1) return null;
+  return enter < leave ? [enter, leave] : null;
+}
+
+function blockStopsMove(b, x, z, feet, height, r, step, fromX, fromZ) {
+  if (FLUID_TILES.indexOf(b.tile) >= 0) return false;
+  const sweep = fromX !== x || fromZ !== z;
+  const profile = (SHAPES[b.shape] || SHAPES.cube).profile;
+  if (profile === 'ramp' || profile === 'stairs') {
+    if (feet + height <= b.y + 0.04) return false;
+    const cell = { x0: b.x, x1: b.x + 1, z0: b.z, z1: b.z + 1 };
+    const maxTop = feet + Math.max(step, PHYSICS.stepUp) + 0.03;
+    if (!sweep) return overlaps(x, z, r, cell) && surfaceTop(b, x, z) > maxTop;
+    const interval = footprintInterval(fromX, fromZ, x, z, r, cell);
+    if (!interval) return false;
+    // Both profiles are monotone along their rise, so their maximum is at an interval end.
+    return interval.some(t => surfaceTop(b, fromX + (x - fromX) * t, fromZ + (z - fromZ) * t) > maxTop);
+  }
+  for (const bx of blockBoxes(b)) {
+    if (bx.oneWay || feet + step >= bx.y1 - 0.03 || feet + height <= bx.y0 + 0.04) continue;
+    if (sweep ? footprintInterval(fromX, fromZ, x, z, r, bx) : overlaps(x, z, r, bx)) return true;
+  }
+  return false;
+}
+
 function planetBlockFrame(b) {
   const rB = Math.hypot(b.x, b.y, b.z);
   const up = rB > 1e-6 ? { x: b.x / rB, y: b.y / rB, z: b.z / rB } : { x: 0, y: 1, z: 0 };
@@ -662,21 +701,11 @@ export class TerrainIndex {
     return this.support(x, z, feet, r).top;
   }
 
-  blocked(x, z, feet, height = 1.1, r = 0.28, step = 0) {
-    for (const b of this.nearby(x, z, r)) {
-      if (FLUID_TILES.indexOf(b.tile) >= 0) continue;
-      const s = SHAPES[b.shape] || SHAPES.cube;
-      if (s.profile === 'ramp' || s.profile === 'stairs') {
-        if (x + r > b.x && x - r < b.x + 1 && z + r > b.z && z - r < b.z + 1) {
-          const top = surfaceTop(b, x, z);
-          if (feet + Math.max(step, PHYSICS.stepUp) < top - 0.03 && feet + height > b.y + 0.04) return true;
-        }
-        continue;
-      }
-      for (const bx of blockBoxes(b)) {
-        if (bx.oneWay) continue;
-        if (overlaps(x, z, r, bx) && feet + step < bx.y1 - 0.03 && feet + height > bx.y0 + 0.04) return true;
-      }
+  blocked(x, z, feet, height = 1.1, r = 0.28, step = 0, from = null) {
+    const fromX = from ? from.x : x, fromZ = from ? from.z : z;
+    const margin = Math.max(Math.abs(x - fromX), Math.abs(z - fromZ)) * 0.5;
+    for (const b of this.nearby((x + fromX) * 0.5, (z + fromZ) * 0.5, r + margin)) {
+      if (blockStopsMove(b, x, z, feet, height, r, step, fromX, fromZ)) return true;
     }
     if (this.hasHeightfield && this.baseAt(x, z)) {
       const sy = this.surfaceY(x, z);
@@ -801,33 +830,22 @@ export class TerrainIndex {
     return bottom;
   }
 
-  planetBlocked(px, py, pz, r = 0.28, height = 1.1, step = 0) {
+  planetBlocked(px, py, pz, r = 0.28, height = 1.1, step = 0, from = null) {
     if (!this.planet) return false;
     const rP = Math.hypot(px, py, pz) || this.planet.radius;
     const len = Math.hypot(px, py, pz);
     const up = len > 1e-8 ? { x: px / len, y: py / len, z: pz / len } : { x: 0, y: 1, z: 0 };
 
     for (const entry of this._planetNearby(px, py, pz)) {
-      const b = entry.block;
-      if (FLUID_TILES.indexOf(b.tile) >= 0) continue;
       const rx = px - entry.up.x * entry.rB;
       const ry = py - entry.up.y * entry.rB;
       const rz = pz - entry.up.z * entry.rB;
       const lx = rx * entry.tx.x + ry * entry.tx.y + rz * entry.tx.z + 0.5;
       const lz = rx * entry.tz.x + ry * entry.tz.y + rz * entry.tz.z + 0.5;
       const feetL = rP - entry.rB;
-      const s = SHAPES[b.shape] || SHAPES.cube;
-      if (s.profile === 'ramp' || s.profile === 'stairs') {
-        if (lx + r > 0 && lx - r < 1 && lz + r > 0 && lz - r < 1) {
-          const top = surfaceTop(entry.local, lx, lz);
-          if (feetL + Math.max(step, PHYSICS.stepUp) < top - 0.03 && feetL + height > 0.04) return true;
-        }
-        continue;
-      }
-      for (const bx of blockBoxes(entry.local)) {
-        if (bx.oneWay) continue;
-        if (overlaps(lx, lz, r, bx) && feetL + step < bx.y1 - 0.03 && feetL + height > bx.y0 + 0.04) return true;
-      }
+      const fromX = from ? lx + (from.x - px) * entry.tx.x + (from.y - py) * entry.tx.y + (from.z - pz) * entry.tx.z : lx;
+      const fromZ = from ? lz + (from.x - px) * entry.tz.x + (from.y - py) * entry.tz.y + (from.z - pz) * entry.tz.z : lz;
+      if (blockStopsMove(entry.local, lx, lz, feetL, height, r, step, fromX, fromZ)) return true;
     }
 
     if (this.map.base !== false) {

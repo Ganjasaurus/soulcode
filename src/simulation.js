@@ -22,8 +22,47 @@ const CAST_TIME = 0.25;
 const SWIM_JUMP = 3.5;
 const STOMP_BOUNCE = 7;
 const KNOCKBACK = 6;
+const GROUND_TOLERANCE = 0.13;
 const GRAVITY_BEHAVIORS = ['jump', 'control', 'drive', 'aiDrive', 'follow', 'wander', 'patrol', 'chase', 'flee', 'push', 'merge'];
 const BEHAVIOR_MAX_TIER = MERGE_LADDER.length;
+
+function hasPlayerController(o) {
+  return has(o, 'control') || (has(o, 'drive') && !has(o, 'aiDrive'));
+}
+
+// Flat contacts use a horizontal disc. Pickups also require overlap in height.
+// On a planet the existing contact volume is a sphere in world coordinates.
+function touchesSegment(from, to, target, radius, planet, pickup) {
+  const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
+  const x = target.x - from.x, y = target.y - from.y, z = target.z - from.z;
+  let lo = 0, hi = 1;
+  if (pickup && !planet) {
+    if (!dy) {
+      if (Math.abs(y) >= radius) return false;
+    } else {
+      const t0 = (y - radius) / dy, t1 = (y + radius) / dy;
+      lo = Math.max(lo, Math.min(t0, t1));
+      hi = Math.min(hi, Math.max(t0, t1));
+      if (lo >= hi) return false;
+    }
+  }
+  const toward = x * dx + z * dz + (planet ? y * dy : 0);
+  if (!pickup && toward <= 0) return false; // Allow escape from an initial overlap.
+  const lengthSq = dx * dx + dz * dz + (planet ? dy * dy : 0);
+  const t = lengthSq ? clamp(toward / lengthSq, lo, hi) : lo;
+  return Math.hypot(x - t * dx, planet ? y - t * dy : 0, z - t * dz) < radius;
+}
+
+// The end of this step is blocked. Find the last clear point along the same direction.
+function lastClearFraction(blockedAt) {
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 12; i++) {
+    const mid = (lo + hi) / 2;
+    if (blockedAt(mid)) hi = mid;
+    else lo = mid;
+  }
+  return lo;
+}
 
 function normVec3(x, y, z, fx = 0, fy = 1, fz = 0) {
   const len = Math.hypot(x, y, z);
@@ -107,7 +146,7 @@ export class Simulation {
     this.planetR = this.isPlanet && this.terrain.planet ? this.terrain.planet.radius : 0;
     this.limits = bounds(this.scene);
     this.objects = clone(this.scene.objects).filter(o => o.visible !== false || o.group);
-    this.player = this.objects.find(o => o.visible !== false && (has(o, 'control') || (has(o, 'drive') && !has(o, 'aiDrive'))));
+    this.player = this.objects.find(o => o.visible !== false && hasPlayerController(o));
     this.objects.forEach(o => this.prepare(o));
     this.bullets = [];
     this.invincible = 0;
@@ -626,43 +665,47 @@ export class Simulation {
     return !b.removed && (has(b, 'solid') || (has(b, 'door') && !b.open));
   }
 
-  blocked(o, x, z, step = 0) {
-    const r = 0.3 * o.scale;
-    const h = 1.15 * o.scale;
-    if (this.terrain.blocked(x, z, o.y, h, r, step)) return true;
+  blockedByObject(o, end, sweep) {
     if (o !== this.player) return false;
-    return this.objects.some(b =>
-      b !== o &&
-      this.isBlocker(b) &&
-      Math.hypot(x - b.x, z - b.z) < 0.48 * (o.scale + b.scale) &&
-      o.y < b.y + (b.kind === 'tree' ? 2 : 1) * b.scale &&
-      o.y + h > b.y + 0.1
-    );
-  }
-
-  blockedPlanet(o, px, py, pz, step = 0) {
-    const r = 0.3 * o.scale;
-    const h = 1.15 * o.scale;
-    if (this.terrain.planetBlocked(px, py, pz, r, h, step)) return true;
-    if (o !== this.player) return false;
-    const rP = Math.hypot(px, py, pz);
+    const feet = this.isPlanet ? Math.hypot(end.x, end.y, end.z) : o.y;
     return this.objects.some(b => {
       if (b === o || !this.isBlocker(b)) return false;
-      const d = Math.hypot(px - b.x, py - b.y, pz - b.z);
-      if (d >= 0.48 * (o.scale + b.scale)) return false;
-      const rB = Math.hypot(b.x, b.y, b.z);
-      return rP < rB + (b.kind === 'tree' ? 2 : 1) * b.scale && rP + h > rB + 0.1;
+      const base = this.isPlanet ? Math.hypot(b.x, b.y, b.z) : b.y;
+      if (feet >= base + (b.kind === 'tree' ? 2 : 1) * b.scale || feet + 1.15 * o.scale <= base + 0.1) return false;
+      const radius = 0.48 * (o.scale + b.scale);
+      if (sweep) return touchesSegment(o, end, b, radius, this.isPlanet, false);
+      return Math.hypot(end.x - b.x, this.isPlanet ? end.y - b.y : 0, end.z - b.z) < radius;
     });
   }
 
-  move(o, dx, dz) {
+  blocked(o, x, z, step = 0, sweep = false) {
+    return this.terrain.blocked(x, z, o.y, 1.15 * o.scale, 0.3 * o.scale, step, sweep ? o : null) ||
+      this.blockedByObject(o, { x, y: o.y, z }, sweep);
+  }
+
+  blockedPlanet(o, px, py, pz, step = 0, sweep = false) {
+    return this.terrain.planetBlocked(px, py, pz, 0.3 * o.scale, 1.15 * o.scale, step, sweep ? o : null) ||
+      this.blockedByObject(o, { x: px, y: py, z: pz }, sweep);
+  }
+
+  move(o, dx, dz, sweep = false) {
     const b = this.limits;
     const x = clamp(o.x + dx, b.minX, b.maxX);
     const z = clamp(o.z + dz, b.minZ, b.maxZ);
     const wasGrounded = !!o.grounded;
     const step = wasGrounded ? PHYSICS.stepUp : 0;
-    if (!this.blocked(o, x, o.z, step)) o.x = x;
-    if (!this.blocked(o, o.x, z, step)) o.z = z;
+    let travel = 1;
+    if (sweep) {
+      const sx = x - o.x, sz = z - o.z;
+      if (this.blocked(o, x, z, step, true)) {
+        travel = lastClearFraction(t => this.blocked(o, o.x + t * sx, o.z + t * sz, step, true));
+      }
+      o.x += sx * travel;
+      o.z += sz * travel;
+    } else {
+      if (!this.blocked(o, x, o.z, step)) o.x = x;
+      if (!this.blocked(o, o.x, z, step)) o.z = z;
+    }
     if (step) {
       const sup = this.terrain.support(o.x, o.z, o.y + step - 0.12, 0.28 * o.scale);
       const top = sup.top;
@@ -678,28 +721,24 @@ export class Simulation {
         }
       }
     }
+    return travel === 1;
   }
 
-  movePlanet(o, sx, sy, sz) {
+  movePlanet(o, sx, sy, sz, sweep = false) {
     const wasGrounded = !!o.grounded;
     const step = wasGrounded ? PHYSICS.stepUp : 0;
     const r0 = Math.hypot(o.x, o.y, o.z) || this.planetR;
-    const res = planetStep({ x: o.x, y: o.y, z: o.z }, { x: sx, y: sy, z: sz }, o._fwd, this.planetR);
-    if (!this.blockedPlanet(o, res.pos.x, res.pos.y, res.pos.z, step)) {
+    const advance = t => planetStep(o, { x: sx * t, y: sy * t, z: sz * t }, o._fwd, this.planetR);
+    const blocked = ({ pos }) => this.blockedPlanet(o, pos.x, pos.y, pos.z, step, sweep);
+    let res = advance(1);
+    const fullStep = !blocked(res);
+    if (!fullStep) res = advance(sweep ? lastClearFraction(t => blocked(advance(t))) : 0.4);
+    if (fullStep || sweep || !blocked(res)) {
       o.x = res.pos.x;
       o.y = res.pos.y;
       o.z = res.pos.z;
       o._up = res.up;
       o._fwd = res.fwd;
-    } else {
-      const half = planetStep({ x: o.x, y: o.y, z: o.z }, { x: sx * 0.4, y: sy * 0.4, z: sz * 0.4 }, o._fwd, this.planetR);
-      if (!this.blockedPlanet(o, half.pos.x, half.pos.y, half.pos.z, step)) {
-        o.x = half.pos.x;
-        o.y = half.pos.y;
-        o.z = half.pos.z;
-        o._up = half.up;
-        o._fwd = half.fwd;
-      }
     }
     if (step > 0) {
       const sup = this.terrain.planetSupport(o.x, o.y, o.z, 0.28 * o.scale, step);
@@ -717,6 +756,22 @@ export class Simulation {
         o._r = sup.top;
       }
     }
+    return fullStep;
+  }
+
+  moveDash(o, dx, dy, dz) {
+    // Keep terrain steps inside the player's footprint as it follows slopes or a globe.
+    const stride = clamp(0.3 * o.scale, 0.06, 0.25);
+    const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy, dz) / stride));
+    const path = [{ x: o.x, y: o.y, z: o.z }];
+    for (let i = 0; i < steps; i++) {
+      const clear = this.isPlanet
+        ? this.movePlanet(o, dx / steps, dy / steps, dz / steps, true)
+        : this.move(o, dx / steps, dz / steps, true);
+      path.push({ x: o.x, y: o.y, z: o.z });
+      if (!clear) break;
+    }
+    return path;
   }
 
   carrierTop(o, feet) {
@@ -743,6 +798,18 @@ export class Simulation {
     if (c.top > s.top) return { top: c.top, block: null, tile: null, carrier: c.carrier };
     s.carrier = null;
     return s;
+  }
+
+  groundedSupport(o) {
+    if (!o.grounded || o.vy > 0) return null;
+    const feet = this.isPlanet ? Math.hypot(o.x, o.y, o.z) : o.y;
+    const sup = this.isPlanet ? this.terrain.planetSupport(o.x, o.y, o.z, 0.28 * o.scale) : this.support(o, feet + 0.08);
+    return Math.abs(feet - sup.top) < GROUND_TOLERANCE ? sup : null;
+  }
+
+  refreshDriveBoost(o) {
+    const sup = this.groundedSupport(o);
+    if (sup && (sup.tile === 'conveyor' || sup.tile === 'bounce')) o.boostT = 0.9;
   }
 
   surface(o, sup) {
@@ -782,7 +849,7 @@ export class Simulation {
     o.inFluid = !!fluid;
     let sup = this.support(o, o.y + 0.08);
     let floor = sup.top;
-    o.grounded = Number.isFinite(floor) && Math.abs(o.y - floor) < 0.13 && o.vy <= 0;
+    o.grounded = Number.isFinite(floor) && Math.abs(o.y - floor) < GROUND_TOLERANCE && o.vy <= 0;
     o.carrier = o.grounded ? sup.carrier : null;
     if (o.grounded) {
       o.y = floor;
@@ -886,7 +953,7 @@ export class Simulation {
 
     let sup = this.terrain.planetSupport(o.x, o.y, o.z, sc);
     let floorR = sup.top;
-    o.grounded = Number.isFinite(floorR) && Math.abs(r0 - floorR) < 0.13 && o.vy <= 0;
+    o.grounded = Number.isFinite(floorR) && Math.abs(r0 - floorR) < GROUND_TOLERANCE && o.vy <= 0;
     o.carrier = null;
 
     let r = r0;
@@ -1418,6 +1485,7 @@ export class Simulation {
 
     const p = this.player;
     const jumpHeld = input.jump !== undefined ? !!input.jump : !!input.action;
+    let dashPath;
     const attackHeld = input.attack !== undefined ? (!!input.attack || !!input.parry) : (!!input.action && !(p && has(p, 'jump')));
     const spellHeld = !!input.spell;
     const pressed = input.action && !this.actionWasDown;
@@ -1471,7 +1539,7 @@ export class Simulation {
       const oy = o.y;
       const oz = o.z;
 
-      if (has(o, 'control')) {
+      if (o === p && has(o, 'control')) {
         let x = (input.right ? 1 : 0) - (input.left ? 1 : 0);
         let z = this.side ? 0 : (input.down ? 1 : 0) - (input.up ? 1 : 0);
         if (!x && !z && (input.moveX || input.moveZ)) {
@@ -1504,7 +1572,7 @@ export class Simulation {
         if (this.isPlanet) {
           const up = o._up || normVec3(o.x, o.y, o.z);
           o._up = up;
-          const sup = o.grounded ? this.terrain.planetSupport(o.x, o.y, o.z, 0.28 * o.scale) : null;
+          const sup = this.groundedSupport(o);
           const spec = (sup && TILESETS[sup.tile]) || {};
           if (o.inFluid) speed *= TILESETS.water.drag;
           else if (sup && sup.tile === 'water') speed *= TILESETS.water.drag;
@@ -1576,7 +1644,7 @@ export class Simulation {
             cpz = (btz * rv.x + bzz * rv.z) * spec.push;
           }
 
-          if (o === p && dashPressed && has(o, 'dash') && o.dashCd <= 0) {
+          if (dashPressed && has(o, 'dash') && o.dashCd <= 0) {
             const db = behavior(o, 'dash');
             const dir = (x || z) ? normVec3(tvx, tvy, tvz) : (o._fwd || basis.forward);
             const dsp = param(db, 'speed');
@@ -1592,9 +1660,7 @@ export class Simulation {
           if (Math.hypot(imp.x, imp.y, imp.z) < 0.01) { imp.x = 0; imp.y = 0; imp.z = 0; }
 
           if (o.dashT > 0 && o._dash3) {
-            const nSub = dt > 1 / 30 ? 2 : 1;
-            const subDt = dt / nSub;
-            for (let si = 0; si < nSub; si++) this.movePlanet(o, o._dash3.x * subDt, o._dash3.y * subDt, o._dash3.z * subDt);
+            dashPath = this.moveDash(o, o._dash3.x * dt, o._dash3.y * dt, o._dash3.z * dt);
           } else {
             const nSub = dt > 1 / 30 ? 2 : 1;
             const subDt = dt / nSub;
@@ -1619,7 +1685,7 @@ export class Simulation {
           }
           const dx = (x * Math.cos(yaw) + z * Math.sin(yaw)) / len;
           const dz = (z * Math.cos(yaw) - x * Math.sin(yaw)) / len;
-          const sup = o.grounded ? this.terrain.support(o.x, o.z, o.y + 0.08, 0.28 * o.scale) : null;
+          const sup = this.groundedSupport(o);
           const spec = (sup && TILESETS[sup.tile]) || {};
           if (o.inFluid) speed *= TILESETS.water.drag;
           else if (sup && sup.tile === 'water') speed *= TILESETS.water.drag;
@@ -1653,7 +1719,7 @@ export class Simulation {
             px = v.x * spec.push;
             pz = this.side ? 0 : v.z * spec.push;
           }
-          if (o === p && dashPressed && has(o, 'dash') && o.dashCd <= 0) {
+          if (dashPressed && has(o, 'dash') && o.dashCd <= 0) {
             const db = behavior(o, 'dash');
             const fv = x || z ? { x: dx, z: dz } : this.facing(o);
             const fl = Math.hypot(fv.x, fv.z) || 1;
@@ -1668,7 +1734,7 @@ export class Simulation {
           o.iz *= decay;
           if (Math.abs(o.ix) < 0.01) o.ix = 0;
           if (Math.abs(o.iz) < 0.01) o.iz = 0;
-          if (o.dashT > 0) this.move(o, o.dashVX * dt, o.dashVZ * dt);
+          if (o.dashT > 0) dashPath = this.moveDash(o, o.dashVX * dt, 0, o.dashVZ * dt);
           else this.move(o, (o.vx + px + o.ix) * dt, (o.vz + pz + o.iz) * dt);
           if (allowTurn) {
             o.angle = lerpAngle(o.angle || 0, Math.atan2(dx, dz), 1 - Math.exp(-18 * dt));
@@ -1676,10 +1742,8 @@ export class Simulation {
           }
         }
 
-        if (o === p) {
-          if (attackPressed && has(o, 'parry')) o.parryT = PHYSICS.parryWindow;
-          if (attackPressed && has(o, 'melee') && o.cooldown <= 0) this.melee(o, input);
-        }
+        if (attackPressed && has(o, 'parry')) o.parryT = PHYSICS.parryWindow;
+        if (attackPressed && has(o, 'melee') && o.cooldown <= 0) this.melee(o, input);
       }
 
       if (has(o, 'drive') && o === p && !has(o, 'aiDrive')) {
@@ -1687,10 +1751,7 @@ export class Simulation {
         const fwd = clamp((input.up ? 1 : 0) + (input.moveZ < 0 ? -input.moveZ : 0), 0, 1);
         const rev = clamp((input.down ? 1 : 0) + (input.moveZ > 0 ? input.moveZ : 0), 0, 1);
         const steer = (input.left || input.right) ? ((input.left ? 1 : 0) - (input.right ? 1 : 0)) : clamp(-(input.moveX || 0), -1, 1);
-        const sup = o.grounded
-          ? (this.isPlanet ? this.terrain.planetSupport(o.x, o.y, o.z, 0.28 * o.scale) : this.terrain.support(o.x, o.z, o.y + 0.08, 0.28 * o.scale))
-          : null;
-        if (sup && (sup.tile === 'conveyor' || sup.tile === 'bounce')) o.boostT = 0.9;
+        this.refreshDriveBoost(o);
         const boostMul = o.boostT > 0 ? 1.4 : 1;
 
         const nSub = dt > 1 / 30 ? 2 : 1;
@@ -1733,7 +1794,8 @@ export class Simulation {
         }
       }
 
-      if (has(o, 'shoot') && input.action && o.cooldown <= 0 && this.bullets.length < 100) {
+      const inactiveController = o !== p && hasPlayerController(o);
+      if (has(o, 'shoot') && !inactiveController && input.action && o.cooldown <= 0 && this.bullets.length < 100) {
         const isFirst = !!(this.project.camera && this.project.camera.preset === 'first');
         const spOff = this._projSpawn(o, isFirst, this.isPlanet);
         if (this.isPlanet) {
@@ -1784,7 +1846,7 @@ export class Simulation {
       if (gravity) {
         const jumpReq = o === p
           ? has(o, 'jump') && (jumpPressed || this.jumpBufferT > 0)
-          : has(o, 'jump') && pressed;
+          : !inactiveController && has(o, 'jump') && pressed;
         this.vertical(o, dt, jumpReq);
         if (o === p) {
           const jb = behavior(o, 'jump');
@@ -1862,7 +1924,11 @@ export class Simulation {
           planar = Math.hypot(p.x - o.x, p.z - o.z);
           vertical = Math.abs(p.y - o.y);
         }
-        const near = planar < 0.6 * (p.scale + o.scale) && vertical < 1.2 * (p.scale + o.scale) / 2;
+        const reach = 0.6 * (p.scale + o.scale);
+        let near = planar < reach && vertical < reach;
+        if (!near && dashPath && (has(o, 'collect') || has(o, 'key') || has(o, 'item') || has(o, 'heal') || has(o, 'chest'))) {
+          near = dashPath.some((end, i) => i > 0 && touchesSegment(dashPath[i - 1], end, o, reach, this.isPlanet, true));
+        }
         const wasTouching = !!o.touching;
         if (near && !wasTouching) {
           const sp = behavior(o, 'spawner');
@@ -2347,10 +2413,7 @@ export class Simulation {
     aimY += ry * o.activeLane;
     aimZ += rz * o.activeLane;
 
-    const sup = o.grounded
-      ? (this.isPlanet ? this.terrain.planetSupport(o.x, o.y, o.z, 0.28 * o.scale) : this.terrain.support(o.x, o.z, o.y + 0.08, 0.28 * o.scale))
-      : null;
-    if (sup && (sup.tile === 'conveyor' || sup.tile === 'bounce')) o.boostT = 0.9;
+    this.refreshDriveBoost(o);
 
     const pProg = this.player ? (this.player.raceProgress || 0) : (o.raceProgress || 0);
     const diff = pProg - (o.raceProgress || 0);
@@ -2497,7 +2560,7 @@ export class Simulation {
     }
 
     if (this.isPlanet) {
-      if (o._imp3 && !has(o, 'control') && (o._imp3.x || o._imp3.y || o._imp3.z)) {
+      if (o._imp3 && (o !== p || !has(o, 'control')) && (o._imp3.x || o._imp3.y || o._imp3.z)) {
         this.movePlanet(o, o._imp3.x * dt, o._imp3.y * dt, o._imp3.z * dt);
         const decay = Math.exp(-8 * dt);
         o._imp3.x *= decay; o._imp3.y *= decay; o._imp3.z *= decay;
@@ -2527,7 +2590,7 @@ export class Simulation {
         }
       }
     } else {
-      if ((o.ix || o.iz) && !has(o, 'control')) {
+      if ((o.ix || o.iz) && (o !== p || !has(o, 'control'))) {
         this.move(o, o.ix * dt, o.iz * dt);
         const decay = Math.exp(-8 * dt);
         o.ix *= decay;
