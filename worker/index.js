@@ -57,22 +57,42 @@ const HEAD_SEO = [
 
 const BODY_HUB = `<a class="rf-hub" href="${DOSSIER}" title="View Soulcode dossier on RetroFleshed">RetroFleshed</a>\n<noscript><p>Soulcode — ${DESC} Play free at <a href="${DOSSIER}">RetroFleshed</a>.</p></noscript>`;
 
+function rewriteEtag(etag) {
+  if (!etag) return null;
+  return etag.includes('-seo1') ? etag : etag.replace(/"$/, '-seo1"');
+}
+
+function stripSeoEtag(request) {
+  const inm = request.headers.get('If-None-Match');
+  if (!inm || !inm.includes('-seo1')) return request;
+  const headers = new Headers(request.headers);
+  headers.set('If-None-Match', inm.replace(/-seo1(?=")/g, ''));
+  return new Request(request, { headers });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    const res = await env.ASSETS.fetch(request);
+    const isHtmlMethod = request.method === 'GET' || request.method === 'HEAD';
+    const isShellPath = url.pathname === '/' || url.pathname === '/index.html';
+    const res = await env.ASSETS.fetch(isShellPath ? stripSeoEtag(request) : request);
     const headers = new Headers(res.headers);
     if (url.hostname.endsWith('.workers.dev')) {
       headers.set('X-Robots-Tag', 'noindex, nofollow');
     }
     const ct = headers.get('content-type') || '';
-    if (request.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html') && ct.includes('text/html')) {
+    if (isHtmlMethod && isShellPath && (ct.includes('text/html') || res.status === 304)) {
+      const taggedEtag = rewriteEtag(headers.get('ETag'));
+      if (taggedEtag) headers.set('ETag', taggedEtag);
+      headers.delete('content-length');
+      if (res.status === 304 || request.method === 'HEAD') {
+        return new Response(null, { status: res.status, statusText: res.statusText, headers });
+      }
       let html = await res.text();
       html = html.replace(/<meta\b[^>]*\bname\s*=\s*["']description["'][^>]*>\s*/gi, '');
-      html = html.replace(/<title>[\s\S]*?<\/title>/i, `<title>${TITLE}</title>`);
-      html = html.replace('</head>', `${HEAD_SEO}\n</head>`);
-      html = html.replace('</body>', `${BODY_HUB}\n</body>`);
-      headers.delete('content-length');
+      html = html.replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${TITLE}</title>`);
+      html = html.replace('</head>', () => `${HEAD_SEO}\n</head>`);
+      html = html.replace('</body>', () => `${BODY_HUB}\n</body>`);
       return new Response(html, { status: res.status, statusText: res.statusText, headers });
     }
     if (url.hostname.endsWith('.workers.dev')) {
