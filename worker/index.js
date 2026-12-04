@@ -1,15 +1,14 @@
 const CANONICAL = 'https://soulcode.retrofleshed.com/';
 const DOSSIER = 'https://retrofleshed.com/games/soulcode/';
 const OG_IMAGE = 'https://retrofleshed.com/og/soulcode.jpg';
-const TITLE = 'Soulcode — RetroFleshed';
-const DESC = 'Build, play, and export your own 2D and 3D games in a local-first no-code creative game studio with starter worlds, object logic, sprites, and one-click Web or mobile packages.';
-const META_DESC = 'Build, play, and export 2D and 3D games in a local-first no-code studio with starter worlds, object logic, sprites, and Web packages.';
+const TITLE = 'SOULCODE — RetroFleshed';
+const DESC = 'A playful visual game studio — build 2D and 3D worlds, stamp terrain, design custom pixel sprites, wire game behaviors, and export standalone games.';
 
 const JSON_LD = JSON.stringify({
   '@context': 'https://schema.org',
-  '@type': 'WebApplication',
+  '@type': ['SoftwareApplication', 'WebApplication'],
   '@id': `${DOSSIER}#work`,
-  name: 'Soulcode',
+  name: 'SOULCODE',
   description: DESC,
   url: CANONICAL,
   mainEntityOfPage: CANONICAL,
@@ -30,46 +29,47 @@ const JSON_LD = JSON.stringify({
   isAccessibleForFree: true,
   applicationCategory: 'DesignApplication',
   operatingSystem: 'Web Browser',
-  browserRequirements: 'Requires JavaScript, HTML5 Canvas, and WebGL',
+  browserRequirements: 'Requires HTML5, JavaScript, and WebGL/WebGL2 or Canvas',
+  softwareRequirements: ['Three.js', 'JavaScript', 'HTML5 Canvas', 'IndexedDB', 'Web Audio API'],
   image: OG_IMAGE,
   datePublished: '2026-10-21',
   dateModified: '2026-12-04',
-  genre: ['Creative Apps', 'No-Code Studio', '3D'],
+  genre: ['Creative Apps'],
 }).replaceAll('<', '\\u003c');
 
 const HEAD_SEO = [
-  `<meta name="description" content="${META_DESC}" />`,
+  `<meta name="description" content="${DESC}" />`,
   '<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />',
   `<link rel="canonical" href="${CANONICAL}" />`,
   '<meta property="og:site_name" content="RetroFleshed" />',
   '<meta property="og:type" content="website" />',
   `<meta property="og:title" content="${TITLE}" />`,
-  `<meta property="og:description" content="${META_DESC}" />`,
+  `<meta property="og:description" content="${DESC}" />`,
   `<meta property="og:url" content="${CANONICAL}" />`,
   `<meta property="og:image" content="${OG_IMAGE}" />`,
   '<meta property="og:image:width" content="1200" />',
   '<meta property="og:image:height" content="630" />',
-  '<meta property="og:image:alt" content="Soulcode on RetroFleshed" />',
+  '<meta property="og:image:alt" content="SOULCODE on RetroFleshed" />',
   '<meta name="twitter:card" content="summary_large_image" />',
   `<meta name="twitter:title" content="${TITLE}" />`,
-  `<meta name="twitter:description" content="${META_DESC}" />`,
+  `<meta name="twitter:description" content="${DESC}" />`,
   `<meta name="twitter:image" content="${OG_IMAGE}" />`,
   `<script type="application/ld+json">${JSON_LD}</script>`,
   '<style id="rf-hub-style">.rf-hub{position:fixed;left:10px;bottom:10px;z-index:2147483000;padding:4px 9px;background:rgba(11,10,13,.78);color:#8bbe32;border:1px solid rgba(163,76,224,.55);font:700 11px/1.2 ui-monospace,Consolas,monospace;letter-spacing:.08em;text-transform:uppercase;text-decoration:none;opacity:.72;transition:opacity .15s,border-color .15s}.rf-hub:hover,.rf-hub:focus-visible{opacity:1;border-color:#8bbe32;outline:2px solid #8bbe32;outline-offset:2px}html.console-kit .rf-hub,:root:fullscreen .rf-hub,.rf-hub-hidden{display:none!important}</style>',
 ].join('\n');
 
-const BODY_HUB = `<a class="rf-hub" href="${DOSSIER}" title="View Soulcode dossier on RetroFleshed">RetroFleshed</a>\n<noscript><p>Soulcode — ${DESC} Play free at <a href="${DOSSIER}">RetroFleshed</a>.</p></noscript>`;
+const BODY_HUB = `<a class="rf-hub" href="${DOSSIER}" title="View SOULCODE dossier on RetroFleshed">RetroFleshed</a>\n<noscript><p>SOULCODE — ${DESC} Play free at <a href="${DOSSIER}">RetroFleshed</a>.</p></noscript>`;
 
 function rewriteEtag(etag) {
   if (!etag) return null;
-  return etag.includes('-seo1') ? etag : etag.replace(/"$/, '-seo1"');
+  return etag.includes('-seo2') ? etag : etag.replace(/"$/, '-seo2"');
 }
 
 function stripSeoEtag(request) {
   const inm = request.headers.get('If-None-Match');
-  if (!inm || !inm.includes('-seo1')) return request;
+  if (!inm || !inm.includes('-seo2')) return request;
   const headers = new Headers(request.headers);
-  headers.set('If-None-Match', inm.replace(/-seo1(?=")/g, ''));
+  headers.set('If-None-Match', inm.replace(/-seo2(?=")/g, ''));
   return new Request(request, { headers });
 }
 
