@@ -1,8 +1,11 @@
 {
   "name": "soulcode",
+  "main": "worker/index.js",
   "compatibility_date": "2026-10-21",
   "assets": {
     "directory": "./dist",
-    "html_handling": "auto-trailing-slash"
+    "binding": "ASSETS",
+    "html_handling": "auto-trailing-slash",
+    "run_worker_first": ["/", "/index.html"]
   }
 }

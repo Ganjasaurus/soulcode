@@ -598,6 +598,11 @@ async function copyWebAssets() {
   for (const file of ['index.html', 'style.css', 'favicon.svg', 'fonts/OFL.txt', 'fonts/dm-sans.woff2']) {
     await copyFile(resolve(srcDir, file), resolve(distDir, file));
   }
+  for (const seoFile of ['robots.txt', 'sitemap.xml']) {
+    if (existsSync(resolve(srcDir, seoFile))) {
+      await copyFile(resolve(srcDir, seoFile), resolve(distDir, seoFile));
+    }
+  }
   await copyFile(resolve(srcDir, 'fonts/dm-sans.woff2'), resolve(distDir, 'assets/dm-sans.woff2'));
   await copyFile(resolve(repoRoot, 'node_modules/three/LICENSE'), resolve(distDir, 'THREE-LICENSE.txt'));
 }
